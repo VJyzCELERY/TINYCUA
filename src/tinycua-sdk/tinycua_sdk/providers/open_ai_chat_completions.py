@@ -7,6 +7,7 @@ and Chat Completions-specific attachment translation helpers.
 from __future__ import annotations
 
 import os
+import re as _re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field as dataclass_field
 from typing import TYPE_CHECKING, Any
@@ -147,7 +148,6 @@ def _is_local_base_url(base_url: str | None) -> bool:
 # the opening  tag, so the model may emit only the closing  with
 # the visible answer after it — both cases are handled.
 
-import re as _re
 
 _INLINE_THINK_RE = _re.compile(
     r"<(?:think|thinking|reasoning)>(.*?)</(?:think|thinking|reasoning)>",

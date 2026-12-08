@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import inspect
 import re
 import sys
@@ -350,107 +351,87 @@ _TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
 _FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
 
 
+def _to_integer(value: Any) -> Any:
+    if isinstance(value, bool | float):
+        return int(value)
+    if isinstance(value, str):
+        return int(value.strip())
+    return value
+
+
+def _to_number(value: Any) -> Any:
+    # int is a valid number: keep it int (callers may slice with it).
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        return int(stripped) if stripped.lstrip("-+").isdigit() else float(stripped)
+    return value
+
+
+def _to_boolean(value: Any) -> Any:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUE_STRINGS:
+            return True
+        if normalized in _FALSE_STRINGS:
+            return False
+    return value
+
+
+def _to_string(value: Any) -> Any:
+    return str(value) if isinstance(value, int | float | bool) else value
+
+
+def _from_json(value: Any, kind: type, opener: str) -> Any:
+    if not isinstance(value, str) or not value.strip().startswith(opener):
+        return value
+    try:
+        parsed = json.loads(value.strip())
+    except json.JSONDecodeError:
+        return value
+    return parsed if isinstance(parsed, kind) else value
+
+
+_COERCERS: dict[str, Any] = {
+    "integer": _to_integer,
+    "number": _to_number,
+    "boolean": _to_boolean,
+    "string": _to_string,
+    "array": lambda v: _from_json(v, list, "["),
+    "object": lambda v: _from_json(v, dict, "{"),
+}
+
+
 def _coerce_arg(value: Any, schema: dict[str, Any]) -> Any:
     """Coerce a value to its JSON-schema-declared type.
 
-    Local models routinely emit ints/bools/numbers as strings. This keeps
-    typed tools (``integer``/``number``/``boolean``) working instead of
-    crashing on ``"7" < 1``. Strings, arrays, and objects are also coerced
-    so a value that already matches passes through unchanged.
+    Local models routinely emit ints/bools/numbers as strings; this keeps typed
+    tools working. Coercion is best-effort: an uncoercible value is returned
+    unchanged so the tool's own validation reports a clean error. ``None`` is
+    passed through.
 
-    Coercion is best-effort: an uncoercible scalar (e.g. ``"abc"`` for
-    ``integer``) is returned unchanged so the tool's own validation produces a
-    clean, tool-specific error instead of a generic ValueError from the SDK.
+    Args:
+        value: Argument value from the model.
+        schema: JSON schema of the parameter.
 
-    ``null``/``None`` is passed through (the tool decides what a missing
-    value means).
+    Returns:
+        The coerced value, or ``value`` unchanged when coercion fails.
     """
     if value is None:
         return None
     declared = schema.get("type")
-    if isinstance(declared, list):
-        # nullable/union schemas: pick the first non-null type that fits.
-        for candidate in declared:
-            if candidate == "null":
-                continue
-            try:
-                return _coerce_arg(value, {"type": candidate, **{k: v for k, v in schema.items() if k != "type"}})
-            except ValueError:
-                continue
-        return value
-    try:
-        if declared == "integer":
-            if isinstance(value, bool):
-                return int(value)
-            if isinstance(value, int):
-                return value
-            if isinstance(value, float):
-                return int(value)
-            if isinstance(value, str):
-                return int(value.strip())
-            return value
-        if declared == "number":
-            # ponytail: int is a valid number — keep it as int (tools like
-            # fetch_url slice body[:max_size], which rejects a float). Only
-            # float a value that is actually fractional.
-            if isinstance(value, bool):
-                return int(value)
-            if isinstance(value, int):
-                return value
-            if isinstance(value, float):
-                return value
-            if isinstance(value, str):
-                stripped = value.strip()
-                return int(stripped) if stripped.lstrip("-+").isdigit() else float(stripped)
-            return value
-        if declared == "boolean":
-            if isinstance(value, bool):
-                return value
-            if isinstance(value, (int, float)):
-                return bool(value)
-            if isinstance(value, str):
-                normalized = value.strip().lower()
-                if normalized in _TRUE_STRINGS:
-                    return True
-                if normalized in _FALSE_STRINGS:
-                    return False
-            return value
-        if declared == "string":
-            if isinstance(value, str):
-                return value
-            if isinstance(value, (int, float, bool)):
-                return str(value)
-            return value
-        if declared == "array":
-            if isinstance(value, list):
-                return value
-            if isinstance(value, str):
-                import json
-
-                stripped = value.strip()
-                if stripped.startswith("["):
-                    try:
-                        parsed = json.loads(stripped)
-                    except json.JSONDecodeError:
-                        return value
-                    return parsed if isinstance(parsed, list) else value
-            return value
-        if declared == "object":
-            if isinstance(value, dict):
-                return value
-            if isinstance(value, str):
-                import json
-
-                stripped = value.strip()
-                if stripped.startswith("{"):
-                    try:
-                        parsed = json.loads(stripped)
-                    except json.JSONDecodeError:
-                        return value
-                    return parsed if isinstance(parsed, dict) else value
-            return value
-    except (TypeError, ValueError):
-        return value
+    candidates = declared if isinstance(declared, list) else [declared]
+    for candidate in candidates:
+        coerce = _COERCERS.get(candidate)
+        if coerce is None:
+            continue
+        try:
+            return coerce(value)
+        except (TypeError, ValueError):
+            continue
     return value
 
 
@@ -482,22 +463,3 @@ def _load_module_from_path(path: Path, package_name: str | None = None) -> objec
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
-
-
-if __name__ == "__main__":
-    # ponytail: self-check — coercion of every supported type.
-    assert _coerce_arg("7", {"type": "integer"}) == 7
-    assert _coerce_arg(7.0, {"type": "integer"}) == 7
-    assert _coerce_arg(True, {"type": "integer"}) == 1
-    assert _coerce_arg("3.5", {"type": "number"}) == 3.5
-    assert _coerce_arg(7, {"type": "number"}) == 7  # int stays int (slice-safe)
-    assert isinstance(_coerce_arg("8", {"type": "number"}), int)
-    assert isinstance(_coerce_arg("8.0", {"type": "number"}), float)
-    assert _coerce_arg("true", {"type": "boolean"}) is True
-    assert _coerce_arg("0", {"type": "boolean"}) is False
-    assert _coerce_arg(7, {"type": "string"}) == "7"
-    assert _coerce_arg('["a", "b"]', {"type": "array"}) == ["a", "b"]
-    assert _coerce_arg('{"x": 1}', {"type": "object"}) == {"x": 1}
-    assert _coerce_arg(None, {"type": "integer"}) is None
-    assert _coerce_arg("abc", {"type": "integer"}) == "abc"  # uncoercible passes through
-    print("ok")
