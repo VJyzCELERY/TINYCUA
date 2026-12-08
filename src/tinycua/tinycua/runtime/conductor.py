@@ -147,7 +147,11 @@ class Conductor:
         return await self.host.wait(mid)
 
     async def _main_spec(self, session_id: str, mid: str) -> AgentSpec:
-        """Build the main agent's spec with worker tools and a status summary."""
+        """Build the main agent's spec with worker tools and a status summary.
+
+        The status block starts with the session's real working folder, so
+        main gives workers paths in it instead of inventing ones.
+        """
         ctx = await self.workers.contexts(session_id)
         turn = {"started": False}
         tools = [
@@ -157,7 +161,9 @@ class Conductor:
             ),
         ]
         spec = build_spec(ctx, "main", mid, extra_tools=tools)
-        spec.instructions += "\n\n" + await self._status(session_id, mid)
+        status = await self._status(session_id, mid)
+        workdir = ctx.session["workdir"]
+        spec.instructions += f"\n\nWorking folder: {workdir}\n{status}"
         inner = spec.before_tool
 
         async def before_tool(ctx: RunContext, call: dict[str, Any]) -> Any | None:

@@ -536,3 +536,17 @@ async def test_main_turn_stops_after_starting_a_worker(runtime, script, conducto
     await conductor.send(sid, "status?")
     assert str((await _tool_results(runtime["host"], main))[-1]).startswith("Workers:")
     await conductor.drain()
+
+
+async def test_main_status_block_names_the_working_folder(runtime, script, conductor):
+    """Condition: one main turn.
+
+    Expected: main's system prompt names the session's working folder and
+    tells it to give workers paths relative to it.
+    """
+    script.turns["main"] = [{"content": "Hello!"}]
+    await conductor.send(runtime["session"]["id"], "hi")
+
+    system = script.clients[-1].calls[0][0]["content"]
+    assert f"Working folder: {runtime['session']['workdir']}" in system
+    assert "relative to the working folder" in system
