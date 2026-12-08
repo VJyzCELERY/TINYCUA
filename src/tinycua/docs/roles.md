@@ -126,8 +126,18 @@ It plans and delegates, and is re-entered after every delegation (it is the
 worker's loop). It does not judge review rounds: chains return an approved
 result or a replan proposal.
 
-- **Goal tools:** `set_goal(content)`, `update_goal(content)`. Each write is
-  a new version; the latest is injected into every subagent's first message.
+- **Goal tools:** `set_goal(content, summary)`, `update_goal(content,
+  summary)`. `summary` is one or two sentences (what the user wants, no
+  acceptance details), non-blank and at most 200 characters; otherwise the
+  tool returns `error: ...`. Each write is a new version. Goal v1 from
+  `start_worker` uses the request's first sentence (up to `. ` or a newline)
+  as its summary until the Digester sets one.
+- **Who sees what:** every subagent's first message starts with the latest
+  goal. The Information Digester, Task Analyzer and Task Assessor (including
+  replan chains) get the full goal under `Goal:`; every other role (Fact
+  Finder, Task Executor, Result Reviewer) gets only the summary under
+  `Goal (summary; your task below is what you do):`, so plan-level
+  acceptance checks do not pull it outside its own task.
 - **Facts:** `record_fact(statement, source?)`, `list_facts()`, shared by
   every agent of the worker.
 - **Tasks:** `create_tasks(tasks, parent_id?)` (manual tasks; items
@@ -219,7 +229,11 @@ changes happen only through `execute_task`.
 ### task_executor (Task Executor)
 
 - **Purpose:** do one task in the real session directory; the only role
-  whose writes, commands and GUI actions are real. It also explores.
+  whose writes, commands and GUI actions are real. It also explores. Its
+  prompt keeps it to this task: change only the files the task names, run
+  the task's own check (not the goal's acceptance), and add only the smallest
+  stub (or say so) when the check needs another task's work; visual checks
+  apply only when the task is visual work.
 - **Handoff:** finishing with a short report means the work is ready for
   review. If it cannot do the task as given it calls
   `declare_blocker(reason)`, which ends its run; no reviewer runs and the
@@ -232,8 +246,9 @@ changes happen only through `execute_task`.
 
 - **Purpose:** check the Task Executor's work on one task itself; it does
   not fix anything. The prompt makes it a gap-hunter: the executor's report
-  is claims to verify, every requirement of the goal and task is checked
-  one by one, it keeps looking for gaps after the first checks pass, and
+  is claims to verify, every requirement of the task is checked one by one
+  (the goal summary is context only), changes outside the task's scope are
+  flagged with `request_fix`, it keeps looking for gaps after the first checks pass, and
   for visual results it states what the zoomed screenshot shows against the
   expected value. It approves only after actively looking for problems;
   when in doubt it requests a fix.

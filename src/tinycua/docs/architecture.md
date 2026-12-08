@@ -29,7 +29,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
 | `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and delegation chains (rounds, caps, task status), appends the files each subagent changed to its result, and answers `task_trace`. |
 | Verdict and handoff tools | `runtime/handoff.py` | `propose_tasks`, `approve_plan`, `revise_plan`, `approve_result`, `request_fix`, `request_replan`, `declare_blocker` for agents inside a chain; a valid call records the verdict or plan that the chain runner reads after the run and returns the SDK's `StopRun`, which ends the run right after the tool. |
-| `WorkStore` | `runtime/work.py` | Worker goal versions, facts and tasks, plus the tools that edit them. |
+| `WorkStore` | `runtime/work.py` | Worker goal versions (full content and short summary), facts and tasks, plus the tools that edit them. |
 | Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
 | Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
 | `Approvals` | `runtime/approvals.py` | `before_tool` guard that parks gated calls in `ask` sessions until the user decides. |
@@ -118,7 +118,7 @@ label ranges with `mark`.
    read-only tools or calls `start_worker(goals)`, `steer_worker`,
    `pause_worker`, `resume_worker`, `cancel_worker`.
 3. **Worker.** `start_worker` creates an `information_digester` row whose `worker_id` is
-   its own id, stores goal version 1, and starts the Information Digester with the goal.
+   its own id, stores goal version 1 (summary: the goal's first sentence), and starts the Information Digester with the goal.
    One worker starts per goal (at most `max_parallel_llm` active workers of
    main). A successful call ends main's turn right after the tool (SDK
    `StopRun`), with the generated reply "Started N worker(s): ... I'll
@@ -128,7 +128,9 @@ label ranges with `mark`.
    question, run concurrently and gated by `LLMGate`), `draft_tasks` (a
    plan chain) and `execute_task` (an execution chain); see
    [Delegation chains](#delegation-chains). Each subagent's first message is
-   the worker's current goal plus its brief. A FactFinder's last message is
+   the worker's current goal plus its brief: the full goal for the Task
+   Analyzer and Task Assessor, only the goal summary for every other role
+   (Fact Finder, Task Executor, Result Reviewer). A FactFinder's last message is
    returned to the Information Digester with `files changed: ...` appended (sandbox
    upper-layer files for sandboxed roles, `file_changes` rows for the
    Task Executor); a chain returns one short summary.
@@ -164,7 +166,7 @@ label ranges with `mark`.
    `resume_worker(worker_id, message)`, which continues an ended Information Digester with
    the message in its own transcript.
 
-Agents in a worker only see the goal and their brief. Supervisors get more
+Agents in a worker only see the goal (full or summary, by role) and their brief. Supervisors get more
 detail through the supervision tools rather than through forced reports.
 
 ## Delegation chains
@@ -301,7 +303,8 @@ numbered files in `tinycua/store/schema/` applied at startup through
 `003_role_names.sql` renames the early beta role names (`digester`,
 `drafter`, `assessor`, `executor`, `reviewer`) in `agent_runs.role` to the
 current ones; agent ids keep their old prefix. `004_agent_task.sql` adds the
-nullable `agent_runs.task_id`.
+nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
+`worker_goals.summary` (`''` on older goals, read as their first sentence).
 
 | Table | Key columns | Notes |
 |---|---|---|
@@ -317,7 +320,7 @@ nullable `agent_runs.task_id`.
 | `notes` | `agent_run_id`, `tag`, `from_seq`, `to_seq`, `title`, `body`, `open` | Written by `mark`. |
 | `file_changes` | `session_id`, `agent_run_id`, `path`, `before_sha`, `after_sha`, `diff`, `reverted_at` | Blobs live in `<data>/blobs/<sha[:2]>/<sha>`. |
 | `approvals` | `id` (`apr-...`), `session_id`, `agent_run_id`, `tool_name`, `args_json`, `status` (`pending`/`approved`/`denied`) | |
-| `worker_goals` | `worker_id`, `version`, `content` | Free-text goal; the latest version is current. |
+| `worker_goals` | `worker_id`, `version`, `content`, `summary` | Free-text goal plus a 1–2 sentence summary (at most 200 characters); the latest version is current. |
 | `tasks` | `id`, `worker_id`, `parent_id`, `title`, `description`, `status`, `result` | Status: `pending`, `in_progress`, `done`, `failed`, `skipped`. |
 | `facts` | `worker_id`, `agent_run_id`, `statement`, `source` | Shared fact ledger of one worker. |
 
