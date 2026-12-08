@@ -4,7 +4,9 @@ A user message interrupt-pauses the session's workers, runs one main-agent
 turn, then auto-resumes them. The main agent controls the workers it started
 through tools. When a worker finishes, a follow-up main turn receives its
 report (its Information Digester's last message) so the main agent can answer the user,
-or ask the user a question the worker ended with.
+or ask the user a question the worker ended with. A successful
+``start_worker`` ends main's turn at once (the SDK's ``StopRun``); its reply
+is generated, so main starts workers at most once per turn.
 
 Example:
     >>> conductor = Conductor(host, workers, SessionControl(host))
@@ -19,8 +21,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from tinycua_sdk import Tool, tool
-from tinycua_sdk.agent.run import RunContext
+from tinycua_sdk import StopRun, Tool, tool
 
 from tinycua.roles import build_spec
 from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec
@@ -30,10 +31,6 @@ from tinycua.runtime.worker import Workers
 
 logger = logging.getLogger(__name__)
 
-_AFTER_START = (
-    "error: a worker started; reply to the user now and end your turn "
-    "(its report arrives when it ends)"
-)
 _WORKER = "information_digester"
 _NOT_YOURS = "error: no worker {} of yours; use list_workers"
 CONTINUE_MESSAGE = "Continue where you left off."
@@ -43,8 +40,42 @@ _STALE_HINT = (
 )
 
 
+_GOAL_TITLE = 80
+"""Characters of a goal's first line shown in the start reply."""
+
+
 def _user(text: str) -> dict[str, str]:
     return {"role": "user", "content": text}
+
+
+def _norm(text: str | None) -> str:
+    """Return ``text`` with whitespace collapsed and case folded."""
+    return " ".join((text or "").split()).casefold()
+
+
+def _title(goal: str) -> str:
+    """Return the goal's first line, cut to ``_GOAL_TITLE`` characters."""
+    line = goal.strip().splitlines()[0]
+    return line if len(line) <= _GOAL_TITLE else line[: _GOAL_TITLE - 1] + "…"
+
+
+def _goal_list(goals: Any) -> list[str] | str:
+    """Validate ``start_worker`` goals; a plain string is one goal.
+
+    Returns:
+        The goals, or an ``error: ...`` text.
+    """
+    if isinstance(goals, str):
+        goals = [goals]
+    if not isinstance(goals, list) or not goals:
+        return "error: give at least one goal; nothing started"
+    texts = [str(g) if isinstance(g, str) else "" for g in goals]
+    for n, goal in enumerate(texts, 1):
+        if not goal.strip():
+            return f"error: goal {n} is empty; nothing started"
+    if len({_norm(g) for g in texts}) < len(texts):
+        return "error: two goals are the same; nothing started"
+    return texts
 
 
 def _report_text(outcome: dict[str, Any]) -> str:
@@ -153,9 +184,8 @@ class Conductor:
         main gives workers paths in it instead of inventing ones.
         """
         ctx = await self.workers.contexts(session_id)
-        turn = {"started": False}
         tools = [
-            *self._worker_tools(session_id, mid, turn),
+            *self._worker_tools(session_id, mid),
             *supervision_tools(
                 self.host, session_id, scope=mid, spec_for=self.workers.spec_for
             ),
@@ -164,15 +194,6 @@ class Conductor:
         status = await self._status(session_id, mid)
         workdir = ctx.session["workdir"]
         spec.instructions += f"\n\nWorking folder: {workdir}\n{status}"
-        inner = spec.before_tool
-
-        async def before_tool(ctx: RunContext, call: dict[str, Any]) -> Any | None:
-            # Once a worker starts, main may only start other workers this turn.
-            if turn["started"] and call["name"] != "start_worker":
-                return _AFTER_START
-            return None if inner is None else await inner(ctx, call)
-
-        spec.before_tool = before_tool
         return spec
 
     async def _workers_of(self, session_id: str, mid: str) -> list[dict[str, Any]]:
@@ -255,32 +276,63 @@ class Conductor:
         rows = await self._workers_of(session_id, mid)
         return None if any(r["id"] == wid for r in rows) else _NOT_YOURS.format(wid)
 
-    async def _start(self, session_id: str, mid: str, goal: str) -> str:
-        if dup := await self._same_goal(session_id, mid, goal):
+    async def _start(self, session_id: str, mid: str, goals: Any) -> str | StopRun:
+        """Start one worker per goal and end main's turn.
+
+        Every goal is checked before any starts: blank, repeated, already an
+        active worker's goal, or over the ``max_parallel_llm`` cap (counting
+        main's active workers) is an ``error: ...`` and nothing starts.
+
+        Returns:
+            ``StopRun`` with the generated reply (tool result: the worker ids),
+            or an error text (main's turn goes on).
+        """
+        texts = _goal_list(goals)
+        if isinstance(texts, str):
+            return texts
+        for goal in texts:
+            if dup := await self._same_goal(session_id, mid, goal):
+                return (
+                    f"error: worker {dup} already works on {_title(goal)!r}; nothing"
+                    " started. Wait for its report (steer_worker adds instructions)."
+                )
+        cap = self.host.gate.limit
+        active = [
+            r
+            for r in await self._workers_of(session_id, mid)
+            if r["status"] not in TERMINAL
+        ]
+        if len(active) + len(texts) > cap:
             return (
-                f"error: worker {dup} already works on this goal; end your turn "
-                "and wait for its report (steer_worker adds instructions)"
+                f"error: at most {cap} worker(s) may run at once (max_parallel_llm);"
+                f" {len(active)} active, {len(texts)} asked; nothing started."
+                " Wait for a report, or cancel_worker one."
             )
-        try:
-            wid = await self.workers.start_worker(session_id, goal, mid)
-        except ValueError as exc:
-            return f"error: {exc}"
-        self._watch(session_id, wid)
-        return (
-            f"started worker {wid}. It runs in the background and its report "
-            "arrives when it ends. Tell the user it started, then end your turn."
+        started = []
+        for goal in texts:
+            try:
+                wid = await self.workers.start_worker(session_id, goal, mid)
+            except ValueError as exc:
+                return f"error: {exc}"
+            self._watch(session_id, wid)
+            started.append(wid)
+        lines = "".join(f"{n}. {_title(g)}\n" for n, g in enumerate(texts, 1))
+        reply = (
+            f"Started {len(texts)} worker(s):\n{lines}"
+            "I'll report back when they finish."
         )
+        result = "; ".join(
+            f"started worker {wid}: {_title(g)}"
+            for wid, g in zip(started, texts, strict=True)
+        )
+        return StopRun(reply, result=f"{result}. Reports arrive when they end.")
 
     async def _same_goal(self, session_id: str, mid: str, goal: str) -> str | None:
         """Return the id of main's active worker with the same goal, if any."""
-
-        def norm(text: str | None) -> str:
-            return " ".join((text or "").split()).casefold()
-
         for r in await self._workers_of(session_id, mid):
             if r["status"] in TERMINAL:
                 continue
-            if norm(await self.workers.store.current_goal(r["id"])) == norm(goal):
+            if _norm(await self.workers.store.current_goal(r["id"])) == _norm(goal):
                 return r["id"]
         return None
 
@@ -327,24 +379,28 @@ class Conductor:
             return f"error: worker {wid} has already ended"
         return f"worker {wid} cancelled"
 
-    def _worker_tools(
-        self, session_id: str, mid: str, turn: dict[str, bool]
-    ) -> list[Tool]:
+    def _worker_tools(self, session_id: str, mid: str) -> list[Tool]:
         """Tools the main agent uses to start and control its workers.
 
-        ``turn["started"]`` is set once ``start_worker`` succeeds in this turn.
+        ``start_worker``'s description states the current worker cap (the
+        LLM gate's ``max_parallel_llm`` limit).
         """
 
-        @tool(name="start_worker")
-        async def start_worker(goal: str) -> str:
-            """Start a worker for a task that writes files or runs commands.
+        @tool(name="start_worker", can_end_run=True)
+        async def start_worker(goals: list[str]) -> str | StopRun:
+            """Start workers for tasks that write files or run commands.
 
             Args:
-                goal: One clear objective with the user's constraints.
+                goals: One clear objective per independent worker, with the
+                    user's constraints.
             """
-            result = await self._start(session_id, mid, goal)
-            turn["started"] = turn["started"] or result.startswith("started worker")
-            return result
+            return await self._start(session_id, mid, goals)
+
+        start_worker.description = (
+            f"Start up to {self.host.gate.limit} worker(s) at once, one per"
+            " independent goal, for tasks that write files or run commands."
+            " Ends your turn; each worker's report arrives later."
+        )
 
         @tool(name="list_workers")
         async def list_workers() -> str:

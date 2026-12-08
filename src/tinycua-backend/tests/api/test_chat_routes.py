@@ -49,7 +49,7 @@ async def test_send_wait_returns_settled_tree_after_worker(client, session, scri
     sandbox dir (none for main, which works in the session dir).
     """
     script.queue["main"] = [
-        [call("start_worker", goal="make hello.txt"), {"content": "Working."}],
+        [call("start_worker", goals=["make hello.txt"]), {"content": "Working."}],
         [{"content": "All done."}],
     ]
     script.turns["information_digester"] = [{"content": "created hello.txt"}]
@@ -147,7 +147,7 @@ async def test_agent_control_pause_resume_cancel(client, session, app):
 async def _restarted_worker(client, session, script, app):
     """Run a worker to done, then leave it and a subagent ``interrupted``."""
     script.queue["main"] = [
-        [call("start_worker", goal="make hello.txt"), {"content": "Working."}],
+        [call("start_worker", goals=["make hello.txt"]), {"content": "Working."}],
         [{"content": "All done."}],
     ]
     sid = session["id"]
@@ -264,7 +264,7 @@ async def test_cancel_running_worker_cancels_task_executor_and_reports(
     sid = session["id"]
     rt = app.state.runtime
     script.queue["main"] = [
-        [call("start_worker", goal="build"), {"content": "Working."}],
+        [call("start_worker", goals=["build"]), {"content": "Working."}],
         [{"content": "Worker was cancelled."}],
     ]
     script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
@@ -386,7 +386,7 @@ async def test_delete_session_with_running_worker_ends_cleanly(
     """
     sid = session["id"]
     rt = app.state.runtime
-    script.queue["main"] = [[call("start_worker", goal="build"), {"content": "W"}]]
+    script.queue["main"] = [[call("start_worker", goals=["build"]), {"content": "W"}]]
     script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
     script.turns["information_digester"] = [call("find_facts", questions=["q?"])]
     await client.post(f"/api/sessions/{sid}/messages", json={"text": "go"})

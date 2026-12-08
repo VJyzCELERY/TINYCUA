@@ -28,6 +28,11 @@ def _call(name, **arguments):
     return {"content": "", "tool_calls": [{"name": name, "arguments": arguments}]}
 
 
+def _started(*goals):
+    lines = "".join(f"{n}. {g}\n" for n, g in enumerate(goals, 1))
+    return f"Started {len(goals)} worker(s):\n{lines}I'll report back when they finish."
+
+
 @pytest.fixture
 async def conductor(runtime, tmp_path):
     db, host = runtime["db"], runtime["host"]
@@ -79,11 +84,12 @@ async def test_send_greeting_answers_directly(runtime, script, conductor):
 async def test_worker_finish_triggers_main_report_turn(runtime, script, conductor):
     """Condition: main starts a worker whose final message is its summary.
 
-    Expected: the worker is a child of main, and a follow-up main turn receives
+    Expected: start_worker ends main's turn (one LLM call) with the generated
+    reply; the worker is a child of main, and a follow-up main turn receives
     the worker report and posts the final reply.
     """
     script.queue["main"] = [
-        [_call("start_worker", goal=GOAL), {"content": "Working on it."}],
+        [_call("start_worker", goals=[GOAL]), {"content": "UNREACHED"}],
         [{"content": "hello.txt was created."}],
     ]
     script.turns["information_digester"] = [{"content": "created hello.txt"}]
@@ -92,7 +98,8 @@ async def test_worker_finish_triggers_main_report_turn(runtime, script, conducto
     reply = await conductor.send(sid, "make hello.txt")
     await conductor.drain()
 
-    assert reply == "Working on it."
+    assert reply == _started(GOAL)
+    assert script.llm_turns("main")[0] == 1
     [worker] = await _workers(runtime)
     main = await conductor.main_id(sid)
     assert worker["parent_id"] == main
@@ -114,7 +121,7 @@ async def test_needs_input_answer_continues_worker(runtime, script, conductor):
         [{"content": "named it"}],
     ]
     script.queue["main"] = [
-        [_call("start_worker", goal=GOAL), {"content": "started"}],
+        [_call("start_worker", goals=[GOAL]), {"content": "started"}],
         [{"content": "Which name?"}],
     ]
     sid = runtime["session"]["id"]
@@ -148,7 +155,7 @@ async def test_user_message_interrupts_and_auto_resumes_worker(
     after it, and then finishes.
     """
     sid = runtime["session"]["id"]
-    script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
+    script.queue["main"] = [[_call("start_worker", goals=[GOAL]), {"content": "s"}]]
     # Long enough to still be streaming when the user message arrives.
     script.turns["information_digester"] = [
         {"content": "word " * 150, "chunk_delay": 0.02}
@@ -203,7 +210,7 @@ async def test_pause_holds_and_resume_releases_worker(runtime, script, conductor
     Expected: the hold survives auto-resume; resume_worker finishes the worker.
     """
     sid = runtime["session"]["id"]
-    script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
+    script.queue["main"] = [[_call("start_worker", goals=[GOAL]), {"content": "s"}]]
     script.turns["information_digester"] = [SLOW]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
@@ -239,7 +246,7 @@ async def test_steer_and_cancel_worker(runtime, script, conductor):
     publishes worker.finished cancelled once, and no report turn follows.
     """
     sid = runtime["session"]["id"]
-    script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
+    script.queue["main"] = [[_call("start_worker", goals=[GOAL]), {"content": "s"}]]
     # Long enough that the cancel always lands first.
     script.turns["information_digester"] = [
         {"content": "word " * 300, "chunk_delay": 0.02}
@@ -272,7 +279,7 @@ async def _restarted_worker(runtime, script, conductor):
     """A worker and one subagent left ``interrupted`` (held) as after a restart."""
     host, sid = runtime["host"], runtime["session"]["id"]
     script.queue["main"] = [
-        [_call("start_worker", goal=GOAL), {"content": "s"}],
+        [_call("start_worker", goals=[GOAL]), {"content": "s"}],
         [{"content": "reported"}],
     ]
     await conductor.send(sid, "go")
@@ -367,7 +374,7 @@ async def test_user_cancel_of_running_worker_gets_report_turn(
     Expected: worker.finished says cancelled and main gets a report turn.
     """
     sid = runtime["session"]["id"]
-    script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
+    script.queue["main"] = [[_call("start_worker", goals=[GOAL]), {"content": "s"}]]
     script.turns["information_digester"] = [
         {"content": "word " * 300, "chunk_delay": 0.02}
     ]
@@ -446,24 +453,21 @@ async def test_status_marks_ended_worker_with_open_subagents(
 async def test_start_worker_refuses_duplicate_goal_and_says_to_wait(
     runtime, script, conductor
 ):
-    """Condition: main starts a worker, then starts one again with the same goal.
+    """Condition: main starts a worker; next turn it starts the same goal again.
 
-    Expected: the first reply tells main to end its turn and wait for the report;
-    the second is refused, naming the running worker; only one worker exists.
+    Expected: the second call is refused (naming the running worker) and the
+    turn goes on to a normal reply; only one worker exists.
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [
-        [
-            _call("start_worker", goal=GOAL),
-            _call("start_worker", goal=f"  {GOAL.upper()} "),
-            {"content": "started"},
-        ]
+        [_call("start_worker", goals=[GOAL])],
+        [_call("start_worker", goals=f"  {GOAL.upper()} "), {"content": "waiting"}],
     ]
     script.turns["information_digester"] = [SLOW]
     await conductor.send(sid, "go")
+    assert await conductor.send(sid, "again") == "waiting"
     [worker] = await _workers(runtime)
-    first, second = await _tool_results(runtime["host"], await conductor.main_id(sid))
-    assert "end your turn" in str(first)
+    _, second = await _tool_results(runtime["host"], await conductor.main_id(sid))
     assert str(second).startswith("error:")
     assert worker["id"] in str(second)
     await conductor.drain()
@@ -483,11 +487,7 @@ async def test_resume_worker_refuses_a_running_worker(
     monkeypatch.setattr(worker_module, "new_agent_id", lambda _role: next(ids))
     sid = runtime["session"]["id"]
     script.queue["main"] = [
-        [
-            _call("start_worker", goal=GOAL),
-            _call("start_worker", goal="Create bye.txt"),
-            {"content": "started"},
-        ],
+        [_call("start_worker", goals=[GOAL, "Create bye.txt"])],
         [
             _call("resume_worker", worker_id="information_digester-b"),
             {"content": "a reported"},
@@ -510,32 +510,101 @@ async def test_resume_worker_refuses_a_running_worker(
 
 
 async def test_main_turn_stops_after_starting_a_worker(runtime, script, conductor):
-    """Condition: after start_worker succeeds, main calls other tools in that turn.
+    """Condition: one main turn calls start_worker and list_workers together.
 
-    Expected: those calls are refused with "end your turn"; a start_worker with a
-    different goal still works; the next turn's tools are not blocked.
+    Expected: the turn ends right after start_worker (list_workers is not run,
+    no further LLM call); the reply is the generated text; the next turn's
+    tools work.
     """
     sid = runtime["session"]["id"]
+    calls = [
+        {"name": "start_worker", "arguments": {"goals": [GOAL]}},
+        {"name": "list_workers", "arguments": {}},
+    ]
     script.queue["main"] = [
-        [
-            _call("start_worker", goal=GOAL),
-            _call("list_workers"),
-            _call("start_worker", goal="Create bye.txt"),
-            {"content": "started"},
-        ],
+        [{"content": "", "tool_calls": calls}, {"content": "UNREACHED"}],
         [_call("list_workers"), {"content": "listed"}],
     ]
     script.turns["information_digester"] = [SLOW]
-    await conductor.send(sid, "go")
+    assert await conductor.send(sid, "go") == _started(GOAL)
     main = await conductor.main_id(sid)
-    _, listed, second = await _tool_results(runtime["host"], main)
-    assert "end your turn" in str(listed)
-    assert str(second).startswith("started worker")
-    assert len(await _workers(runtime)) == 2
+    started, skipped = await _tool_results(runtime["host"], main)
+    assert str(started).startswith("started worker information_digester-")
+    assert "not run" in str(skipped)
+    assert script.llm_turns("main") == [1]
 
-    await conductor.send(sid, "status?")
+    assert await conductor.send(sid, "status?") == "listed"
     assert str((await _tool_results(runtime["host"], main))[-1]).startswith("Workers:")
     await conductor.drain()
+
+
+@pytest.mark.parametrize(
+    ("limit", "goals", "started"),
+    [
+        (1, [GOAL, "Create bye.txt"], 0),
+        (2, [GOAL, "Create bye.txt"], 2),
+        (1, GOAL, 1),
+        (2, [GOAL, "  "], 0),
+        (2, [GOAL, f" {GOAL.upper()}"], 0),
+    ],
+)
+async def test_start_worker_goals_and_cap(
+    runtime, script, conductor, limit, goals, started
+):
+    """Condition: start_worker with goals under a max_parallel_llm cap.
+
+    Expected: within the cap all goals start and the turn ends; over the cap,
+    a blank goal or a repeated goal is an error, nothing starts and the turn
+    goes on; a plain string is one goal.
+    """
+    runtime["host"].gate.set_limit(limit)
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [
+        [_call("start_worker", goals=goals), {"content": "not started"}]
+    ]
+    script.turns["information_digester"] = [SLOW]
+    reply = await conductor.send(sid, "go")
+    assert len(await _workers(runtime)) == started
+    if started:
+        assert reply == _started(*([goals] if isinstance(goals, str) else goals))
+    else:
+        assert reply == "not started"
+        (error,) = await _tool_results(runtime["host"], await conductor.main_id(sid))
+        assert str(error).startswith("error:")
+    if limit == 1 and not started:
+        assert "at most 1 worker" in str(error)
+    await conductor.drain()
+
+
+async def test_active_worker_counts_toward_the_cap(runtime, script, conductor):
+    """Condition: cap 1, a worker is running, main starts another goal.
+
+    Expected: refused naming the limit; still one worker.
+    """
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [
+        [_call("start_worker", goals=[GOAL])],
+        [_call("start_worker", goals=["Create bye.txt"]), {"content": "later"}],
+    ]
+    script.turns["information_digester"] = [SLOW]
+    await conductor.send(sid, "go")
+    assert await conductor.send(sid, "and bye") == "later"
+    error = (await _tool_results(runtime["host"], await conductor.main_id(sid)))[-1]
+    assert "at most 1 worker" in str(error)
+    assert len(await _workers(runtime)) == 1
+    await conductor.drain()
+
+
+async def test_start_worker_description_states_the_cap(runtime, conductor):
+    """Condition: the LLM gate allows 3 parallel calls.
+
+    Expected: main's start_worker description says up to 3 workers at once.
+    """
+    runtime["host"].gate.set_limit(3)
+    sid = runtime["session"]["id"]
+    spec = await conductor._main_spec(sid, await conductor.main_id(sid))
+    tool = next(t for t in spec.tools if t.name == "start_worker")
+    assert "up to 3 worker(s) at once" in tool.description
 
 
 async def test_main_status_block_names_the_working_folder(runtime, script, conductor):

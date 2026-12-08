@@ -108,7 +108,7 @@ def test_cli_send_wait_prints_reply_and_tree(live_url, capsys, script, session_i
     Expected: the reply, then a tree with main and its indented Information Digester.
     """
     script.queue["main"] = [
-        [call("start_worker", goal="g"), {"content": "Working."}],
+        [call("start_worker", goals=["g"]), {"content": "Working."}],
         [{"content": "All done."}],
     ]
     code, out, _ = run(live_url, capsys, "send", session_id, "go", "--wait")
