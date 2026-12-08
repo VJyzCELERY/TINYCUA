@@ -71,6 +71,8 @@ export interface AgentSummary {
   ended_at: string | number | null
   /** Where a sandboxed agent's writes go; null = it writes the session workdir. */
   sandbox_dir: string | null
+  /** Task whose execute_task delegation chain the agent belongs to. */
+  task_id?: number | null
 }
 
 export interface ToolCall {

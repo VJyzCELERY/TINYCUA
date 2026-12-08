@@ -37,3 +37,17 @@ test('shows each agent sandbox copy or the session workdir', () => {
   expect(screen.getByText('sandbox:')).toBeInTheDocument()
   expect(screen.getAllByRole('button', { name: /^Copy/ })).toHaveLength(2)
 })
+
+test('tags agents of a task chain with their task number', () => {
+  // Condition: an executor belongs to task 3; the worker belongs to no task.
+  // Expected: one "task #3" tag, on the executor only.
+  const agents = [agent('d1', 'information_digester', '/sb/d1'), { ...agent('e1', 'task_executor', null, 'd1'), task_id: 3 }]
+  const state = {
+    ...initialSessionState(),
+    agents: Object.fromEntries(agents.map((a) => [a.id, a])),
+    agentOrder: ['d1', 'e1'],
+  }
+  render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  expect(screen.getAllByText(/^task #/)).toHaveLength(1)
+  expect(screen.getByText('task #3')).toBeInTheDocument()
+})

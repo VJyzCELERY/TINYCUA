@@ -46,6 +46,7 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: 
             >
               <span className="font-medium">{agent.role}</span>
               <span className="truncate text-xs text-neutral-500">{agent.title}</span>
+              {agent.task_id != null && <span className="shrink-0 text-xs text-neutral-500">task #{agent.task_id}</span>}
             </button>
             {agent.hold && <span className="text-xs text-amber-600 dark:text-amber-400">held</span>}
             <StatusBadge status={agent.status} />
