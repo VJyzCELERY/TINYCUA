@@ -3,8 +3,59 @@
 import shutil
 
 import pytest
+from tinycua_sdk import tool
 
+from tinycua.runtime.agents import AgentSpec
 from tinycua.runtime.app import Runtime
+
+
+@tool
+def step(n: int) -> str:
+    """Return the step number.
+
+    Args:
+        n: Step number.
+    """
+    return str(n)
+
+
+def _steps(count):
+    """``count`` tool turns with distinct arguments, then a final answer."""
+    calls = [
+        {"content": "", "tool_calls": [{"name": "step", "arguments": {"n": i}}]}
+        for i in range(count)
+    ]
+    return [*calls, {"content": "finished"}]
+
+
+@pytest.mark.parametrize(
+    ("limit", "turns", "status", "error"),
+    [(2, 5, "failed", "max_iterations"), (0, 60, "done", None)],
+)
+async def test_max_iterations_setting_caps_new_runs(
+    tmp_path, script, limit, turns, status, error
+):
+    """Condition: the max_iterations setting is 2, or 0 (no limit) with more
+    tool turns than the default cap of 50, then an agent starts.
+
+    Expected: 2 stops the run at the cap; 0 lets it run to its answer.
+    """
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        await rt.sessions.save_profile(name="p", base_url="http://x/v1", model="m")
+        session = await rt.sessions.create(title="s", workdir=str(tmp_path))
+        await rt.db.set_setting("max_iterations", limit)
+        await rt.apply_settings()
+        script.turns["task_executor"] = _steps(turns)
+        aid = await rt.host.create(session["id"], "task_executor")
+
+        await rt.host.start(aid, AgentSpec("task_executor", "sys", [step]), [])
+        await rt.host.wait(aid)
+
+        row = await rt.host.get(aid)
+        assert (row["status"], row["error"]) == (status, error)
+    finally:
+        await rt.close()
 
 
 async def test_runtime_runs_a_main_turn_from_a_data_dir(tmp_path, script):

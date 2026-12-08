@@ -81,11 +81,15 @@ Every error has the body:
 | `PUT /api/settings` | Any subset of Settings | Settings (applied live) |
 
 Settings: `{"max_parallel_llm": 1, "searxng_url": null, "allow_private_fetch":
-false, "retention_days": 7, "retention_max_gb": 2}`. Validation:
-`max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
-`allow_private_fetch` a boolean, retention values > 0. Only
-`max_parallel_llm` needs a live apply; the others are read when an agent is
-built or the sweeper runs.
+false, "retention_days": 7, "retention_max_gb": 2, "max_iterations": 50}`.
+Validation: `max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
+`allow_private_fetch` a boolean, retention values > 0, `max_iterations` an
+integer >= 0. `max_parallel_llm` and `max_iterations` are applied live:
+`max_iterations` caps the LLM turns of every agent run started afterwards
+(`0` = no limit; runs already going keep their cap); an agent that reaches
+the cap ends `failed` with error `max_iterations`. The others are read when
+an agent is built or the sweeper runs. The CLI sets any key with
+`tinycua settings --set max_iterations=0`.
 
 ### Model profiles
 

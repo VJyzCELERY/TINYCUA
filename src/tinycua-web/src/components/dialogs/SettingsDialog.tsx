@@ -92,6 +92,16 @@ export function SettingsDialog({ profiles, onProfilesChanged, onClose }: Props) 
               onChange={(e) => set({ max_parallel_llm: Number(e.target.value) })}
             />
           </Field>
+          <Field label="Max agent iterations" hint="LLM turns per agent run before it stops as failed. 0 = no limit. Applies to agents started after saving.">
+            <input
+              className="input w-24"
+              type="number"
+              min={0}
+              step={1}
+              value={settings.max_iterations}
+              onChange={(e) => set({ max_iterations: Number(e.target.value) })}
+            />
+          </Field>
           <Field label="SearXNG URL" hint="Empty disables web search.">
             <input
               className="input font-mono"

@@ -18,6 +18,8 @@ export interface Settings {
   allow_private_fetch: boolean
   retention_days: number
   retention_max_gb: number
+  /** LLM turns per agent run; 0 = no limit. */
+  max_iterations: number
 }
 
 export interface ModelProfile {

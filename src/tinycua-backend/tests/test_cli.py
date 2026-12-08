@@ -51,13 +51,16 @@ def test_cli_session_profile_and_settings_commands(live_url, capsys, session_id)
         "max_parallel_llm=2",
         "--set",
         "searxng_url=http://127.0.0.1:1",
+        "--set",
+        "max_iterations=0",
     )
     assert code == 0
     settings = json.loads(out)
-    assert (settings["max_parallel_llm"], settings["searxng_url"]) == (
-        2,
-        "http://127.0.0.1:1",
-    )
+    assert (
+        settings["max_parallel_llm"],
+        settings["searxng_url"],
+        settings["max_iterations"],
+    ) == (2, "http://127.0.0.1:1", 0)
     assert json.loads(run(live_url, capsys, "settings")[1]) == settings
     assert run(live_url, capsys, "settings", "--set", "oops")[0] == 2
 

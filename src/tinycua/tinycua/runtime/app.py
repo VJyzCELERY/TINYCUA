@@ -21,7 +21,12 @@ from pathlib import Path
 from tinycua.cua.display import DisplayManager
 from tinycua.cua.frames import FrameStore
 from tinycua.roles import RoleContext
-from tinycua.runtime.agents import AgentFactory, AgentHost, default_agent_factory
+from tinycua.runtime.agents import (
+    DEFAULT_MAX_ITERATIONS,
+    AgentFactory,
+    AgentHost,
+    default_agent_factory,
+)
 from tinycua.runtime.approvals import Approvals
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.compaction import Compactor
@@ -113,6 +118,7 @@ class Runtime:
         )
         rt.workers = Workers(host, rt.context, WorkStore(db))
         rt.conductor = Conductor(host, rt.workers, control)
+        await rt.apply_settings()
         return rt
 
     async def context(self, session_id: str) -> RoleContext:
@@ -131,8 +137,15 @@ class Runtime:
         )
 
     async def apply_settings(self) -> None:
-        """Apply live-updatable settings (``max_parallel_llm``)."""
+        """Apply live-updatable settings.
+
+        ``max_parallel_llm`` resizes the LLM gate; ``max_iterations`` (``0`` =
+        no limit) caps the LLM turns of agent runs started from now on.
+        """
         self.gate.set_limit(int(await self.db.get_setting("max_parallel_llm", 1)))
+        self.host.max_iterations = int(
+            await self.db.get_setting("max_iterations", DEFAULT_MAX_ITERATIONS)
+        )
 
     async def close(self) -> None:
         """Stop every virtual display and close the database."""

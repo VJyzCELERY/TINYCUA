@@ -13,6 +13,7 @@ Example:
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -36,6 +37,17 @@ TERMINAL = frozenset({"done", "failed", "cancelled"})
 
 _RESULT_PREVIEW = 4000
 _SAFETY_STOPS = ("no_progress", "max_iterations")
+DEFAULT_MAX_ITERATIONS = 50
+"""LLM turns per agent start unless the ``max_iterations`` setting says otherwise."""
+
+
+def _turn_cap(spec_cap: int | None, host_cap: int) -> int:
+    """Return the SDK turn cap: the spec's, else the host's; ``0`` = no limit.
+
+    The SDK has no "unlimited" value, so no limit is ``sys.maxsize`` turns.
+    """
+    cap = host_cap if spec_cap is None else spec_cap
+    return cap if cap > 0 else sys.maxsize
 
 
 @dataclass
@@ -48,7 +60,8 @@ class AgentSpec:
         tools: Tools available to the agent.
         priority: Use the LLM gate's priority lane (main agent).
         before_tool: Optional guard; a non-``None`` return replaces the call.
-        max_iterations: LLM turn cap per start.
+        max_iterations: LLM turn cap per start; ``None`` uses the host's
+            ``max_iterations`` (the global setting); ``0`` means no limit.
     """
 
     role: str
@@ -56,7 +69,7 @@ class AgentSpec:
     tools: list[Tool] = field(default_factory=list)
     priority: bool = False
     before_tool: ToolGuard | None = None
-    max_iterations: int = 50
+    max_iterations: int | None = None
 
 
 def default_agent_factory(spec: AgentSpec, model: LanguageModel) -> Agent:
@@ -172,6 +185,7 @@ class AgentHost:
         self._runs: dict[str, AgentRun] = {}
         self._done: dict[str, asyncio.Event] = {}
         self.view_builder: ViewBuilder | None = None
+        self.max_iterations = DEFAULT_MAX_ITERATIONS
 
     async def create(
         self,
@@ -293,7 +307,7 @@ class AgentHost:
             hooks=hooks,
             run_id=uuid.uuid4().hex,
             agent_id=agent_run_id,
-            max_iterations=spec.max_iterations,
+            max_iterations=_turn_cap(spec.max_iterations, self.max_iterations),
         )
         await hooks.persist(agent_run_id, run.messages)
         await self.db.execute(
