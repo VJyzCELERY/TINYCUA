@@ -126,3 +126,33 @@ export interface SendResult {
   reply: string | null
   main_id: string
 }
+
+export type TaskStatus = 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped'
+
+export interface WorkTask {
+  id: number
+  parent_id: number | null
+  title: string
+  description: string
+  status: TaskStatus
+  result: string
+}
+
+export interface WorkFact {
+  id: number
+  agent_run_id: string | null
+  statement: string
+  source: string
+  created_at: number
+}
+
+/** One worker's goal, task list and facts (`GET /api/sessions/{id}/work`). */
+export interface WorkerWork {
+  worker_id: string
+  title: string
+  status: AgentStatus
+  goal: string | null
+  goal_version: number | null
+  tasks: WorkTask[]
+  facts: WorkFact[]
+}

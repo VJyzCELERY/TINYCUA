@@ -10,6 +10,7 @@ import type {
   SessionInput,
   Settings,
   TraceMessage,
+  WorkerWork,
 } from './types'
 
 /** An API failure carrying the contract's `{error: {code, message}}` fields. */
@@ -89,6 +90,7 @@ export const api = {
     request<AgentSummary>('POST', `/api/agents/${enc(id)}/control`, { action }),
   agentMessages: (id: string) => request<TraceMessage[]>('GET', `/api/agents/${enc(id)}/messages`),
 
+  sessionWork: (id: string) => request<WorkerWork[]>('GET', `${session(id)}/work`),
   listChanges: (id: string) => request<FileChange[]>('GET', `${session(id)}/changes`),
   revertChange: (id: string) => request<FileChange>('POST', `/api/changes/${enc(id)}/revert`),
   pendingApprovals: (id: string) =>

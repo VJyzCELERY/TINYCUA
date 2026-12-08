@@ -50,6 +50,8 @@ export interface SessionState {
   agentVersion: Record<string, number>
   /** Increments after each finished tool call (file changes may exist). */
   changesVersion: number
+  /** Increments when a worker's goal, tasks or facts may have changed. */
+  workVersion: number
 }
 
 export type SessionAction =
@@ -61,6 +63,18 @@ export type SessionAction =
   | { type: 'send-failed'; text: string }
   | { type: 'synced'; agentId: string }
   | { type: 'approval-decided'; id: string; approve: boolean }
+
+/** Tools whose finish can change a worker's goal, tasks or facts. */
+const WORK_TOOLS: ReadonlySet<string> = new Set([
+  'set_goal',
+  'update_goal',
+  'create_tasks',
+  'update_task',
+  'execute_task',
+  'record_fact',
+  'draft_tasks',
+])
+const TERMINAL: ReadonlySet<AgentStatus> = new Set(['done', 'failed', 'cancelled'])
 
 const ACTIVE: ReadonlySet<AgentStatus> = new Set(['pending', 'running', 'awaiting_approval'])
 
@@ -83,6 +97,7 @@ export function initialSessionState(): SessionState {
     settled: {},
     agentVersion: {},
     changesVersion: 0,
+    workVersion: 0,
   }
 }
 
@@ -103,8 +118,10 @@ function applyStatus(state: SessionState, id: string, payload: Record<string, un
   const status = payload.status as AgentStatus
   const hold = typeof payload.hold === 'boolean' ? payload.hold : current.hold
   const settled = isActive(status) ? state.settled : { ...state.settled, [id]: (state.settled[id] ?? 0) + 1 }
+  const workerEnded = current.role === 'information_digester' && TERMINAL.has(status)
   return {
     ...state,
+    workVersion: state.workVersion + (workerEnded ? 1 : 0),
     agents: { ...state.agents, [id]: { ...current, status, hold } },
     agentVersion: { ...state.agentVersion, [id]: (state.agentVersion[id] ?? 0) + 1 },
     settled,
@@ -186,7 +203,9 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
       return agentId ? applyTool(state, agentId, payload, false) : state
     case 'tool.finished': {
       const next = agentId ? applyTool(state, agentId, payload, true) : state
-      return { ...next, changesVersion: next.changesVersion + 1 }
+      const name = String((payload.call as CallPayload | undefined)?.name ?? '')
+      const work = WORK_TOOLS.has(name) ? 1 : 0
+      return { ...next, changesVersion: next.changesVersion + 1, workVersion: next.workVersion + work }
     }
     case 'llm.usage':
       return agentId ? addUsage(state, agentId, payload) : state

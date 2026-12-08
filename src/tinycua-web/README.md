@@ -53,6 +53,7 @@ server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
 | Tab | Shows |
 |---|---|
 | Agents | Live agent tree with status and hold indicator; pause, resume, cancel. Selecting an agent opens its trace. |
+| Tasks | Per worker: status, current goal, task tree with statuses and results, and recorded facts (source and agent). Refreshes when work tools finish or a worker ends. Selecting a worker opens its trace. |
 | Trace | Message timeline of the selected agent (default: main) with token usage, and JSON/JSONL export links. |
 | Changes | Recorded file changes with diffs and revert. |
 | Screen | The latest frame of the session's virtual display. |

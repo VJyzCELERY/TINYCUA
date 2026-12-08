@@ -201,3 +201,31 @@ describe('SSE dedupe', () => {
     expect(replayed.usage.w1.total).toBe(4)
   })
 })
+
+describe('work refresh', () => {
+  test('bumps workVersion on work tool calls and terminal worker statuses only', () => {
+    // Condition: work tools finish, an unrelated tool finishes, a work tool only
+    // starts, a worker runs then ends, and a subagent ends.
+    // Expected: only finished work tools and the worker ending bump the counter.
+    const work = ['set_goal', 'update_goal', 'create_tasks', 'update_task', 'execute_task', 'record_fact', 'draft_tasks']
+    let state = apply([
+      ev('agent.created', { ...agent('d1', 'information_digester') }, 'd1'),
+      ev('agent.created', { ...agent('e1', 'task_executor', 'd1') }, 'e1'),
+    ])
+    expect(state.workVersion).toBe(0)
+    state = apply(work.map((name) => ev('tool.finished', { call: { id: name, name }, result: 'ok' }, 'd1')), state)
+    expect(state.workVersion).toBe(work.length)
+    state = apply(
+      [
+        ev('tool.finished', { call: { id: 'r', name: 'read_file' }, result: 'x' }, 'd1'),
+        ev('tool.started', { call: { id: 's', name: 'set_goal' } }, 'd1'),
+        ev('agent.status', { status: 'running', hold: false }, 'd1'),
+        ev('agent.status', { status: 'done', hold: false }, 'e1'),
+      ],
+      state,
+    )
+    expect(state.workVersion).toBe(work.length)
+    state = apply([ev('agent.status', { status: 'failed', hold: false }, 'd1')], state)
+    expect(state.workVersion).toBe(work.length + 1)
+  })
+})

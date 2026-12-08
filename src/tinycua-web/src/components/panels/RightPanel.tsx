@@ -3,9 +3,10 @@ import type { SessionAction, SessionState } from '../../state/session'
 import { AgentsPanel } from './AgentsPanel'
 import { ChangesPanel } from './ChangesPanel'
 import { ScreenPanel } from './ScreenPanel'
+import { TasksPanel } from './TasksPanel'
 import { TracePanel } from './TracePanel'
 
-const TABS = ['Agents', 'Trace', 'Changes', 'Screen'] as const
+const TABS = ['Agents', 'Tasks', 'Trace', 'Changes', 'Screen'] as const
 type Tab = (typeof TABS)[number]
 
 interface Props {
@@ -16,11 +17,15 @@ interface Props {
   workdir: string
 }
 
-/** Tabbed side panel: agents, trace, changes and screen. */
+/** Tabbed side panel: agents, tasks, trace, changes and screen. */
 export function RightPanel({ sessionId, state, dispatch, workdir }: Props) {
   const [tab, setTab] = useState<Tab>('Agents')
   const [selected, setSelected] = useState<string | null>(null)
   const agentId = selected ?? state.mainId
+  const showTrace = (id: string) => {
+    setSelected(id)
+    setTab('Trace')
+  }
 
   function onKeyDown(event: React.KeyboardEvent) {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
@@ -55,12 +60,10 @@ export function RightPanel({ sessionId, state, dispatch, workdir }: Props) {
             dispatch={dispatch}
             selectedId={agentId}
             workdir={workdir}
-            onSelect={(id) => {
-              setSelected(id)
-              setTab('Trace')
-            }}
+            onSelect={showTrace}
           />
         )}
+        {tab === 'Tasks' && <TasksPanel sessionId={sessionId} state={state} selectedId={agentId} onSelect={showTrace} />}
         {tab === 'Trace' && <TracePanel sessionId={sessionId} state={state} dispatch={dispatch} agentId={agentId} workdir={workdir} />}
         {tab === 'Changes' && <ChangesPanel sessionId={sessionId} version={state.changesVersion} />}
         {tab === 'Screen' && <ScreenPanel sessionId={sessionId} frameId={state.frameId} />}
