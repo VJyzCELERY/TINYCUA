@@ -209,15 +209,15 @@ tinycua [--url http://127.0.0.1:8765] <command>
 
 | Command | Does |
 |---|---|
-| `tinycua profiles add --name N --base-url U --model M [--api-key K]` | Create a model profile (vision off, `max_context` 131072; change those in the web UI or via the API). |
+| `tinycua profiles add --name N --base-url U --model M [--api-key K] [--supports-vision] [--max-context N]` | Create a model profile (vision off and `max_context` 131072 unless given). |
 | `tinycua profiles list` | List profiles. |
-| `tinycua sessions create [--title T] [--workdir D] [--mode ask\|yolo]` | Create a session (uses the first profile). |
+| `tinycua sessions create [--title T] [--workdir D] [--mode ask\|yolo] [--profile ID]` | Create a session on profile `ID` (default: the first profile). |
 | `tinycua sessions list` | List sessions. |
 | `tinycua send SESSION TEXT` | Run one main turn; print the reply. |
 | `tinycua send SESSION TEXT --wait [--timeout S]` | Also wait for workers and report turns; print the latest reply, status and agent tree. |
 | `tinycua send SESSION TEXT --stream` | Stream the main agent's text and every agent's tool calls until the main turn ends. |
 | `tinycua agents SESSION` | List the session's agents. |
-| `tinycua control AGENT pause\|resume\|cancel [--message M]` | Hold, resume or cancel an agent. |
+| `tinycua control AGENT pause\|resume\|cancel [--message M]` | Hold, resume or cancel an agent. `resume` continues a worker left `interrupted` by a restart; `cancel` on a worker cancels its whole tree. |
 | `tinycua approve APPROVAL_ID [--deny]` | Approve (default) or deny a pending approval. |
 | `tinycua export SESSION [--format json\|jsonl] [-o FILE]` | Download the trace. |
 | `tinycua settings [--set key=value ...]` | Show settings, or update them (values are parsed as JSON when possible). |

@@ -240,14 +240,24 @@ _HANDLERS: dict[str, Callable[[httpx.AsyncClient, argparse.Namespace], Any]] = {
     "sessions.create": _json_command(
         "POST",
         "/api/sessions",
-        lambda a: _drop_none(title=a.title, workdir=a.workdir, approval_mode=a.mode),
+        lambda a: _drop_none(
+            title=a.title,
+            workdir=a.workdir,
+            approval_mode=a.mode,
+            model_profile_id=a.profile,
+        ),
     ),
     "sessions.list": _json_command("GET", "/api/sessions", None),
     "profiles.add": _json_command(
         "POST",
         "/api/model-profiles",
         lambda a: _drop_none(
-            name=a.name, base_url=a.base_url, model=a.model, api_key=a.api_key
+            name=a.name,
+            base_url=a.base_url,
+            model=a.model,
+            api_key=a.api_key,
+            supports_vision=a.supports_vision,
+            max_context=a.max_context,
         ),
     ),
     "profiles.list": _json_command("GET", "/api/model-profiles", None),
@@ -278,6 +288,7 @@ def _parser() -> argparse.ArgumentParser:
     create.add_argument("--title")
     create.add_argument("--workdir")
     create.add_argument("--mode", choices=["ask", "yolo"])
+    create.add_argument("--profile", help="model profile id")
     sessions.add_parser("list")
 
     send = sub.add_parser("send", help="send a message to a session")
@@ -310,6 +321,8 @@ def _parser() -> argparse.ArgumentParser:
     add.add_argument("--base-url", required=True)
     add.add_argument("--model", required=True)
     add.add_argument("--api-key")
+    add.add_argument("--supports-vision", action="store_true")
+    add.add_argument("--max-context", type=int, help="tokens (default 131072)")
     profiles.add_parser("list")
 
     sub.add_parser("settings").add_argument("--set", action="append", default=[])

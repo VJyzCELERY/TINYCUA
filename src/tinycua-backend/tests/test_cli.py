@@ -62,6 +62,43 @@ def test_cli_session_profile_and_settings_commands(live_url, capsys, session_id)
     assert run(live_url, capsys, "settings", "--set", "oops")[0] == 2
 
 
+def test_cli_profile_flags_and_session_profile(live_url, capsys, tmp_path):
+    """Condition: add a vision profile with a context size; create a session on it.
+
+    Expected: the profile stores both flags; the session uses the profile; a
+    non-positive context size is rejected by the server.
+    """
+    args = ["profiles", "add", "--name", "v", "--base-url", PROFILE["base_url"]]
+    code, out, _ = run(
+        live_url,
+        capsys,
+        *args,
+        "--model",
+        "m",
+        "--supports-vision",
+        "--max-context",
+        "8192",
+    )
+    assert code == 0
+    profile = json.loads(out)
+    assert (profile["supports_vision"], profile["max_context"]) == (True, 8192)
+    code, out, _ = run(
+        live_url,
+        capsys,
+        "sessions",
+        "create",
+        "--workdir",
+        str(tmp_path),
+        "--profile",
+        profile["id"],
+    )
+    assert code == 0
+    assert json.loads(out)["model_profile_id"] == profile["id"]
+    code, _, err = run(live_url, capsys, *args, "--model", "m", "--max-context", "0")
+    assert code == 1
+    assert "max_context" in err
+
+
 def test_cli_send_wait_prints_reply_and_tree(live_url, capsys, script, session_id):
     """Condition: ``send --wait`` with a worker.
 
