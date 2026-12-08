@@ -29,6 +29,7 @@ from typing import IO
 from Xlib import display as xdisplay
 from Xlib import error as xerror
 
+from tinycua.tools.python import ManagedPython
 from tinycua.tools.shell import sandbox_argv
 from tinycua.tools.workspace import Workspace
 
@@ -56,6 +57,7 @@ class Display:
         number: X display number ``N``.
         process: The ``Xvfb`` process.
         conn: Xlib connection used by the screen tools.
+        python: TinyCUA's interpreter put first on launched apps' ``PATH``.
         log_file: Shared log of the server and launched apps.
         apps: Launched app processes (each leads its own process group).
     """
@@ -65,15 +67,21 @@ class Display:
     conn: xdisplay.Display
     log_file: IO[bytes]
     apps: list[subprocess.Popen] = field(default_factory=list)
+    python: ManagedPython | None = None
 
     @property
     def name(self) -> str:
         """Return the display name, e.g. ``:100``."""
         return f":{self.number}"
 
-    def env(self) -> dict[str, str]:
-        """Return the environment for apps: ours minus user display variables."""
+    def env(self, *, sandboxed: bool = False) -> dict[str, str]:
+        """Return the environment for apps: ours minus user display variables.
+
+        With :attr:`python` ready, its interpreter comes first on ``PATH``.
+        """
         env = {k: v for k, v in os.environ.items() if k not in _UNSAFE_ENV}
+        if self.python is not None:
+            env = self.python.env(env, sandboxed=sandboxed)
         env["DISPLAY"] = self.name
         return env
 
@@ -100,7 +108,7 @@ class Display:
         proc = subprocess.Popen(  # noqa: S603 - approval-gated agent command
             argv,
             cwd=cwd,
-            env=self.env(),
+            env=self.env(sandboxed=sandbox is not None),
             stdin=subprocess.DEVNULL,
             stdout=self.log_file,
             stderr=self.log_file,
@@ -124,7 +132,12 @@ class DisplayManager:
     """Start, look up and stop the virtual display of each session."""
 
     def __init__(
-        self, data_dir: Path, *, xvfb: str = "Xvfb", size: tuple[int, int] = (1280, 800)
+        self,
+        data_dir: Path,
+        *,
+        xvfb: str = "Xvfb",
+        size: tuple[int, int] = (1280, 800),
+        python: ManagedPython | None = None,
     ) -> None:
         """Create a manager.
 
@@ -132,9 +145,10 @@ class DisplayManager:
             data_dir: Data directory; server/app logs go to ``displays/``.
             xvfb: Xvfb executable.
             size: Screen width and height in pixels.
+            python: TinyCUA's interpreter for launched apps.
         """
         self.log_dir = data_dir / "displays"
-        self.xvfb, self.size = xvfb, size
+        self.xvfb, self.size, self.python = xvfb, size, python
         self._displays: dict[str, Display] = {}
         self._lock = asyncio.Lock()
 
@@ -216,7 +230,7 @@ class DisplayManager:
             with contextlib.suppress(xerror.DisplayError, OSError):
                 # "unix:" never falls back to TCP (which can hang on connect).
                 conn = xdisplay.Display(f"unix:{number}")
-                return Display(number, proc, conn, log_file)
+                return Display(number, proc, conn, log_file, python=self.python)
             await asyncio.sleep(0.05)
         _kill_group(proc)
         return None

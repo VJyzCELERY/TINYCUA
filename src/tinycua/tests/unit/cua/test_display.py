@@ -1,5 +1,6 @@
 """Tests for the per-session virtual display manager (tinycua/cua/display.py)."""
 
+import asyncio
 import os
 
 import pytest
@@ -45,6 +46,23 @@ async def test_display_env_never_inherits_user_display(manager):
     assert env["DISPLAY"] == manager.get("s1").name != ":4242"
     assert "WAYLAND_DISPLAY" not in env
     assert "XAUTHORITY" not in env
+
+
+@needs_xvfb
+async def test_launched_apps_use_managed_python(tmp_path, ready_python, workdir):
+    """Condition: a manager with TinyCUA's Python launches a host app.
+    Expected: the app finds the managed python3 first on PATH."""
+    manager = DisplayManager(tmp_path / "data", python=ready_python)
+    try:
+        (await manager.ensure("s1")).launch("command -v python3 > py.txt", workdir)
+        out = workdir / "py.txt"
+        for _ in range(200):
+            if out.exists() and out.read_text():
+                break
+            await asyncio.sleep(0.05)
+        assert out.read_text().strip() == str(ready_python.bin_dir / "python3")
+    finally:
+        manager.stop_all()
 
 
 @needs_xvfb

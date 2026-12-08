@@ -18,6 +18,7 @@ from pathlib import Path
 
 from tinycua_sdk import Tool, tool
 
+from tinycua.tools.python import PYTHON_HINT, ManagedPython
 from tinycua.tools.results import OutputStore
 from tinycua.tools.workspace import Workspace, remove_tree
 
@@ -102,7 +103,12 @@ def _clip(text: str, store: OutputStore | None) -> dict:
 
 
 async def run_command(
-    ws: Workspace, command: str, timeout: int = 120, store: OutputStore | None = None
+    ws: Workspace,
+    command: str,
+    timeout: int = 120,
+    store: OutputStore | None = None,
+    *,
+    python: ManagedPython | None = None,
 ) -> dict:
     """Run ``command`` and return its exit code and combined output.
 
@@ -111,6 +117,8 @@ async def run_command(
         command: Shell command.
         timeout: Seconds before the process group is killed (max 600).
         store: Where to save the full text when output is clipped.
+        python: TinyCUA's interpreter; the command waits for its install and
+            runs with it first on ``PATH`` (inherited env when unavailable).
 
     Returns:
         ``{"exit_code", "output"}``, plus ``timed_out``, ``error``,
@@ -121,6 +129,10 @@ async def run_command(
         return {"error": "command blocked by safety policy"}
     timeout = max(1, min(int(timeout), MAX_TIMEOUT))
     argv = sandbox_argv(ws, command) if ws.sandboxed else ["/bin/bash", "-c", command]
+    env = {**os.environ, "TERM": "dumb"}
+    if python is not None:
+        await python.wait()
+        env = python.env(env, sandboxed=ws.sandboxed)
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=ws.root,
@@ -128,7 +140,7 @@ async def run_command(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         start_new_session=True,
-        env={**os.environ, "TERM": "dumb"},
+        env=env,
     )
     try:
         out, _ = await asyncio.wait_for(proc.communicate(), timeout)
@@ -174,7 +186,11 @@ async def probe_sandbox(scratch: Path) -> str | None:
         remove_tree(scratch)
 
 
-def bash_tool(ws: Workspace, store: OutputStore | None = None) -> Tool:
+def bash_tool(
+    ws: Workspace,
+    store: OutputStore | None = None,
+    python: ManagedPython | None = None,
+) -> Tool:
     """Return the ``bash`` tool bound to ``ws``, spilling long output to ``store``."""
 
     @tool(name="bash")
@@ -185,6 +201,7 @@ def bash_tool(ws: Workspace, store: OutputStore | None = None) -> Tool:
             command: Command line to run.
             timeout: Seconds before it is killed (max 600).
         """
-        return await run_command(ws, command, timeout, store)
+        return await run_command(ws, command, timeout, store, python=python)
 
+    bash.description = f"{bash.description} {PYTHON_HINT}"
     return bash
