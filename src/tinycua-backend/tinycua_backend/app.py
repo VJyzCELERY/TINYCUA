@@ -288,8 +288,26 @@ async def delete_session(session_id: str, request: Request) -> Response:
     for aid in live:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(rt.host.wait(aid), 10)
+    rt.displays.stop(session_id)
     await rt.sessions.delete(session_id)
     return Response(status_code=204)
+
+
+# --- screen -----------------------------------------------------------------
+
+
+def _png(path: Path | None, what: str) -> FileResponse:
+    if path is None:
+        raise ApiError(404, "not_found", f"no {what}")
+    return FileResponse(path, media_type="image/png")
+
+
+@sessions.get("/{session_id}/screen.png")
+async def screen_png(session_id: str, request: Request) -> FileResponse:
+    """Return the session's latest screen frame."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    return _png(rt.frames.latest(session_id), "screen frame yet")
 
 
 # --- chat and control -------------------------------------------------------
@@ -508,22 +526,32 @@ async def events(
     )
 
 
+@agents.get("/frames/{frame_id}.png")
+async def frame_png(frame_id: str, request: Request) -> FileResponse:
+    """Return one stored screen frame."""
+    return _png(_rt(request).frames.path(frame_id), "such frame")
+
+
 # --- app assembly -----------------------------------------------------------
 
 
 async def _sweep_once(rt: Runtime) -> None:
     days = float(await rt.db.get_setting("retention_days", 7))
     max_bytes = int(float(await rt.db.get_setting("retention_max_gb", 2)) * 1024**3)
-    for name in ("sandboxes", "outputs"):
+    for name in ("sandboxes", "outputs", "frames"):
         base = rt.data_dir / name
         if not base.is_dir():
             continue
-        active = {p.name for p in base.iterdir() if rt.host.live(p.name)}
+        active = {
+            p.name
+            for p in base.iterdir()
+            if rt.host.live(p.name) or rt.displays.get(p.name)
+        }
         await asyncio.to_thread(retention.sweep, base, days, max_bytes, active)
 
 
 async def _retention_loop(rt: Runtime) -> None:
-    """Sweep sandboxes and outputs now and then every hour."""
+    """Sweep sandboxes, outputs and frames now and then every hour."""
     while True:
         try:
             await _sweep_once(rt)
