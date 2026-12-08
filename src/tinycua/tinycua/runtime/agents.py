@@ -32,6 +32,7 @@ ViewBuilder = Callable[[str, list[dict[str, Any]]], Awaitable[list[dict[str, Any
 AgentFactory = Callable[["AgentSpec", LanguageModel], Agent]
 
 _RESULT_PREVIEW = 4000
+_SAFETY_STOPS = ("no_progress", "max_iterations")
 
 
 @dataclass
@@ -126,11 +127,11 @@ class _HostHooks(LoopHooks):
             run = self.host.live(ctx.agent_id)
             if run is not None:
                 await self.persist(ctx.agent_id, run.messages)
+            status, error = event["status"], event.get("error")
+            if event.get("finish_reason") in _SAFETY_STOPS:
+                status, error = "failed", event["finish_reason"]
             await self.host.finish(
-                ctx.agent_id,
-                event["status"],
-                run.result if run else None,
-                event.get("error"),
+                ctx.agent_id, status, run.result if run else None, error
             )
         elif status:
             await self.host.set_status(ctx.agent_id, status)

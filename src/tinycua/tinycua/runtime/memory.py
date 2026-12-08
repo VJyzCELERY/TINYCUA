@@ -8,6 +8,7 @@ stretches of work as notes. Every tool is bound to one agent run.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 
@@ -17,7 +18,7 @@ from tinycua.store.db import Database
 
 _PIN_KEY = re.compile(r"[A-Za-z0-9_.-]{1,40}")
 _MAX_PIN_TEXT = 500
-_MAX_RANGE = 200
+MAX_RANGE = 200
 _LINE_WIDTH = 200
 
 
@@ -33,7 +34,8 @@ async def set_pin(
     )
 
 
-def _line(row: dict) -> str:
+def transcript_line(row: dict) -> str:
+    """Format a message row as one trimmed ``#N role: text`` line."""
     text = " ".join(str(row["text"]).split())
     if len(text) > _LINE_WIDTH:
         text = text[: _LINE_WIDTH - 1] + "…"
@@ -43,6 +45,46 @@ def _line(row: dict) -> str:
 def _fts_query(query: str) -> str:
     """Quote each word so user text never hits FTS5 syntax; match any word."""
     return " OR ".join(f'"{word}"' for word in re.findall(r"\w+", query))
+
+
+async def search_messages(
+    db: Database, query: str, agent_ids: list[str], limit: int
+) -> list[dict]:
+    """Return messages of ``agent_ids`` matching any keyword, best (BM25) first.
+
+    Args:
+        db: Store holding the messages.
+        query: Free text; each word is matched literally.
+        agent_ids: Agents whose transcripts to search.
+        limit: Most rows to return.
+
+    Returns:
+        Rows with ``agent_run_id``, ``seq``, ``role`` and ``text``.
+    """
+    match = _fts_query(query)
+    if not match or not agent_ids:
+        return []
+    return await db.fetch_all(
+        "SELECT m.agent_run_id, m.seq, m.role, m.text FROM messages_fts"
+        " JOIN messages m ON m.id = messages_fts.rowid"
+        " WHERE messages_fts MATCH ?"
+        " AND m.agent_run_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY bm25(messages_fts) LIMIT ?",
+        (match, json.dumps(agent_ids), limit),
+    )
+
+
+async def read_range(db: Database, agent_id: str, first: int, last: int) -> str:
+    """Return an agent's ``#N`` range line by line (at most ``MAX_RANGE``)."""
+    last = min(last, first + MAX_RANGE - 1)
+    rows = await db.fetch_all(
+        "SELECT seq, role, text FROM messages WHERE agent_run_id = ?"
+        " AND seq BETWEEN ? AND ? ORDER BY seq",
+        (agent_id, first, last),
+    )
+    return (
+        "\n".join(transcript_line(r) for r in rows) or f"no messages #{first}-#{last}"
+    )
 
 
 class _Memory:
@@ -65,19 +107,8 @@ class _Memory:
             )
             hits = [r for r in rows if pattern.search(r["text"])][:limit]
         else:
-            match = _fts_query(query)
-            hits = (
-                await self.db.fetch_all(
-                    "SELECT m.seq, m.role, m.text FROM messages_fts"
-                    " JOIN messages m ON m.id = messages_fts.rowid"
-                    " WHERE messages_fts MATCH ? AND m.agent_run_id = ?"
-                    " ORDER BY bm25(messages_fts) LIMIT ?",
-                    (match, self.aid, limit),
-                )
-                if match
-                else []
-            )
-        return "\n".join(_line(r) for r in hits) or "no matches"
+            hits = await search_messages(self.db, query, [self.aid], limit)
+        return "\n".join(transcript_line(r) for r in hits) or "no matches"
 
     async def read_ref(self, seq: int) -> str:
         """Return one stored message in full."""
@@ -89,14 +120,8 @@ class _Memory:
         return f"#{seq} {row[0]}:\n{row[1]}" if row else f"no message #{seq}"
 
     async def read_range(self, first: int, last: int) -> str:
-        """Return a ``#N`` range line by line (at most ``_MAX_RANGE``)."""
-        last = min(last, first + _MAX_RANGE - 1)
-        rows = await self.db.fetch_all(
-            "SELECT seq, role, text FROM messages WHERE agent_run_id = ?"
-            " AND seq BETWEEN ? AND ? ORDER BY seq",
-            (self.aid, first, last),
-        )
-        return "\n".join(_line(r) for r in rows) or f"no messages #{first}-#{last}"
+        """Return a ``#N`` range line by line."""
+        return await read_range(self.db, self.aid, first, last)
 
     async def read_note(self, note: str) -> str:
         """Return one note with its body."""
