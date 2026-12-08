@@ -83,7 +83,7 @@ function RawMessages({ messages }: { messages: TraceMessage[] }) {
         <li key={m.seq} className={`border-l-4 pl-2 ${ROLE_STYLE[m.role] ?? ''}`}>
           <div className="label">
             #{m.seq} {m.role}
-            {m.tool_call_id ? ` · ${m.tool_call_id}` : ''}
+            {(m.tool_call_id ?? m.call_id) ? ` · ${m.tool_call_id ?? m.call_id}` : ''}
           </div>
           {m.reasoning_content && (
             <details>

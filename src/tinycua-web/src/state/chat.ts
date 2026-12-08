@@ -56,7 +56,8 @@ export function parseArgs(raw: unknown): unknown {
 export function buildChat(messages: TraceMessage[]): ChatItem[] {
   const results = new Map<string, string>()
   for (const m of messages) {
-    if (m.role === 'tool' && m.tool_call_id) results.set(m.tool_call_id, textOf(m.content))
+    const id = m.role === 'tool' ? m.tool_call_id : m.role === 'tool_result' ? m.call_id : null
+    if (id) results.set(id, textOf(m.content))
   }
   const items: ChatItem[] = []
   for (const m of messages) {

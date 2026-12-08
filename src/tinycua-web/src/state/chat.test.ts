@@ -45,3 +45,13 @@ test('buildChat pairs tool calls with results and classifies user messages', () 
     { id: 'c1', name: 'ls', arguments: { path: '.' }, result: 'a.txt' },
   ])
 })
+
+test('attaches stored tool_result rows (role tool_result, call_id) to their calls', () => {
+  const items = buildChat([
+    { seq: 1, role: 'assistant', content: '', tool_calls: [{ id: 'c9', function: { name: 'start_worker', arguments: '{}' } }] },
+    { seq: 2, role: 'tool_result', call_id: 'c9', content: 'started worker w1' },
+  ])
+  expect(items).toHaveLength(1)
+  const assistant = items[0]
+  expect(assistant.kind === 'assistant' && assistant.tools[0].result).toBe('started worker w1')
+})

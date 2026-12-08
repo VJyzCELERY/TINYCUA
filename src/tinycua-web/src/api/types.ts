@@ -91,10 +91,12 @@ export interface ContentPart {
 
 export interface TraceMessage {
   seq: number
-  role: 'system' | 'user' | 'assistant' | 'tool'
+  role: 'system' | 'user' | 'assistant' | 'tool' | 'tool_result'
   content: string | ContentPart[] | null
   tool_calls?: ToolCall[] | null
   tool_call_id?: string | null
+  /** Call id on stored ``tool_result`` rows (the runtime's message shape). */
+  call_id?: string | null
   reasoning_content?: string | null
   [key: string]: unknown
 }
