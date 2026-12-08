@@ -379,7 +379,7 @@ class AgentHost:
         await self.bus.publish(
             row["session_id"],
             "agent.status",
-            {"status": status, "hold": row["hold"]},
+            {"status": status, "hold": bool(row["hold"])},
             agent_run_id=agent_run_id,
         )
 

@@ -185,7 +185,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | Type | Payload | Source |
 |---|---|---|
 | `agent.created` | The full `agent_runs` row | `AgentHost.create` |
-| `agent.status` | `{"status", "hold"}` (`hold` is `0` or `1`) | every status change |
+| `agent.status` | `{"status", "hold"}` (`hold` is a bool) | every status change |
 | `llm.delta` | `{"kind": "content" \| "reasoning", "delta"}`; ephemeral, `seq` is `null` | model streaming |
 | `llm.usage` | `{"input_tokens", "output_tokens", "total_tokens"}` | after each LLM call |
 | `tool.started` | `{"call": {"id", "name", "arguments"}}` | before a tool runs |

@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 from tinycua_sdk import tool
 
@@ -98,13 +99,24 @@ async def test_pause_resume_and_cancel_update_status(runtime, script):
 
 
 async def test_recover_marks_unfinished_agents_interrupted(runtime):
-    """Condition: rows left running by a crash. Expected: interrupted and held."""
+    """Condition: rows left running by a crash.
+
+    Expected: interrupted and held; the ``agent.status`` event's ``hold`` is
+    the bool ``True``.
+    """
     host, sid, db = runtime["host"], runtime["session"]["id"], runtime["db"]
     aid = await host.create(sid, "w")
     await db.execute("UPDATE agent_runs SET status='running' WHERE id=?", (aid,))
     assert await host.recover() == 1
     row = await db.fetch_one("SELECT status, hold FROM agent_runs WHERE id=?", (aid,))
     assert tuple(row) == ("interrupted", 1)
+    event = await db.fetch_one(
+        "SELECT payload_json FROM events WHERE type = 'agent.status'"
+        " ORDER BY seq DESC LIMIT 1"
+    )
+    payload = json.loads(event["payload_json"])
+    assert payload["status"] == "interrupted"
+    assert payload["hold"] is True
 
 
 async def test_image_tool_results_roundtrip_through_store(runtime, script):

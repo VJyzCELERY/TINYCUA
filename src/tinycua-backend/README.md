@@ -172,7 +172,7 @@ from `parent_id`.
 
 id: 42
 event: agent.status
-data: {"seq": 42, "session_id": "...", "agent_run_id": "main-1a2b3c4d", "type": "agent.status", "payload": {"status": "running", "hold": 0}, "created_at": 1765190000.0}
+data: {"seq": 42, "session_id": "...", "agent_run_id": "main-1a2b3c4d", "type": "agent.status", "payload": {"status": "running", "hold": false}, "created_at": 1765190000.0}
 
 event: llm.delta
 data: {"seq": null, ..., "type": "llm.delta", "payload": {"kind": "content", "delta": "Hel"}}
