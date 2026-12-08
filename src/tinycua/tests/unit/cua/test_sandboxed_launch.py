@@ -1,5 +1,8 @@
 """Tests for ``screen_launch`` inside an agent's bwrap sandbox (cua/tools.py)."""
 
+import uuid
+from pathlib import Path
+
 from xhelpers import (
     call,
     client_command,
@@ -26,17 +29,21 @@ async def _exists(path):
 async def test_sandboxed_launch_writes_only_to_the_sandbox(
     manager, frames, workdir, tmp_path
 ):
-    """Condition: a sandboxed agent launches a command writing a workdir file
-    and a file outside the workdir (under /tmp).
-    Expected: neither exists on the host; the workdir file is in the sandbox
+    """Condition: a sandboxed agent launches a command writing a workdir file,
+    a file elsewhere on the host filesystem and a file under /tmp.
+    Expected: none exists on the host; the workdir file is in the sandbox
     upper dir; the result says the app sees the agent's sandbox view."""
     ws, tools = _sandboxed(manager, frames, workdir, tmp_path)
     outside = tmp_path / "outside-marker"
-    command = f"sh -c 'echo hi > {outside}; echo hi > marker'"
+    in_tmp = Path("/tmp") / f"tinycua-launch-{uuid.uuid4().hex}"  # noqa: S108
+    command = f"sh -c 'echo hi > {outside}; echo hi > {in_tmp}; echo hi > marker'"
 
-    result = await call(tools, "screen_launch", command=command)
-    await wait_for(lambda: _exists(ws.upper / "marker"))
-
+    try:
+        result = await call(tools, "screen_launch", command=command)
+        await wait_for(lambda: _exists(ws.upper / "marker"))
+        assert not in_tmp.exists()
+    finally:
+        in_tmp.unlink(missing_ok=True)
     assert (ws.upper / "marker").read_text() == "hi\n"
     assert not (workdir / "marker").exists()
     assert not outside.exists()
