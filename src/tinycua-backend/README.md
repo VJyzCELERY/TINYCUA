@@ -113,7 +113,7 @@ Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
 | `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? ("ask")}` | `201` Session |
 | `GET /api/sessions/{id}` | | Session |
 | `PATCH /api/sessions/{id}` | `{"title"?, "model_profile_id"?, "approval_mode"?}` (`workdir` only if unchanged) | Session |
-| `DELETE /api/sessions/{id}` | | `204`; cancels live agents, stops the display, deletes the session's records (the workdir is kept) |
+| `DELETE /api/sessions/{id}` | | `204`; cancels workers (whole trees) and live agents, stops the display, deletes the session's records (the workdir is kept) |
 
 `workdir` must be an existing absolute directory; without it a fresh
 directory is created under `<data>/workspaces/<id>`. Without
@@ -138,13 +138,20 @@ directory is created under `<data>/workspaces/<id>`. Without
 - `interrupt` cancels the live main turn only; workers are not touched.
 - `control`: `pause` holds the agent (it stays paused across auto-resume),
   `resume` clears the hold and resumes a live run (steering it with
-  `message` first), `cancel` cancels it. An ended agent returns `409`. On an
-  agent left `interrupted` by a restart, `resume` only clears the hold; ask
-  the main agent to `resume_worker` with a message to continue a worker.
+  `message` first), `cancel` cancels it. An ended agent returns `409`.
+  `cancel` on a worker (Digester) cancels the worker and every subagent of
+  it that has not ended, also after a restart, and publishes
+  `worker.finished` with `status: "cancelled"`; if the worker was running,
+  the main agent gets a report turn. On a worker left `interrupted` by a
+  restart, `resume` continues it with `message` (default "Continue where
+  you left off.") and the main agent reports when it ends. `resume` on an
+  interrupted subagent returns `409 conflict` (resume its worker instead);
+  on an interrupted main agent it only clears the hold.
 
 AgentSummary: `{"id", "parent_id", "worker_id", "role", "status", "hold":
-bool, "title", "result", "error", "created_at", "ended_at"}`. Build the tree
-from `parent_id`.
+bool, "title", "result", "error", "created_at", "ended_at", "sandbox_dir"}`.
+`sandbox_dir` is where a sandboxed agent's writes go; `null` means the agent
+writes the session workdir. Build the tree from `parent_id`.
 
 ### Trace, changes and approvals
 

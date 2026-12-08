@@ -143,6 +143,144 @@ async def test_agent_control_pause_resume_cancel(client, session, app):
     assert missing.status_code == 404
 
 
+async def _restarted_worker(client, session, script, app):
+    """Run a worker to done, then leave it and a subagent ``interrupted``."""
+    script.queue["main"] = [
+        [call("start_worker", goal="make hello.txt"), {"content": "Working."}],
+        [{"content": "All done."}],
+    ]
+    sid = session["id"]
+    await client.post(
+        f"/api/sessions/{sid}/messages", params={"wait": "true"}, json={"text": "go"}
+    )
+    host = app.state.runtime.host
+    [wid] = [a["id"] for a in await host.list(sid) if a["role"] == "digester"]
+    sub = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    for aid in (wid, sub):
+        await host.set_status(aid, "interrupted")
+        await host.pause(aid, hold=True)
+    return wid, sub
+
+
+async def _settled_agents(client, app, sid):
+    await app.state.runtime.conductor.drain()
+    return {
+        a["id"]: a for a in (await client.get(f"/api/sessions/{sid}/agents")).json()
+    }
+
+
+async def test_resume_interrupted_worker_continues_it(client, session, script, app):
+    """Condition: API resume of a worker a restart left interrupted.
+
+    Expected: the Digester runs again with the default message, its orphaned
+    subagent is cancelled, and main gets a report turn.
+    """
+    wid, sub = await _restarted_worker(client, session, script, app)
+    script.turns["digester"] = [{"content": "finished again"}]
+    script.queue["main"] = [[{"content": "Reported."}]]
+
+    response = await client.post(
+        f"/api/agents/{wid}/control", json={"action": "resume"}
+    )
+
+    assert response.status_code == 200
+    assert response.json()["hold"] is False
+    agents = await _settled_agents(client, app, session["id"])
+    assert agents[wid]["status"] == "done"
+    assert agents[sub]["status"] == "cancelled"
+    host = app.state.runtime.host
+    assert "Continue where you left off." in str(await host.messages(wid))
+    main = next(a for a in agents.values() if a["role"] == "main")
+    assert main["result"] == "Reported."
+
+
+async def test_resume_interrupted_subagent_is_conflict(client, session, script, app):
+    """Condition: API resume of a non-live interrupted subagent.
+
+    Expected: 409 ``conflict`` naming its worker; the row is unchanged.
+    """
+    wid, sub = await _restarted_worker(client, session, script, app)
+
+    response = await client.post(
+        f"/api/agents/{sub}/control", json={"action": "resume"}
+    )
+
+    assert response.status_code == 409
+    error = response.json()["error"]
+    assert error["code"] == "conflict"
+    assert wid in error["message"]
+    assert (await app.state.runtime.host.get(sub))["status"] == "interrupted"
+
+
+async def test_resume_worker_without_sandbox_is_conflict(client, session, script, app):
+    """Condition: the sandbox became unavailable; resume an interrupted worker.
+
+    Expected: 409 ``conflict``; the worker stays interrupted.
+    """
+    wid, _ = await _restarted_worker(client, session, script, app)
+    app.state.runtime.sandbox_unavailable = "bwrap missing"
+
+    response = await client.post(
+        f"/api/agents/{wid}/control", json={"action": "resume"}
+    )
+
+    assert response.status_code == 409
+    assert "bwrap missing" in response.json()["error"]["message"]
+    assert (await app.state.runtime.host.get(wid))["status"] == "interrupted"
+
+
+async def test_cancel_interrupted_worker_cancels_its_tree(client, session, script, app):
+    """Condition: API cancel of a worker a restart left interrupted.
+
+    Expected: the worker and its subagent end cancelled; no agent of the
+    session stays open; worker.finished cancelled is published.
+    """
+    wid, sub = await _restarted_worker(client, session, script, app)
+
+    response = await client.post(
+        f"/api/agents/{wid}/control", json={"action": "cancel"}
+    )
+
+    assert response.json()["status"] == "cancelled"
+    agents = await _settled_agents(client, app, session["id"])
+    assert agents[sub]["status"] == "cancelled"
+    assert all(a["status"] in ("done", "cancelled") for a in agents.values())
+    events = await app.state.runtime.bus.replay(session["id"])
+    finished = [e["payload"] for e in events if e["type"] == "worker.finished"]
+    assert finished[-1]["status"] == "cancelled"
+
+
+async def test_cancel_running_worker_cancels_executor_and_reports(
+    client, session, script, app
+):
+    """Condition: API cancel of a worker whose executor is mid-run.
+
+    Expected: both end cancelled, nothing stays live, and main gets a report
+    turn about the cancelled worker.
+    """
+    sid = session["id"]
+    rt = app.state.runtime
+    script.queue["main"] = [
+        [call("start_worker", goal="build"), {"content": "Working."}],
+        [{"content": "Worker was cancelled."}],
+    ]
+    script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    script.turns["digester"] = [call("find_facts", questions=["q?"])]
+    await client.post(f"/api/sessions/{sid}/messages", json={"text": "go"})
+    while not any(a["role"] == "fact_finder" for a in await rt.host.list(sid)):
+        await asyncio.sleep(0.01)
+    [wid] = [a["id"] for a in await rt.host.list(sid) if a["role"] == "digester"]
+
+    await client.post(f"/api/agents/{wid}/control", json={"action": "cancel"})
+
+    agents = await _settled_agents(client, app, sid)
+    by_role = {a["role"]: a for a in agents.values()}
+    assert by_role["digester"]["status"] == "cancelled"
+    assert by_role["fact_finder"]["status"] == "cancelled"
+    assert not any(rt.host.live(aid) for aid in agents)
+    assert by_role["main"]["result"] == "Worker was cancelled."
+
+
 async def test_export_json_and_jsonl(client, session, script):
     """Condition: one main turn, then export in both formats.
 
@@ -231,3 +369,29 @@ async def test_approvals_list_and_decide(client, session, app):
     assert again.status_code == 409
     unknown = await client.post("/api/approvals/x/decide", json={"approve": True})
     assert unknown.status_code == 404
+
+
+async def test_delete_session_with_running_worker_ends_cleanly(
+    client, session, script, app, caplog
+):
+    """Condition: delete a session while its worker waits on a slow subagent.
+
+    Expected: 204, no agent stays live, and no report turn or event write
+    fails against the deleted session.
+    """
+    sid = session["id"]
+    rt = app.state.runtime
+    script.queue["main"] = [[call("start_worker", goal="build"), {"content": "W"}]]
+    script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    script.turns["digester"] = [call("find_facts", questions=["q?"])]
+    await client.post(f"/api/sessions/{sid}/messages", json={"text": "go"})
+    while not any(a["role"] == "fact_finder" for a in await rt.host.list(sid)):
+        await asyncio.sleep(0.01)
+    ids = [a["id"] for a in await rt.host.list(sid)]
+
+    response = await client.delete(f"/api/sessions/{sid}")
+    await rt.conductor.drain()
+
+    assert response.status_code == 204
+    assert not any(rt.host.live(aid) for aid in ids)
+    assert "failed" not in caplog.text

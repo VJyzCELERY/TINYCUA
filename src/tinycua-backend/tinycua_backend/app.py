@@ -21,6 +21,7 @@ from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.exceptions import HTTPException
+from tinycua.roles import RoleError
 from tinycua.runtime import export, retention
 from tinycua.runtime.agents import AgentFactory, default_agent_factory
 from tinycua.runtime.app import Runtime
@@ -43,6 +44,7 @@ logger = logging.getLogger(__name__)
 KEEPALIVE_SECONDS = 15.0
 RETENTION_SECONDS = 3600.0
 _TERMINAL = frozenset({"done", "failed", "cancelled"})
+_STOPPED = frozenset({"interrupted", "paused"})
 _AGENT_KEYS = (
     "id",
     "parent_id",
@@ -280,9 +282,18 @@ async def patch_session(
 
 @sessions.delete("/{session_id}", status_code=204)
 async def delete_session(session_id: str, request: Request) -> Response:
-    """Cancel the session's live agents, then delete it."""
+    """Cancel the session's workers and live agents, then delete it.
+
+    Workers are cancelled through the conductor so their ``worker.finished``
+    events are written before the rows go; other stored rows are removed by
+    the cascade.
+    """
     rt = _rt(request)
     await _session(rt, session_id)
+    for row in await rt.host.list(session_id):
+        if row["role"] == "digester" and rt.host.live(row["id"]):
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(rt.conductor.cancel_worker(row["id"]), 10)
     live = [r["id"] for r in await rt.host.list(session_id) if rt.host.live(r["id"])]
     for aid in live:
         await rt.host.cancel(aid)
@@ -384,10 +395,37 @@ async def control_agent(
     if body.action == "pause":
         await rt.control.hold(agent_id)
     elif body.action == "resume":
-        await rt.control.release(agent_id, body.message)
+        await _resume(rt, row, body.message)
+    elif row["role"] == "digester":
+        await rt.conductor.cancel_worker(agent_id, report=True)
     else:
         await rt.host.cancel(agent_id)
     return _agent_summary(await rt.host.get(agent_id))
+
+
+async def _resume(rt: Runtime, row: dict[str, Any], message: str | None) -> None:
+    """Release a live or held agent; continue a worker a restart stopped.
+
+    Raises:
+        ApiError: 409 for a stopped subagent (only its worker can redo its
+            work) or a worker that cannot be rebuilt.
+    """
+    aid = row["id"]
+    stopped = row["status"] in _STOPPED and rt.host.live(aid) is None
+    if not stopped or row["role"] == "main":
+        await rt.control.release(aid, message)
+    elif row["role"] != "digester":
+        raise ApiError(
+            409,
+            "conflict",
+            f"{aid} cannot be resumed on its own; resume its worker"
+            f" {row['worker_id']}, which delegates the work again",
+        )
+    else:
+        try:
+            await rt.conductor.continue_worker(row["session_id"], aid, message)
+        except RoleError as exc:
+            raise ApiError(409, "conflict", str(exc)) from None
 
 
 @agents.get("/agents/{agent_id}/messages")
