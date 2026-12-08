@@ -46,7 +46,7 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `main` | no (no file write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
 | `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
 | `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
-| `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts` |
+| `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts`; in a plan chain `propose_tasks` |
 | `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `revise_plan` |
 | `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
 | `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `request_fix`, `request_replan` |
@@ -106,25 +106,34 @@ result or a replan proposal.
   a new version; the latest is injected into every subagent's first message.
 - **Facts:** `record_fact(statement, source?)`, `list_facts()`, shared by
   every agent of the worker.
-- **Tasks:** `create_tasks(tasks, parent_id?)`, `list_tasks()`,
-  `update_task(task_id, status?, result?)`.
+- **Tasks:** `create_tasks(tasks, parent_id?)` (manual tasks; items
+  `{title, description}` with a full description, plain title strings still
+  accepted), `list_tasks()`, `update_task(task_id, status?, result?)`.
 - **Delegation** (`runtime/worker.py`):
   - `find_facts(questions)`: one FactFinder per question, run concurrently;
     answers come back together, each prefixed with the agent id.
   - `draft_tasks(brief)`: a plan chain (Task Analyzer -> Task Assessor,
-    fresh pairs on `revise_plan`, at most 3 rounds). Returns
-    `PLAN approved (rounds: N)` or `PLAN not approved after 3 rounds`, the
-    final plan, the final review and the agent ids. The first Task Analyzer's
-    message is `Goal:`, then `Request:` (the brief, as information), then
-    `Your task:` "Draft a task plan for the goal and request above. Do not
-    create or change files."
-  - `execute_task(task_id, instructions)`: marks the task `in_progress` and
+    fresh pairs on `revise_plan`, at most 3 rounds). When approved, the
+    proposed tasks are created (top-level, in order, title and full
+    description) and the result is `PLAN approved (rounds: N); created tasks
+    #a, #b`, one `#id title` line per task, the final review, the agent ids
+    and "Run them with execute_task(task_id)." Not approved (or failed):
+    nothing is created; the result lists the last proposed tasks with their
+    descriptions and says to create them with `create_tasks` or re-brief.
+    The first Task Analyzer's message is `Goal:`, then `Request:` (the
+    brief, as information), then `Your task:` "Draft a task plan for the
+    goal and request above and submit it with propose_tasks. Do not create
+    or change files."
+  - `execute_task(task_id, notes="")`: marks the task `in_progress` and
     runs an execution chain (Task Executor -> Result Reviewer, fresh pairs on
     `request_fix`, at most 3 fix rounds; `request_replan` or
-    `declare_blocker` runs a plan chain on the failed task). Returns
-    `APPROVED ...` (task set `done`) or `REPLAN ...` (task set `failed`,
-    with the proposed plan); the Information Digester then creates new
-    tasks or decides otherwise.
+    `declare_blocker` runs a plan chain on the failed task). The Executor's
+    brief is built from the stored task (`Task #N <title>`, its description,
+    then the optional notes under "Notes from the Information Digester:").
+    Returns `APPROVED ...` (task set `done`) or `REPLAN ...` (task set
+    `failed`; an approved replan's tasks are already created as its
+    children, and the Information Digester skips any it rejects with
+    `update_task`).
   - `task_trace(task_id)`: one line per agent of that task's chain,
     indented by depth (role, status, round, first result line, id); use
     `read_transcript` for details. Only the worker's own tasks.
@@ -151,15 +160,23 @@ changes happen only through `execute_task`.
 ### task_analyzer (Task Analyzer)
 
 - **Purpose:** write a task plan for the goal; it does not do the tasks.
-  In a replan it gets the failed task, the last executor message, the
-  reviews and the reason, and proposes replacement tasks.
-- **Last message (guidance):** the plan; per task a short title, what to do
-  with exact paths, and how to check it. It must not add limits the user did
-  not ask for (for example word counts).
+  In a revision it gets the previous numbered tasks and the assessor's
+  feedback; in a replan the failed task, the last executor message, the
+  reviews and the reason. It must not add limits the user did not ask for
+  (for example word counts).
+- **Plan submission:** inside a plan chain it submits the plan with
+  `propose_tasks(tasks)`: items `{title, description}`, the description
+  holding what to do (exact paths) and how to check it is done. A valid call
+  answers `Plan recorded (N tasks). Finish with a one-line summary.`; a
+  later valid call replaces the plan. Invalid input (empty list, blank title
+  or description) returns `error: ...`.
+- **Last message:** a one-line summary, shown to the assessor as "Analyzer
+  summary".
 
 ### task_assessor (Task Assessor)
 
-- **Purpose:** review the Task Analyzer's plan (given in its brief) against the
+- **Purpose:** review the Task Analyzer's plan (numbered tasks with title and
+  description, plus the analyzer's summary, given in its brief) against the
   goal.
 - **Handoff:** if the plan needs changes it calls `revise_plan(feedback)`
   and stops; a fresh Task Analyzer revises. Finishing without it approves.
