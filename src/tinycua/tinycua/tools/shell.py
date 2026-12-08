@@ -58,7 +58,7 @@ def sandbox_argv(ws: Workspace, command: str) -> list[str]:
         "--proc",
         "/proc",
         "--tmpfs",
-        "/tmp",
+        "/tmp",  # noqa: S108 - private tmpfs inside the sandbox
         "--overlay-src",
         root,
         "--overlay",
@@ -79,7 +79,8 @@ def _clip(text: str) -> str:
     if len(text) <= MAX_OUTPUT:
         return text
     half = MAX_OUTPUT // 2
-    return f"{text[:half]}\n[... {len(text) - MAX_OUTPUT} chars omitted ...]\n{text[-half:]}"
+    omitted = len(text) - MAX_OUTPUT
+    return f"{text[:half]}\n[... {omitted} chars omitted ...]\n{text[-half:]}"
 
 
 async def run_command(ws: Workspace, command: str, timeout: int = 120) -> dict:

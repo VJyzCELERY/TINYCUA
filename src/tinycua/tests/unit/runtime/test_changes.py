@@ -19,7 +19,8 @@ async def test_workspace_write_recorded_and_reverted(runtime, log, tmp_path):
     ws.read_bytes("a.txt")
     await ws.write_bytes("a.txt", b"two\n")
     change = (await log.list(sid))[0]
-    assert "-one" in change["diff"] and "+two" in change["diff"]
+    assert "-one" in change["diff"]
+    assert "+two" in change["diff"]
     await log.revert(change["id"], root)
     assert (root / "a.txt").read_text() == "one\n"
     with pytest.raises(ChangeError):

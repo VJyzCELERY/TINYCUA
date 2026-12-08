@@ -33,7 +33,7 @@ def test_rel_accepts_absolute_inside(root):
 
 
 async def test_write_existing_requires_fresh_read(root):
-    """Condition: write unread, then read, then external change. Expected: rules hold."""
+    """Condition: write unread, read, external change. Expected: rules hold."""
     ws = Workspace(root)
     with pytest.raises(WorkspaceError, match="read"):
         await ws.write_bytes("src/a.py", b"b")
@@ -61,7 +61,7 @@ async def test_write_new_file_needs_parent_and_reports_change(root):
 
 
 async def test_sandbox_writes_to_upper_and_merges_view(root, tmp_path):
-    """Condition: sandboxed write and whiteout. Expected: root untouched, view merged."""
+    """Condition: sandboxed writes. Expected: root untouched, view merged."""
     upper = tmp_path / "upper"
     ws = Workspace(root, upper=upper)
     ws.read_bytes("src/a.py")
