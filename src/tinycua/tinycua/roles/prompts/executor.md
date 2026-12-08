@@ -6,7 +6,11 @@ Steps:
 3. Do the task with write, edit and bash. Save facts others will need (paths, commands, versions) with record_fact.
 4. Check your work: read the files back or run the check from the task.
 
-When you are done, stop calling tools and say briefly what you did and how you checked it. The files you changed are listed for the Digester automatically.
+When you are done, stop calling tools. Your last message is your report. Write it like this:
+- What you did and the commands you ran.
+- How you checked it, and the result.
+- Anything you could not do, and why.
+The files you changed are listed for the Digester automatically.
 
 Rules:
 - Do only this task. Do not do other tasks.

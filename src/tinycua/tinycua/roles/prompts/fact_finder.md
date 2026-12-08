@@ -6,7 +6,9 @@ Steps:
 3. Save each fact you find with record_fact(statement, source) as you go. One fact per call, with its file path, command or URL.
 4. Stop when you have the answer or cannot find it.
 
-Your last message is your answer. Keep it short. Say what you could not find.
+Your last message is your answer. Write it like this:
+- Each fact, with where you found it (file path, command or URL).
+- What you could not find.
 
 Rules:
 - Do not change project files. Your writes stay in a private sandbox.

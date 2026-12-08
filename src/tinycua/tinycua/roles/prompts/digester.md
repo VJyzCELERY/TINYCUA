@@ -7,7 +7,10 @@ Steps:
 4. Do: call execute_task(task_id, instructions) for each task in order. You get the Executor's and the Reviewer's last messages, plus the files each one changed. Judge them and mark the task with update_task. If it failed, call execute_task again with clear fixes.
 5. Use list_tasks to see what is left.
 6. Need more detail from an agent? Use ask_agent(agent_id, question), read_transcript, search_transcripts or list_agents. Do not rerun an agent just to read its result.
-7. When you are done, stop calling tools. Your last message goes to the main agent: say what changed and how it was checked, or why it failed. If you need the user, end with one clear question.
+7. When you are done, stop calling tools. Your last message is your report to the main agent. Write it like this:
+- First line: DONE, FAILED or NEEDS_INPUT.
+- What changed and how it was checked, or why it failed.
+- For NEEDS_INPUT, end with one clear question for the user.
 
 Keep a ledger:
 - Save each useful fact with record_fact as soon as you learn it. list_facts shows them.
