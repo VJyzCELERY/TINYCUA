@@ -70,6 +70,29 @@ in `Runtime.sandbox_unavailable` and sandboxed roles cannot be built
 (`RoleError`). There is no copy fallback, so without a working sandbox no
 worker can start.
 
+### Agent Python
+
+Agent commands run on TinyCUA's own CPython, not the system one.
+`Runtime.open` starts a background `ManagedPython.install`
+(`tools/python.py`): `uv python install 3.12 --no-bin` into
+`<data>/python/install` (a no-op when already installed), `uv python find`
+for its path, then symlinks `python`, `python3`, `pip`, `pip3` and `uv` into
+`<data>/python/bin`. 3.12 is chosen for wide binary-wheel coverage.
+
+`bash` and `screen_launch` commands (host or sandboxed) wait up to 60 s for
+the install, then run with `<data>/python/bin` first on `PATH`, the server's
+own `VIRTUAL_ENV` (and its `bin`) removed, and `UV_PYTHON=<data>/python/bin/python3`,
+`UV_PYTHON_DOWNLOADS=never`, `UV_LINK_MODE=copy`, `PIP_REQUIRE_VIRTUALENV=1`
+and `PYTHONNOUSERSITE=1`. `UV_CACHE_DIR` is `<data>/python/cache` on the host
+and `/tmp/tinycua-cache/uv` (the private tmpfs) in the sandbox, where `$HOME`
+and the data directory are read-only. So `python3 -m venv` and `uv venv`
+build on the managed interpreter, and a bare `pip install` is refused. The
+`bash` tool description tells agents to install packages in a venv.
+
+If `uv` is not on `PATH` or the install fails, a WARNING is logged,
+`Runtime.python.status` is `unavailable: <reason>`, and commands keep the
+inherited environment (system Python).
+
 ### Real writes and the change log
 
 The Task Executor writes the real session directory. Its file tools record each
