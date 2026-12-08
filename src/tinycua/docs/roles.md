@@ -19,7 +19,7 @@ tool's text as its result; the tool result is only a short confirmation
 `approve_result`); finishing without a verdict is never approval. The only
 runtime stops besides a normal end are the SDK safety stops (`no_progress`,
 and `max_iterations`: LLM turns per start, the global `max_iterations`
-setting, default 50, `0` = no limit), which mark the agent `failed`. A
+setting, default `0` = no limit), which mark the agent `failed`. A
 failed agent is never an approval: inside a chain it gets one fresh
 replacement, and a second failure leaves the plan or task unreviewed (see
 [architecture.md](architecture.md#failure-is-never-approval)).

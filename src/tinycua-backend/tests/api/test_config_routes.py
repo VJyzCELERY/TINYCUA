@@ -8,9 +8,9 @@ from conftest import PROFILE
 async def test_settings_defaults_then_partial_update_applies_live(client, app):
     """Condition: read defaults, then PUT a subset.
 
-    Expected: defaults match the contract; the update returns full settings
-    and the LLM gate follows ``max_parallel_llm``; new agent runs follow
-    ``max_iterations`` (0 = no limit).
+    Expected: defaults match the contract (``max_iterations`` 0 = no limit);
+    the update returns full settings, the LLM gate follows
+    ``max_parallel_llm`` and new agent runs follow ``max_iterations``.
     """
     defaults = (await client.get("/api/settings")).json()
     assert defaults == {
@@ -19,7 +19,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         "allow_private_fetch": False,
         "retention_days": 7,
         "retention_max_gb": 2,
-        "max_iterations": 50,
+        "max_iterations": 0,
     }
 
     response = await client.put(
@@ -27,7 +27,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         json={
             "max_parallel_llm": 3,
             "searxng_url": "http://127.0.0.1:18080",
-            "max_iterations": 0,
+            "max_iterations": 40,
         },
     )
 
@@ -36,10 +36,10 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         **defaults,
         "max_parallel_llm": 3,
         "searxng_url": "http://127.0.0.1:18080",
-        "max_iterations": 0,
+        "max_iterations": 40,
     }
     assert app.state.runtime.gate.limit == 3
-    assert app.state.runtime.host.max_iterations == 0
+    assert app.state.runtime.host.max_iterations == 40
 
 
 @pytest.mark.parametrize(
@@ -64,7 +64,7 @@ async def test_settings_invalid_values_are_rejected(client, body):
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "invalid_input"
     settings = (await client.get("/api/settings")).json()
-    assert (settings["max_parallel_llm"], settings["max_iterations"]) == (1, 50)
+    assert (settings["max_parallel_llm"], settings["max_iterations"]) == (1, 0)
 
 
 async def test_profiles_crud_never_returns_the_key(client):

@@ -37,8 +37,8 @@ TERMINAL = frozenset({"done", "failed", "cancelled"})
 
 _RESULT_PREVIEW = 4000
 _SAFETY_STOPS = ("no_progress", "max_iterations")
-DEFAULT_MAX_ITERATIONS = 50
-"""LLM turns per agent start unless the ``max_iterations`` setting says otherwise."""
+DEFAULT_MAX_ITERATIONS = 0
+"""Default LLM turn cap per agent start: ``0`` = no limit (``no_progress`` stays)."""
 _TOOL_DELTA_INTERVAL = 0.1
 _TOOL_DELTA_CHARS = 200
 _TOOL_ARGS_END = (
