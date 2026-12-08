@@ -6,7 +6,9 @@ plan with ``propose_tasks``; the Task Assessor gives ``approve_plan`` or
 or ``request_replan``; the Task Executor may call ``declare_blocker``
 (finishing normally means its work is ready for review). A valid call records
 the request on the run's ``Handoff`` and returns ``StopRun``, so the run ends
-right after the tool with the tool's text as its result. Invalid calls (blank
+right after the tool with the tool's text as its result. The text is not
+repeated: the tool result is a short confirmation (``Verdict recorded: plan
+approved.``) and no assistant message follows it. Invalid calls (blank
 text, an invalid plan, a capped ``revise_plan``/``request_fix``) return
 ``error: ...`` and the run continues. The worker's chain runner reads the
 record after the run and starts the next agents.
@@ -22,6 +24,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from tinycua_sdk import StopRun, Tool, tool
+
+_RECORDED = {
+    "approve_plan": "Verdict recorded: plan approved.",
+    "revise_plan": "Verdict recorded: revision requested.",
+    "approve_result": "Verdict recorded: result approved.",
+    "request_fix": "Verdict recorded: fix requested.",
+    "request_replan": "Verdict recorded: replan requested.",
+    "declare_blocker": "Blocker recorded.",
+}
+"""Tool result of a valid verdict/handoff; the run result keeps the full text."""
 
 _CAPPED = {
     "revise_plan": (
@@ -59,12 +71,11 @@ class Handoff:
             self.tasks = _plan_items(tasks)
         except ValueError as exc:
             return f"error: {exc}"
+        n = len(self.tasks)
         titles = "; ".join(t["title"] for t in self.tasks)
-        self.tool, self.text = (
-            "propose_tasks",
-            f"Proposed {len(self.tasks)} tasks: {titles}",
-        )
-        return StopRun(self.text)
+        self.tool, self.text = "propose_tasks", f"Proposed {n} tasks: {titles}"
+        recorded = f"Plan recorded ({n} task{'s' if n > 1 else ''})."
+        return StopRun(self.text, result=recorded, append=False)
 
     def request(self, name: str, text: str) -> str | StopRun:
         """Record a verdict or handoff; ``StopRun`` ends the run, else an error."""
@@ -74,7 +85,7 @@ class Handoff:
         if not text:
             return f"error: {name} needs a non-empty text"
         self.tool, self.text = name, text
-        return StopRun(text)
+        return StopRun(text, result=_RECORDED[name], append=False)
 
 
 MAX_DESCRIPTION = 1500

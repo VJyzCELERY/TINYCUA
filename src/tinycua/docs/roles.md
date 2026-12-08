@@ -14,7 +14,8 @@ formats in the prompts (for example `DONE`/`FAILED`/`NEEDS_INPUT`) are
 guidance for the model, not enforced or parsed by the runtime. Inside
 delegation chains every agent ends with a verdict or handoff tool (see
 below), never by a verdict word: a valid call ends its run at once, with the
-tool's text as its result. Approval is explicit (`approve_plan`,
+tool's text as its result; the tool result is only a short confirmation
+(`Verdict recorded: ...`) and no assistant message repeats the text. Approval is explicit (`approve_plan`,
 `approve_result`); finishing without a verdict is never approval. The only
 runtime stops besides a normal end are the SDK safety stops (`no_progress`,
 and `max_iterations`: LLM turns per start, the global `max_iterations`

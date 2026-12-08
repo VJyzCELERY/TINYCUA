@@ -532,6 +532,8 @@ async def test_main_turn_stops_after_starting_a_worker(runtime, script, conducto
     assert str(started).startswith("started worker information_digester-")
     assert "not run" in str(skipped)
     assert script.llm_turns("main") == [1]
+    last = (await runtime["host"].messages(main))[-1]
+    assert last == {"role": "assistant", "content": _started(GOAL)}
 
     assert await conductor.send(sid, "status?") == "listed"
     assert str((await _tool_results(runtime["host"], main))[-1]).startswith("Workers:")

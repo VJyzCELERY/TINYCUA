@@ -610,7 +610,9 @@ async def test_plan_chain_revise_runs_fresh_agents(runtime, workers, script):
     for text in (GOAL, "plan it", "1. Old\ndo Old; check Old", "add tests"):
         assert text in brief
     assert "propose_tasks" in brief
-    assert await _tool_results(host, first_assessor) == ["add tests"]
+    assert await _tool_results(host, first_assessor) == [
+        "Verdict recorded: revision requested."
+    ]
     assert rows[first_assessor]["result"] == "add tests"
     assert script.llm_turns("task_assessor") == [1, 1]
     assert result.startswith("PLAN approved (rounds: 1); created tasks #1\n")
@@ -646,7 +648,7 @@ async def test_plan_chain_revise_cap_refuses_then_approve_works(
     refused, approved = await _tool_results(host, list(rows)[-1])
     assert refused.startswith("error:")
     assert "approve_plan" in refused
-    assert approved == "good enough"
+    assert approved == "Verdict recorded: plan approved."
     assert result.startswith("PLAN approved (rounds: 3); created tasks #1")
     assert "good enough" in result
 
@@ -712,7 +714,7 @@ async def test_exec_chain_fix_cap_refuses_request_fix(runtime, workers, script):
     assert refused.startswith("error:")
     assert "approve_result" in refused
     assert "request_replan" in refused
-    assert approved == "ok at last"
+    assert approved == "Verdict recorded: result approved."
     assert result.startswith("APPROVED")
     assert "fix rounds: 3" in result
     assert "Final review:\nok at last" in result
@@ -803,7 +805,7 @@ async def test_calls_after_a_verdict_in_the_same_turn_are_not_run(
     wid, result = await _draft(runtime, workers, script)
     rows = await _chain(host, sid, wid)
     handed, skipped = await _tool_results(host, list(rows)[1])
-    assert handed == "add tests"
+    assert handed == "Verdict recorded: revision requested."
     assert "not run" in str(skipped)
     assert not (tmp_path / "x.txt").exists()
     assert script.llm_turns("task_assessor")[0] == 1
@@ -1075,7 +1077,7 @@ async def test_propose_tasks_rejects_invalid_tasks(
     rows = await _chain(runtime["host"], runtime["session"]["id"], wid)
     refused, recorded = await _tool_results(runtime["host"], next(iter(rows)))
     assert refused.startswith(message)
-    assert recorded == "Proposed 1 tasks: Good"
+    assert recorded == "Plan recorded (1 task)."
     assert "#1 Good" in result
 
 
@@ -1353,3 +1355,76 @@ async def test_reviewers_without_verdict_leave_the_task_not_reviewed(
         assert sum(u.startswith(REVIEWER_REMINDER) for u in users) == 1
     (task,) = await WorkStore(runtime["db"]).list_tasks(wid)
     assert task["status"] == "in_progress"
+
+
+FULL = "FULL TEXT: line one\nline two"
+"""Long verdict/handoff text that must reach the next agent, not repeat."""
+
+
+@pytest.mark.parametrize(
+    ("chain", "role", "queue", "confirmation"),
+    [
+        ("plan", "task_analyzer", {}, "Plan recorded (2 tasks)."),
+        (
+            "plan",
+            "task_assessor",
+            {"task_assessor": [_handoff("approve_plan", review=FULL)]},
+            "Verdict recorded: plan approved.",
+        ),
+        (
+            "plan",
+            "task_assessor",
+            {"task_assessor": [_handoff("revise_plan", feedback=FULL)]},
+            "Verdict recorded: revision requested.",
+        ),
+        (
+            "exec",
+            "result_reviewer",
+            {"result_reviewer": [_handoff("approve_result", review=FULL)]},
+            "Verdict recorded: result approved.",
+        ),
+        (
+            "exec",
+            "result_reviewer",
+            {"result_reviewer": [_handoff("request_fix", findings=FULL)]},
+            "Verdict recorded: fix requested.",
+        ),
+        (
+            "exec",
+            "result_reviewer",
+            {"result_reviewer": [_handoff("request_replan", reason=FULL)]},
+            "Verdict recorded: replan requested.",
+        ),
+        (
+            "exec",
+            "task_executor",
+            {"task_executor": [_handoff("declare_blocker", reason=FULL)]},
+            "Blocker recorded.",
+        ),
+    ],
+)
+async def test_verdict_run_ends_on_a_short_tool_result(
+    runtime, workers, script, chain, role, queue, confirmation
+):
+    """Condition: a chain agent ends its run with a verdict or handoff tool.
+
+    Expected: no extra assistant message: its history ends with the tool
+    result, which is a short confirmation; the run result stays the full
+    text, and the next agent or the Digester still receives it.
+    """
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["task_analyzer"] = _propose("A", "B")
+    script.queue.update(queue)
+    if chain == "plan":
+        wid, result = await _draft(runtime, workers, script)
+    else:
+        wid, _, result, _ = await _execute(runtime, workers, script)
+    rows = list((await _chain(host, sid, wid)).values())
+    first = next(r for r in rows if r["role"] == role)
+    full = FULL if queue else "Proposed 2 tasks: A; B"
+    messages = await host.messages(first["id"])
+    assert messages[-1]["role"] == "tool_result"
+    assert messages[-1]["content"] == confirmation
+    assert first["result"] == full
+    later = [await _first_user(host, r["id"]) for r in rows[rows.index(first) + 1 :]]
+    assert any(full in text for text in [result, *later])

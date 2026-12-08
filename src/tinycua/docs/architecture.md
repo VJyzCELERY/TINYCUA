@@ -18,7 +18,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 
 | Component | Module | Responsibility |
 |---|---|---|
-| `AgentRun`, `LoopHooks` | `tinycua_sdk/agent/run.py` | One controllable agent conversation as a background task. Pauses and applies steer messages at checkpoints between turns. Hooks: `llm_slot`, `before_llm`, `before_tool`, `after_tool`, `on_event`, `on_turn_end`. Safety stops: `no_progress` (the same tool calls repeated) and `max_iterations`. |
+| `AgentRun`, `LoopHooks` | `tinycua_sdk/agent/run.py` | One controllable agent conversation as a background task. Pauses and applies steer messages at checkpoints between turns. Hooks: `llm_slot`, `before_llm`, `before_tool`, `after_tool`, `on_event`, `on_turn_end`. Safety stops: `no_progress` (the same tool calls repeated) and `max_iterations`. A `can_end_run` tool's `StopRun(reply, result=None, append=True)` ends the run with `reply` as result; `append=False` skips the final assistant message. |
 | `AgentHost`, `AgentSpec` | `runtime/agents.py` | Every agent is one `agent_runs` row. `start` loads the stored history, appends new messages and runs an `AgentRun` whose hooks persist each turn, publish events, take an LLM gate slot and apply the approval guard. Also `pause`/`resume`/`steer`/`cancel`/`wait`/`recover`. The LLM turn cap per start is `AgentSpec.max_iterations` or, when unset, `AgentHost.max_iterations` from the `max_iterations` setting (default 50; `0` = no limit, run as `sys.maxsize` turns because the SDK has no unlimited value). |
 | `EventBus` | `runtime/events.py` | Persists an event (assigning `seq`), then broadcasts it to subscribers. Ephemeral events (`llm.delta`, `llm.tool_delta`) are broadcast with `seq = null` and never replayed. `subscribe(since)` replays and then follows live without duplicates. |
 | `LLMGate` | `runtime/gate.py` | Live-resizable FIFO semaphore around every LLM call (`max_parallel_llm`, default 1). The main agent uses a priority lane that is served first. |
@@ -256,10 +256,15 @@ from an unreviewed proposal.
   outside chains, and a chain agent rebuilt later (for example by
   `ask_agent`) have none.
 - **Terminating:** a valid call records the verdict and returns the SDK's
-  `StopRun(text)`; the tools are built with `can_end_run=True`. The run
-  ends right after the tool, with no further LLM turn: status `done`, result
-  the tool's text (review, feedback, findings, reason, or the plan summary),
-  which is also stored as its last assistant message. Tool calls after it
+  `StopRun(text, result=..., append=False)`; the tools are built with
+  `can_end_run=True`. The run ends right after the tool, with no further LLM
+  turn: status `done`, result the tool's text (review, feedback, findings,
+  reason, or the plan summary), which the chain runner passes on. The text
+  is not repeated: the tool result is a short confirmation (`Verdict
+  recorded: plan approved.` / `revision requested.` / `result approved.` /
+  `fix requested.` / `replan requested.`, `Blocker recorded.`, `Plan
+  recorded (N tasks).`) and no assistant message follows it, so the
+  history ends with the tool result. Tool calls after it
   in the same model turn are not run (each gets `error: not run: ...`).
 - Invalid calls return `error: ...` and the run goes on: blank text, an
   invalid plan, or a capped `revise_plan`/`request_fix` (the error names the
