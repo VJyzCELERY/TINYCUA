@@ -390,6 +390,7 @@ async def _worker_work(store: WorkStore, row: dict[str, Any]) -> dict[str, Any]:
         "status": row["status"],
         "goal": await store.current_goal(wid),
         "goal_version": await store.goal_version(wid),
+        "goal_summary": await store.current_goal_summary(wid),
         "tasks": await store.list_tasks(wid),
         "facts": await store.list_facts(wid),
     }

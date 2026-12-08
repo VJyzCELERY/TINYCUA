@@ -9,8 +9,8 @@ async def test_session_work_lists_each_worker_goal_tasks_and_facts(
     """Condition: two workers; the first has goal v2, nested tasks and a fact.
 
     Expected: one entry per worker in creation order; the first carries its
-    latest goal and version, tasks with parent ids and the fact; the second
-    has no goal, version, tasks or facts. Non-worker agents are left out.
+    latest goal, version and summary, tasks with parent ids and the fact; the second
+    has no goal, version, summary, tasks or facts. Non-worker agents are left out.
     """
     rt = app.state.runtime
     sid = session["id"]
@@ -23,7 +23,7 @@ async def test_session_work_lists_each_worker_goal_tasks_and_facts(
     )
     store = WorkStore(rt.db)
     await store.set_goal(first, "objective: A")
-    await store.set_goal(first, "objective: **B**")
+    await store.set_goal(first, "objective: **B**", "Build B.")
     [parent] = await store.create_tasks(first, [{"title": "find port"}])
     [child] = await store.create_tasks(
         first, [{"title": "grep", "description": "config"}], parent_id=parent
@@ -37,6 +37,7 @@ async def test_session_work_lists_each_worker_goal_tasks_and_facts(
     one, two = response.json()
     assert (one["worker_id"], one["title"], one["status"]) == (first, "Port", "pending")
     assert (one["goal"], one["goal_version"]) == ("objective: **B**", 2)
+    assert one["goal_summary"] == "Build B."
     assert one["tasks"] == [
         {
             "id": parent,
@@ -68,6 +69,7 @@ async def test_session_work_lists_each_worker_goal_tasks_and_facts(
         "status": "pending",
         "goal": None,
         "goal_version": None,
+        "goal_summary": None,
         "tasks": [],
         "facts": [],
     }
