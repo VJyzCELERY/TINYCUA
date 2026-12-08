@@ -945,6 +945,14 @@ async def test_finished_task_analyzer_has_no_propose_tasks(runtime, workers, scr
         ([{"title": "A", "description": " "}], "error: task 1 needs"),
         ([*_items("A"), {"title": "", "description": "x"}], "error: task 2 needs"),
         (["A"], "error: task 1 needs"),
+        (
+            [{"title": "A", "description": "x" * 1501}],
+            "error: task 1 description is 1501 characters",
+        ),
+        (
+            [{"title": "A", "description": "do:\n```\n" + "line\n" * 11 + "```"}],
+            "error: task 1 has a code block of 11 lines",
+        ),
     ],
 )
 async def test_propose_tasks_rejects_invalid_tasks(

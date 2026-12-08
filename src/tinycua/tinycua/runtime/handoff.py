@@ -83,6 +83,12 @@ class Handoff:
         return HANDED_OFF
 
 
+MAX_DESCRIPTION = 1500
+"""Longest task description ``propose_tasks`` accepts."""
+MAX_CODE_LINES = 10
+"""Longest fenced code block a task description may hold."""
+
+
 def _plan_items(tasks: Any) -> list[dict[str, str]]:
     """Validate proposed tasks into ``{title, description}`` items.
 
@@ -101,8 +107,33 @@ def _plan_items(tasks: Any) -> list[dict[str, str]]:
         if not title or not description:
             msg = f"task {n} needs a non-empty title and description"
             raise ValueError(msg)
+        _check_planning(n, description)
         items.append({"title": title, "description": description})
     return items
+
+
+def _check_planning(n: int, description: str) -> None:
+    """Refuse a description that does the work instead of describing it.
+
+    Raises:
+        ValueError: If it is longer than ``MAX_DESCRIPTION`` characters or has a
+            fenced code block longer than ``MAX_CODE_LINES`` lines.
+    """
+    hint = "describe what to do and how to check it; do not write the code or file"
+    if len(description) > MAX_DESCRIPTION:
+        msg = (
+            f"task {n} description is {len(description)} characters "
+            f"(max {MAX_DESCRIPTION}); {hint}"
+        )
+        raise ValueError(msg)
+    blocks = description.split("```")[1::2]
+    longest = max((len(b.strip("\n").splitlines()) for b in blocks), default=0)
+    if longest > MAX_CODE_LINES:
+        msg = (
+            f"task {n} has a code block of {longest} lines "
+            f"(max {MAX_CODE_LINES}); {hint}"
+        )
+        raise ValueError(msg)
 
 
 def handoff_tools(role: str, link: Handoff) -> list[Tool]:

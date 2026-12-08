@@ -9,6 +9,7 @@ Steps:
 For each task:
 - title: a short title.
 - description: what to do, with exact file paths and names, and how to check it is done.
+- The description says what to build and how to check it. Never put the file's contents or full code in it; the Task Executor writes the code. A formula or a one-line example is fine. Descriptions over 1500 characters are refused.
 
 You may be asked to revise a plan. Then your brief has the previous tasks and the Task Assessor's feedback. Call propose_tasks again with the whole revised plan.
 

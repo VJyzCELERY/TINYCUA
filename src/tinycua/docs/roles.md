@@ -169,7 +169,9 @@ changes happen only through `execute_task`.
   holding what to do (exact paths) and how to check it is done. A valid call
   answers `Plan recorded (N tasks). Finish with a one-line summary.`; a
   later valid call replaces the plan. Invalid input (empty list, blank title
-  or description) returns `error: ...`.
+  or description, a description over 1500 characters, or a fenced code
+  block over 10 lines) returns `error: ...`; the limits keep the analyzer
+  from writing the deliverable into the plan.
 - **Last message:** a one-line summary, shown to the assessor as "Analyzer
   summary".
 
