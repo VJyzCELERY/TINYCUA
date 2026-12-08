@@ -339,12 +339,16 @@ def task_tools(store: WorkStore, worker_id: str) -> list[Tool]:
     """
 
     @tool(name="create_tasks")
-    async def create_tasks(tasks: list[str], parent_id: int | None = None) -> str:
-        """Add tasks to the plan.
+    async def create_tasks(
+        tasks: list[str | dict[str, str]], parent_id: int | None = None
+    ) -> str:
+        """Add tasks by hand; draft_tasks creates approved plans for you.
 
         Args:
-            tasks: Short task titles (objects with ``title`` and
-                ``description`` are also accepted).
+            tasks: Items {"title": short title, "description": full text of
+                what to do and how to check it is done}. Give each task a
+                full description; a title alone loses the detail. Plain
+                title strings are also accepted.
             parent_id: Task these are subtasks of, if any.
         """
         items = [{"title": t} if isinstance(t, str) else t for t in tasks or []]

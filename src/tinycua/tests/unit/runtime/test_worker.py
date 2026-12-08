@@ -43,6 +43,16 @@ def _call(name, **arguments):
     return {"content": "", "tool_calls": [{"name": name, "arguments": arguments}]}
 
 
+def _items(*titles):
+    """Structured tasks whose description is ``do <title>; check <title>``."""
+    return [{"title": t, "description": f"do {t}; check {t}"} for t in titles]
+
+
+def _propose(*titles, summary="planned"):
+    """One Task Analyzer start's turns: propose the tasks, then summarize."""
+    return [_call("propose_tasks", tasks=_items(*titles)), {"content": summary}]
+
+
 async def _start(runtime, workers, script, *turns):
     script.turns["information_digester"] = [*turns, {"content": "all done"}]
     main = await runtime["host"].create(runtime["session"]["id"], "main")
@@ -117,7 +127,7 @@ async def test_draft_tasks_chains_task_analyzer_then_task_assessor(
     Expected: the task_assessor is a child of the task_analyzer; its brief holds
     the goal and the draft; result has both answers and both ids.
     """
-    script.turns["task_analyzer"] = [{"content": "1. parse toml 2. test it"}]
+    script.turns["task_analyzer"] = _propose("parse toml", "test it", summary="two")
     script.turns["task_assessor"] = [{"content": "READY looks complete"}]
     _, wid, _ = await _start(
         runtime, workers, script, _call("draft_tasks", brief="plan the loader")
@@ -127,7 +137,9 @@ async def test_draft_tasks_chains_task_analyzer_then_task_assessor(
     (task_assessor,) = await _children(host, sid, task_analyzer["id"], "task_assessor")
     review_brief = (await host.messages(task_assessor["id"]))[0]["content"]
     assert GOAL in review_brief
-    assert "1. parse toml 2. test it" in review_brief
+    assert "1. parse toml\ndo parse toml; check parse toml" in review_brief
+    assert "2. test it\ndo test it; check test it" in review_brief
+    assert "Analyzer summary:\ntwo" in review_brief
     (result,) = await _tool_results(host, wid)
     for text in (
         task_analyzer["id"],
@@ -160,7 +172,7 @@ async def test_execute_task_chains_task_executor_then_result_reviewer(
     await workers.wait(wid)
     (task_id,) = await store.create_tasks(wid, [{"title": "Write loader"}])
     script.turns["information_digester"] = [
-        _call("execute_task", task_id=task_id, instructions="use tomllib"),
+        _call("execute_task", task_id=task_id),
         {"content": "ok"},
     ]
     await workers.continue_worker(wid, "go on")
@@ -215,7 +227,7 @@ async def test_execute_task_unknown_task_returns_error(runtime, workers, script)
     Expected: error text and no task_executor started.
     """
     _, wid, _ = await _start(
-        runtime, workers, script, _call("execute_task", task_id=99, instructions="x")
+        runtime, workers, script, _call("execute_task", task_id=99)
     )
     host = runtime["host"]
     (result,) = await _tool_results(host, wid)
@@ -275,7 +287,13 @@ ROLE_TOOLS = {
     "task_assessor": {"record_fact", "list_facts"},
     "result_reviewer": {"record_fact", "list_facts"},
 }
-HANDOFF = {"revise_plan", "request_fix", "request_replan", "declare_blocker"}
+HANDOFF = {
+    "revise_plan",
+    "request_fix",
+    "request_replan",
+    "declare_blocker",
+    "propose_tasks",
+}
 EXTRA = set().union(*ROLE_TOOLS.values(), HANDOFF)
 
 
@@ -363,7 +381,7 @@ async def test_agent_rows_record_their_sandbox_dir(runtime, workers, script, tmp
     (task_id,) = await store.create_tasks(wid, [{"title": "t"}])
     script.turns["information_digester"] = [
         _call("find_facts", questions=["Q?"]),
-        _call("execute_task", task_id=task_id, instructions="x"),
+        _call("execute_task", task_id=task_id),
         {"content": "ok"},
     ]
     await workers.continue_worker(wid, "go")
@@ -481,7 +499,7 @@ async def _execute(runtime, workers, script, *more_turns):
         wid, [{"title": "Write loader", "description": "use tomllib"}]
     )
     script.turns["information_digester"] = [
-        _call("execute_task", task_id=task_id, instructions="keep it small"),
+        _call("execute_task", task_id=task_id, notes="keep it small"),
         *more_turns,
         {"content": "ok"},
     ]
@@ -518,7 +536,7 @@ async def test_plan_chain_approved_first_time(runtime, workers, script):
     Expected: one analyzer, one assessor (child of the analyzer), the Digester
     gets an approved plan with 0 rounds, both ids and the final review.
     """
-    script.turns["task_analyzer"] = [{"content": "plan v1"}]
+    script.turns["task_analyzer"] = _propose("Parse", "Test")
     script.turns["task_assessor"] = [{"content": "READY looks complete"}]
     wid, result = await _draft(runtime, workers, script)
     rows = await _chain(runtime["host"], runtime["session"]["id"], wid)
@@ -526,9 +544,18 @@ async def test_plan_chain_approved_first_time(runtime, workers, script):
         ("task_analyzer", "-"),
         ("task_assessor", "task_analyzer"),
     ]
-    assert result.startswith("PLAN approved (rounds: 0)")
-    for text in ("plan v1", "READY looks complete", *rows):
+    assert result.startswith("PLAN approved (rounds: 0); created tasks #1, #2\n")
+    for text in ("#1 Parse\n#2 Test", "READY looks complete", *rows):
         assert text in result
+    assert "do Parse" not in result
+    assert "Run them with execute_task(task_id)" in result
+    tasks = await WorkStore(runtime["db"]).list_tasks(wid)
+    assert [
+        (t["title"], t["description"], t["parent_id"], t["status"]) for t in tasks
+    ] == [
+        ("Parse", "do Parse; check Parse", None, "pending"),
+        ("Test", "do Test; check Test", None, "pending"),
+    ]
     brief = await _first_user(runtime["host"], next(iter(rows)))
     assert brief.index("Goal:") < brief.index("Request:\nplan it")
     assert "Your task:\nDraft a task plan" in brief
@@ -544,7 +571,7 @@ async def test_plan_chain_revise_runs_fresh_agents(runtime, workers, script):
     plan v2 with 1 round; the first assessor's handoff call was acknowledged.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
-    script.queue["task_analyzer"] = [[{"content": "plan v1"}], [{"content": "plan v2"}]]
+    script.queue["task_analyzer"] = [_propose("Old"), _propose("New")]
     script.queue["task_assessor"] = [
         _handoff("revise_plan", feedback="add tests"),
         [{"content": "READY"}],
@@ -559,12 +586,17 @@ async def test_plan_chain_revise_runs_fresh_agents(runtime, workers, script):
     ]
     first_assessor, second_analyzer = list(rows)[1:3]
     brief = await _first_user(host, second_analyzer)
-    for text in (GOAL, "plan it", "plan v1", "add tests"):
+    for text in (GOAL, "plan it", "1. Old\ndo Old; check Old", "add tests"):
         assert text in brief
+    assert "propose_tasks" in brief
     assert (await _tool_results(host, first_assessor))[0].startswith(HANDED_OFF)
-    assert result.startswith("PLAN approved (rounds: 1)")
-    assert "plan v2" in result
-    assert "plan v1" not in result
+    assert result.startswith("PLAN approved (rounds: 1); created tasks #1\n")
+    assert "#1 New" in result
+    assert "Old" not in result
+    tasks = await WorkStore(runtime["db"]).list_tasks(wid)
+    assert [(t["title"], t["description"]) for t in tasks] == [
+        ("New", "do New; check New")
+    ]
 
 
 async def test_plan_chain_revise_cap_refuses_and_reports_not_approved(
@@ -576,6 +608,7 @@ async def test_plan_chain_revise_cap_refuses_and_reports_not_approved(
     revise_plan is refused, and the Digester gets "not approved after 3 rounds".
     """
     host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["task_analyzer"] = _propose("A")
     script.turns["task_assessor"] = _handoff("revise_plan", feedback="more")
     wid, result = await _draft(runtime, workers, script)
     rows = await _chain(host, sid, wid)
@@ -584,7 +617,10 @@ async def test_plan_chain_revise_cap_refuses_and_reports_not_approved(
     refused = (await _tool_results(host, list(rows)[-1]))[0]
     assert refused.startswith("error:")
     assert "final review" in refused
-    assert result.startswith("PLAN not approved after 3 rounds")
+    assert result.startswith("PLAN not approved after 3 rounds; no tasks created")
+    assert "1. A\ndo A; check A" in result
+    assert "create_tasks" in result
+    assert await WorkStore(runtime["db"]).list_tasks(wid) == []
 
 
 async def test_exec_chain_fix_runs_fresh_executor_and_reviewer(
@@ -611,7 +647,13 @@ async def test_exec_chain_fix_runs_fresh_executor_and_reviewer(
         ("result_reviewer", "task_executor"),
     ]
     brief = await _first_user(host, list(rows)[2])
-    for text in ("Write loader", "keep it small", "wrong text", "did v1"):
+    for text in (
+        "Write loader",
+        "use tomllib",
+        "keep it small",
+        "wrong text",
+        "did v1",
+    ):
         assert text in brief
     assert result.startswith("APPROVED task #")
     assert "fix rounds: 1" in result
@@ -650,9 +692,9 @@ async def test_exec_chain_request_replan_runs_plan_chain(runtime, workers, scrip
     host, sid = runtime["host"], runtime["session"]["id"]
     script.turns["task_executor"] = [{"content": "half done"}]
     script.turns["result_reviewer"] = _handoff("request_replan", reason="too big")
-    script.turns["task_analyzer"] = [{"content": "split into A and B"}]
+    script.turns["task_analyzer"] = _propose("A", "B", summary="split")
     script.turns["task_assessor"] = [{"content": "READY"}]
-    wid, _, result, _ = await _execute(runtime, workers, script)
+    wid, task_id, result, _ = await _execute(runtime, workers, script)
     rows = await _chain(host, sid, wid)
     assert _roles_with_parents(rows) == [
         ("task_executor", "-"),
@@ -661,14 +703,27 @@ async def test_exec_chain_request_replan_runs_plan_chain(runtime, workers, scrip
         ("task_assessor", "task_analyzer"),
     ]
     brief = await _first_user(host, list(rows)[2])
-    for text in ("Write loader", "keep it small", "half done", "too big"):
+    for text in ("Write loader", "use tomllib", "keep it small", "half done"):
         assert text in brief
+    assert "too big" in brief
     reviewer = list(rows)[1]
     assert result.startswith("REPLAN task #")
-    for text in (reviewer, "too big", "split into A and B", "READY", "approved"):
+    for text in (
+        reviewer,
+        "too big",
+        f"approved (rounds: 0); created tasks #2, #3 (subtasks of #{task_id})",
+        "#2 A\n#3 B",
+        "READY",
+    ):
         assert text in result
-    (task,) = await WorkStore(runtime["db"]).list_tasks(wid)
+    task, *children = await WorkStore(runtime["db"]).list_tasks(wid)
     assert (task["status"], task["result"]) == ("failed", "too big")
+    assert [
+        (c["title"], c["description"], c["parent_id"], c["status"]) for c in children
+    ] == [
+        ("A", "do A; check A", task_id, "pending"),
+        ("B", "do B; check B", task_id, "pending"),
+    ]
 
 
 async def test_exec_chain_declare_blocker_skips_reviewer(runtime, workers, script):
@@ -679,7 +734,7 @@ async def test_exec_chain_declare_blocker_skips_reviewer(runtime, workers, scrip
     """
     host, sid = runtime["host"], runtime["session"]["id"]
     script.turns["task_executor"] = _handoff("declare_blocker", reason="no access")
-    script.turns["task_analyzer"] = [{"content": "ask for access first"}]
+    script.turns["task_analyzer"] = _propose("ask for access first")
     wid, _, result, _ = await _execute(runtime, workers, script)
     rows = await _chain(host, sid, wid)
     assert _roles_with_parents(rows) == [
@@ -690,8 +745,9 @@ async def test_exec_chain_declare_blocker_skips_reviewer(runtime, workers, scrip
     executor = next(iter(rows))
     assert result.startswith("REPLAN task #")
     assert f"{executor}: no access" in result
-    (task,) = await WorkStore(runtime["db"]).list_tasks(wid)
+    task, child = await WorkStore(runtime["db"]).list_tasks(wid)
     assert task["status"] == "failed"
+    assert child["parent_id"] == task["id"]
 
 
 async def test_stop_guard_refuses_tool_calls_after_handoff(runtime, workers, script):
@@ -701,6 +757,7 @@ async def test_stop_guard_refuses_tool_calls_after_handoff(runtime, workers, scr
     not read; the handoff still counts (a second analyzer runs).
     """
     host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["task_analyzer"] = _propose("A")
     script.queue["task_assessor"] = [
         [
             _call("revise_plan", feedback="add tests"),
@@ -725,6 +782,7 @@ async def test_chain_agents_record_task_id(runtime, workers, script):
     """
     host, sid = runtime["host"], runtime["session"]["id"]
     script.queue["result_reviewer"] = [_handoff("request_fix", findings="x")]
+    script.turns["task_analyzer"] = _propose("More")
     wid, task_id, _, _ = await _execute(
         runtime, workers, script, _call("draft_tasks", brief="more")
     )
@@ -858,3 +916,149 @@ async def test_handoff_with_blank_text_is_refused(runtime, workers, script):
     (refused,) = await _tool_results(runtime["host"], list(rows)[1])
     assert refused.startswith("error: request_fix needs")
     assert result.startswith("APPROVED")
+
+
+NUDGE = "You did not submit the plan. Call propose_tasks with the tasks now"
+
+
+async def _user_texts(host, aid):
+    return [m["content"] for m in await host.messages(aid) if m["role"] == "user"]
+
+
+async def test_finished_task_analyzer_has_no_propose_tasks(runtime, workers, script):
+    """Condition: rebuild the spec of a plan-chain Task Analyzer after its chain.
+
+    Expected: no propose_tasks (it exists only while the chain runs).
+    """
+    script.turns["task_analyzer"] = _propose("A")
+    wid, _ = await _draft(runtime, workers, script)
+    rows = await _chain(runtime["host"], runtime["session"]["id"], wid)
+    spec = await workers.spec_for(next(iter(rows)))
+    assert "propose_tasks" not in {t.name for t in spec.tools}
+
+
+@pytest.mark.parametrize(
+    ("tasks", "message"),
+    [
+        ([], "error: give a non-empty list of tasks"),
+        ("A", "error: give a non-empty list of tasks"),
+        ([{"title": "A", "description": " "}], "error: task 1 needs"),
+        ([*_items("A"), {"title": "", "description": "x"}], "error: task 2 needs"),
+        (["A"], "error: task 1 needs"),
+    ],
+)
+async def test_propose_tasks_rejects_invalid_tasks(
+    runtime, workers, script, tasks, message
+):
+    """Condition: the Task Analyzer proposes an invalid plan, then a valid one.
+
+    Expected: the invalid call returns an error; the valid one is recorded and
+    its tasks are the ones created.
+    """
+    script.turns["task_analyzer"] = [
+        _call("propose_tasks", tasks=tasks),
+        _call("propose_tasks", tasks=_items("Good")),
+        {"content": "planned"},
+    ]
+    wid, result = await _draft(runtime, workers, script)
+    rows = await _chain(runtime["host"], runtime["session"]["id"], wid)
+    refused, recorded = await _tool_results(runtime["host"], next(iter(rows)))
+    assert refused.startswith(message)
+    assert recorded == "Plan recorded (1 tasks). Finish with a one-line summary."
+    assert "#1 Good" in result
+
+
+async def test_propose_tasks_later_call_replaces_earlier(runtime, workers, script):
+    """Condition: the Task Analyzer proposes twice.
+
+    Expected: only the second proposal is reviewed and created.
+    """
+    script.turns["task_analyzer"] = [
+        _call("propose_tasks", tasks=_items("First")),
+        _call("propose_tasks", tasks=_items("Second", "Third")),
+        {"content": "planned"},
+    ]
+    wid, result = await _draft(runtime, workers, script)
+    rows = await _chain(runtime["host"], runtime["session"]["id"], wid)
+    assessor_brief = await _first_user(runtime["host"], list(rows)[1])
+    assert "1. Second" in assessor_brief
+    assert "First" not in assessor_brief
+    titles = [t["title"] for t in await WorkStore(runtime["db"]).list_tasks(wid)]
+    assert titles == ["Second", "Third"]
+    assert "#1 Second\n#2 Third" in result
+
+
+async def test_plan_chain_nudges_analyzer_once_without_proposal(
+    runtime, workers, script
+):
+    """Condition: the Task Analyzer finishes without propose_tasks, then
+    proposes after the nudge.
+
+    Expected: one analyzer run got exactly one nudge message; the chain goes on
+    and the tasks are created.
+    """
+    host = runtime["host"]
+    script.queue["task_analyzer"] = [[{"content": "my plan in prose"}], _propose("A")]
+    wid, result = await _draft(runtime, workers, script)
+    rows = await _chain(host, runtime["session"]["id"], wid)
+    assert [r["role"] for r in rows.values()] == ["task_analyzer", "task_assessor"]
+    users = await _user_texts(host, next(iter(rows)))
+    assert sum(text.startswith(NUDGE) for text in users) == 1
+    assert result.startswith("PLAN approved (rounds: 0); created tasks #1")
+
+
+async def test_plan_chain_errors_after_second_missing_proposal(
+    runtime, workers, script
+):
+    """Condition: the Task Analyzer never calls propose_tasks.
+
+    Expected: one nudge, no assessor, a "submitted no plan" error, no tasks.
+    """
+    host = runtime["host"]
+    script.turns["task_analyzer"] = [{"content": "prose plan"}]
+    wid, result = await _draft(runtime, workers, script)
+    rows = await _chain(host, runtime["session"]["id"], wid)
+    (analyzer,) = rows
+    assert f"error: task_analyzer {analyzer} submitted no plan" in result
+    users = await _user_texts(host, analyzer)
+    assert sum(text.startswith(NUDGE) for text in users) == 1
+    assert await WorkStore(runtime["db"]).list_tasks(wid) == []
+
+
+async def test_execute_task_brief_uses_stored_task_and_notes(runtime, workers, script):
+    """Condition: execute_task with notes, then a second one without notes.
+
+    Expected: the Executor brief is the stored title and description plus the
+    Digester's notes; without notes there is no notes section.
+    """
+    host, sid = runtime["host"], runtime["session"]["id"]
+    wid, task_id, _, _ = await _execute(
+        runtime, workers, script, _call("execute_task", task_id=1)
+    )
+    first, _, second, _ = list(await _chain(host, sid, wid))
+    assert (await _first_user(host, first)).endswith(
+        "Your task:\nTask #1 Write loader\nuse tomllib\n\n"
+        "Notes from the Information Digester:\nkeep it small"
+    )
+    assert (await _first_user(host, second)).endswith(
+        "Your task:\nTask #1 Write loader\nuse tomllib"
+    )
+    assert task_id == 1
+
+
+async def test_replan_not_approved_creates_no_tasks(runtime, workers, script):
+    """Condition: the Result Reviewer asks for a replan and every Task Assessor
+    of the replan asks for revisions.
+
+    Expected: the task is failed, no subtasks are created and the REPLAN
+    result lists the last proposal with descriptions.
+    """
+    script.turns["result_reviewer"] = _handoff("request_replan", reason="too big")
+    script.turns["task_analyzer"] = _propose("A")
+    script.turns["task_assessor"] = _handoff("revise_plan", feedback="more")
+    wid, task_id, result, _ = await _execute(runtime, workers, script)
+    assert result.startswith("REPLAN task #")
+    assert "not approved after 3 rounds; no tasks created" in result
+    assert "1. A\ndo A; check A" in result
+    (task,) = await WorkStore(runtime["db"]).list_tasks(wid)
+    assert (task["id"], task["status"]) == (task_id, "failed")

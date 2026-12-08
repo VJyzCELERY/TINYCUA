@@ -8,6 +8,10 @@ agent's run ends and spawns the next agents. After a handoff the stop guard
 refuses every further tool call of that run. Finishing without a handoff tool
 is the agent's approval or final word.
 
+The plan chain's Task Analyzer submits its plan with ``propose_tasks``: a list
+of ``{title, description}`` items recorded on the same record (a later valid
+call replaces it). It is not a handoff, so the stop guard does not apply.
+
 Example:
     >>> link = Handoff(capped=False)
     >>> tools = handoff_tools("task_assessor", link)
@@ -48,12 +52,24 @@ class Handoff:
         tool: Name of the handoff tool called, or ``None``.
         text: Its feedback, findings or reason.
         refused: A capped handoff was attempted and refused.
+        tasks: Task Analyzer's last valid ``propose_tasks`` items, or ``None``.
     """
 
     capped: bool = False
     tool: str | None = None
     text: str = ""
     refused: bool = False
+    tasks: list[dict[str, str]] | None = None
+
+    def propose(self, tasks: Any) -> str:
+        """Record a proposed plan and return the tool's answer for the model."""
+        try:
+            self.tasks = _plan_items(tasks)
+        except ValueError as exc:
+            return f"error: {exc}"
+        return (
+            f"Plan recorded ({len(self.tasks)} tasks). Finish with a one-line summary."
+        )
 
     def request(self, name: str, text: str) -> str:
         """Record a handoff request and return the tool's answer for the model."""
@@ -67,6 +83,28 @@ class Handoff:
         return HANDED_OFF
 
 
+def _plan_items(tasks: Any) -> list[dict[str, str]]:
+    """Validate proposed tasks into ``{title, description}`` items.
+
+    Raises:
+        ValueError: If ``tasks`` is not a non-empty list, or an item lacks a
+            non-blank title or description.
+    """
+    if not isinstance(tasks, list) or not tasks:
+        msg = "give a non-empty list of tasks"
+        raise ValueError(msg)
+    items = []
+    for n, item in enumerate(tasks, 1):
+        fields = item if isinstance(item, dict) else {}
+        title = str(fields.get("title") or "").strip()
+        description = str(fields.get("description") or "").strip()
+        if not title or not description:
+            msg = f"task {n} needs a non-empty title and description"
+            raise ValueError(msg)
+        items.append({"title": title, "description": description})
+    return items
+
+
 def handoff_tools(role: str, link: Handoff) -> list[Tool]:
     """Build the handoff tools of ``role`` for one chain agent run.
 
@@ -75,9 +113,20 @@ def handoff_tools(role: str, link: Handoff) -> list[Tool]:
         link: Where the request is recorded.
 
     Returns:
-        ``revise_plan`` (task_assessor), ``request_fix`` and ``request_replan``
-        (result_reviewer), ``declare_blocker`` (task_executor), or ``[]``.
+        ``propose_tasks`` (task_analyzer), ``revise_plan`` (task_assessor),
+        ``request_fix`` and ``request_replan`` (result_reviewer),
+        ``declare_blocker`` (task_executor), or ``[]``.
     """
+
+    @tool(name="propose_tasks")
+    async def propose_tasks(tasks: list[dict[str, str]]) -> str:
+        """Submit your plan: one item per task, in order.
+
+        Args:
+            tasks: Items {"title": short title, "description": full text of
+                what to do and how to check it is done}.
+        """
+        return link.propose(tasks)
 
     @tool(name="revise_plan")
     async def revise_plan(feedback: str) -> str:
@@ -116,6 +165,7 @@ def handoff_tools(role: str, link: Handoff) -> list[Tool]:
         return link.request("declare_blocker", reason)
 
     return {
+        "task_analyzer": [propose_tasks],
         "task_assessor": [revise_plan],
         "result_reviewer": [request_fix, request_replan],
         "task_executor": [declare_blocker],

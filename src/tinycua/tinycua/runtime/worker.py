@@ -6,9 +6,13 @@ own id. The Information Digester plans and delegates through tools:
 ``execute_task`` (execution chain); ``task_trace`` shows a task's chain.
 
 Chains run every round in fresh agents. Plan chain: Task Analyzer -> Task
-Assessor; the assessor's ``revise_plan`` runs a fresh analyzer (its child) and
-assessor, at most ``MAX_ROUNDS`` times. Execution chain: Task Executor ->
-Result Reviewer; ``request_fix`` runs a fresh executor/reviewer pair (at most
+Assessor; the analyzer submits its tasks with ``propose_tasks`` (an analyzer
+that finishes without it gets one reminder, then the chain fails), and the
+assessor's ``revise_plan`` runs a fresh analyzer (its child) and assessor, at
+most ``MAX_ROUNDS`` times. An approved plan's tasks are created by the runner:
+top-level for ``draft_tasks``, children of the failed task for a replan.
+Execution chain: Task Executor -> Result Reviewer, briefed from the stored
+task; ``request_fix`` runs a fresh executor/reviewer pair (at most
 ``MAX_ROUNDS`` times); ``request_replan`` or the executor's
 ``declare_blocker`` runs a plan chain on the failed task. The runner, not the
 agents, counts rounds and enforces caps; finishing without a handoff tool is
@@ -55,26 +59,46 @@ MAX_ROUNDS = 3
 """Revision rounds of a plan chain and fix rounds of an execution chain."""
 
 _PLAN = (
-    "Draft a task plan for the goal and request above. Do not create or change files."
+    "Draft a task plan for the goal and request above and submit it with"
+    " propose_tasks. Do not create or change files."
 )
-_ASSESS = "Review this task plan.\nRequest: {brief}\n\nPlan:\n{plan}"
+_NUDGE = (
+    "You did not submit the plan. Call propose_tasks with the tasks now, then finish."
+)
+_ASSESS = (
+    "Review this task plan.\nRequest: {brief}\n\nTasks:\n{tasks}\n\n"
+    "Analyzer summary:\n{summary}"
+)
 _REVISE = (
-    "Revise this task plan.\nRequest: {brief}\n\nPrevious plan:\n{plan}\n\n"
-    "Task Assessor feedback:\n{feedback}"
+    "Revise this task plan.\nRequest: {brief}\n\nPrevious tasks:\n{tasks}\n\n"
+    "Task Assessor feedback:\n{feedback}\n\n"
+    "Submit the whole revised plan with propose_tasks."
 )
-_EXECUTE = "Task {task}\n{instructions}"
 _REVIEW = (
-    "Review the work on task {task}.\nInstructions: {instructions}\n\n"
-    "Task Executor's last message:\n{report}"
+    "Review the work on this task.\n{task}\n\nTask Executor's last message:\n{report}"
 )
 _FIX = (
-    "Task {task}\n{instructions}\n\nThe Result Reviewer asked for fixes:\n"
+    "{task}\n\nThe Result Reviewer asked for fixes:\n"
     "{findings}\n\nPrevious Task Executor's last message:\n{report}"
 )
 _REPLAN = (
-    "Task {task} failed and needs a new plan.\nInstructions: {instructions}\n\n"
+    "This task failed and needs a new plan.\n{task}\n\n"
     "Last Task Executor message:\n{report}\n\nReviews:\n{reviews}\n\n"
-    "Reason: {reason}\n\nPropose replacement tasks for this task."
+    "Reason: {reason}\n\nPlan replacement tasks for it and submit them with"
+    " propose_tasks."
+)
+_RUN_HINT = "Run them with execute_task(task_id)."
+_CREATE_HINT = (
+    "Create them with create_tasks (title and full description each), or call"
+    " draft_tasks again with a new brief."
+)
+_REPLAN_RUN_HINT = (
+    "Run the new tasks with execute_task(task_id); skip any you reject with"
+    " update_task(task_id, status='skipped')."
+)
+_REPLAN_CREATE_HINT = (
+    "Create replacement tasks with create_tasks(tasks, parent_id={task_id})"
+    " (title and full description each), or decide otherwise."
 )
 _TRACE_WIDTH = 100
 
@@ -110,13 +134,18 @@ class _Step:
 
 @dataclass
 class _Chain:
-    """State of one ``draft_tasks`` or ``execute_task`` chain."""
+    """State of one ``draft_tasks`` or ``execute_task`` chain.
+
+    Attributes:
+        task: ``#N title`` of the executed task.
+        brief: Executor brief: stored task text plus the Digester's notes.
+    """
 
     session_id: str
     wid: str
     task_id: int | None = None
     task: str = ""
-    instructions: str = ""
+    brief: str = ""
     ids: list[str] = field(default_factory=list)
     rounds: int = 0
     reviews: list[str] = field(default_factory=list)
@@ -125,9 +154,9 @@ class _Chain:
 
 @dataclass
 class _Plan:
-    """Outcome of a plan chain."""
+    """Outcome of a plan chain: the last proposed tasks and the final review."""
 
-    plan: str
+    tasks: list[dict[str, str]]
     review: str
     rounds: int
     approved: bool
@@ -140,6 +169,15 @@ class _Plan:
         if self.approved:
             return f"approved (rounds: {self.rounds})"
         return f"not approved after {self.rounds} rounds"
+
+
+def _numbered(tasks: list[dict[str, str]]) -> str:
+    """Render tasks as ``1. title`` lines, each followed by its description."""
+    if not tasks:
+        return "none"
+    return "\n\n".join(
+        f"{n}. {t['title']}\n{t['description']}" for n, t in enumerate(tasks, 1)
+    )
 
 
 def _first_line(text: str | None) -> str:
@@ -404,19 +442,27 @@ class Workers:
             brief=brief,
             task_id=task_id,
         )
+        await self._run(aid, brief_with_goal(goal, brief, request), link)
+        return aid
+
+    async def _run(self, aid: str, message: str, link: Handoff | None) -> None:
+        """Start an existing subagent with one more user message and wait for it.
+
+        Args:
+            aid: Agent id.
+            message: The new user message.
+            link: Chain context; gives it handoff tools while it runs.
+        """
         if link is not None:
             self._links[aid] = link
         try:
             spec = await self.spec_for(aid)
-            await self.host.start(
-                aid, spec, [_user(brief_with_goal(goal, brief, request))]
-            )
+            await self.host.start(aid, spec, [_user(message)])
             await self.host.wait(aid)
         except RoleError as exc:
             await self.host.finish(aid, "failed", None, str(exc))
         finally:
             self._links.pop(aid, None)
-        return aid
 
     async def _delegate(
         self, session_id: str, wid: str, role: str, brief: str
@@ -496,6 +542,9 @@ class Workers:
         )
         chain.ids.append(aid)
         row = await self.host.get(aid)
+        if role == "task_analyzer" and link.tasks is None and row["status"] == "done":
+            await self._run(aid, _NUDGE, link)
+            row = await self.host.get(aid)
         files = ""
         if role == "task_executor":
             files = await self._touched(chain.session_id, role, aid)
@@ -514,7 +563,8 @@ class Workers:
         At most ``MAX_ROUNDS`` revisions; then ``revise_plan`` refuses and a
         refused assessor's final word counts as not approved. With ``request``
         (the Digester's brief) the first analyzer gets it as information and
-        ``brief`` as its task.
+        ``brief`` as its task. An analyzer without a proposal (after its one
+        reminder in ``_step``) ends the chain with an error.
         """
         analyzer_brief, rounds, asked = brief, 0, request or brief
         while True:
@@ -526,24 +576,57 @@ class Workers:
                 request=request if rounds == 0 else None,
             )
             if analyzer.error:
-                return _Plan("", "", rounds, False, analyzer.error)
+                return _Plan([], "", rounds, False, analyzer.error)
+            tasks = analyzer.link.tasks
+            if tasks is None:
+                error = f"error: task_analyzer {analyzer.aid} submitted no plan"
+                return _Plan([], "", rounds, False, error)
             assessor = await self._step(
                 chain,
                 "task_assessor",
-                _ASSESS.format(brief=asked, plan=analyzer.answer),
+                _ASSESS.format(
+                    brief=asked,
+                    tasks=_numbered(tasks),
+                    summary=analyzer.answer or "none",
+                ),
                 analyzer.aid,
                 capped=rounds >= MAX_ROUNDS,
             )
             if assessor.error:
-                return _Plan(analyzer.answer, "", rounds, False, assessor.error)
+                return _Plan(tasks, "", rounds, False, assessor.error)
             if assessor.link.tool is None:
                 approved = not assessor.link.refused
-                return _Plan(analyzer.answer, assessor.answer, rounds, approved)
+                return _Plan(tasks, assessor.answer, rounds, approved)
             rounds += 1
             parent = assessor.aid
             analyzer_brief = _REVISE.format(
-                brief=asked, plan=analyzer.answer, feedback=assessor.link.text
+                brief=asked, tasks=_numbered(tasks), feedback=assessor.link.text
             )
+
+    async def _settle(self, wid: str, plan: _Plan, parent_id: int | None = None) -> str:
+        """Create an approved plan's tasks, else list the proposal; describe it.
+
+        Args:
+            wid: Worker id.
+            plan: Plan chain outcome.
+            parent_id: Task the new tasks are children of (replan), if any.
+
+        Returns:
+            ``<head>; created tasks #a, #b`` plus one ``#id title`` line per
+            task, or ``<head>; no tasks created`` plus the numbered proposal.
+        """
+        if not plan.approved:
+            return (
+                f"{plan.head()}; no tasks created.\nProposed tasks:\n"
+                f"{_numbered(plan.tasks)}"
+            )
+        ids = await self.store.create_tasks(wid, plan.tasks, parent_id)
+        under = f" (subtasks of #{parent_id})" if parent_id is not None else ""
+        lines = "\n".join(
+            f"#{i} {t['title']}" for i, t in zip(ids, plan.tasks, strict=True)
+        )
+        created = ", ".join(f"#{i}" for i in ids)
+        return f"{plan.head()}; created tasks {created}{under}\n{lines}"
 
     async def _exec_chain(self, chain: _Chain) -> str:
         """Task Executor -> Result Reviewer, with fix rounds and one replan.
@@ -552,8 +635,7 @@ class Workers:
             The APPROVED or REPLAN text for the Information Digester, or an
             error when a chain agent ended without an answer.
         """
-        brief = _EXECUTE.format(task=chain.task, instructions=chain.instructions)
-        parent = chain.wid
+        brief, parent = chain.brief, chain.wid
         while True:
             executor = await self._step(chain, "task_executor", brief, parent)
             if executor.error:
@@ -564,11 +646,7 @@ class Workers:
             reviewer = await self._step(
                 chain,
                 "result_reviewer",
-                _REVIEW.format(
-                    task=chain.task,
-                    instructions=chain.instructions,
-                    report=executor.text,
-                ),
+                _REVIEW.format(task=chain.brief, report=executor.text),
                 executor.aid,
                 capped=chain.rounds >= MAX_ROUNDS,
             )
@@ -582,8 +660,7 @@ class Workers:
             chain.rounds += 1
             parent = reviewer.aid
             brief = _FIX.format(
-                task=chain.task,
-                instructions=chain.instructions,
+                task=chain.brief,
                 findings=reviewer.link.text,
                 report=executor.text,
             )
@@ -606,26 +683,32 @@ class Workers:
         )
 
     async def _replan(self, chain: _Chain, point: _Step) -> str:
-        """Run a plan chain on the failed task; mark it failed; summarize."""
+        """Run a plan chain on the failed task; mark it failed; summarize.
+
+        An approved replan's tasks are created as children of the failed task.
+        """
         reason = point.link.text
         brief = _REPLAN.format(
-            task=chain.task,
-            instructions=chain.instructions,
+            task=chain.brief,
             report=chain.report,
             reviews="\n---\n".join(chain.reviews) or "none",
             reason=reason,
         )
         plan = await self._plan_chain(chain, brief, point.aid)
+        outcome = await self._settle(chain.wid, plan, chain.task_id)
         await self.store.update_task(chain.wid, chain.task_id, "failed", reason)
         last = chain.reviews[-1] if chain.reviews else "none"
+        hint = (
+            _REPLAN_RUN_HINT
+            if plan.approved
+            else _REPLAN_CREATE_HINT.format(task_id=chain.task_id)
+        )
         return (
             f"REPLAN task {chain.task} (fix rounds: {chain.rounds});"
             f" task marked failed.\nFailure: {point.aid}: {reason}\n\n"
-            f"Last review:\n{last}\n\nProposed plan ({plan.head()}):\n"
-            f"{plan.plan or 'none'}\n\nTask Assessor's final word:\n"
-            f"{plan.review or 'none'}\n\nagents: {', '.join(chain.ids)}\n"
-            "Create new tasks from the proposal with create_tasks, or decide"
-            " otherwise."
+            f"Last review:\n{last}\n\nReplan {outcome}\n\n"
+            f"Task Assessor's final word:\n{plan.review or 'none'}\n\n"
+            f"agents: {', '.join(chain.ids)}\n{hint}"
         )
 
     async def _trace(self, wid: str, task_id: int) -> str:
@@ -651,10 +734,18 @@ class Workers:
         lines.append("Use read_transcript(agent_id) for an agent's details.")
         return "\n".join(lines)
 
-    async def _task_text(self, wid: str, task_id: int) -> str:
+    async def _task_text(self, wid: str, task_id: int, notes: str) -> tuple[str, str]:
+        """Return ``(#N title, Executor brief)`` of a stored task.
+
+        The brief is ``Task #N title``, the stored description and, when given,
+        the Information Digester's notes.
+        """
         task = next(t for t in await self.store.list_tasks(wid) if t["id"] == task_id)
-        text = f"#{task['id']} {task['title']}"
-        return f"{text} - {task['description']}" if task["description"] else text
+        head = f"#{task['id']} {task['title']}"
+        brief = f"Task {head}\n{task['description'] or ''}".rstrip()
+        if notes.strip():
+            brief += f"\n\nNotes from the Information Digester:\n{notes.strip()}"
+        return head, brief
 
     def _delegation_tools(self, session_id: str, wid: str) -> list[Tool]:
         """Build the Information Digester's delegation tools for one worker."""
@@ -680,7 +771,7 @@ class Workers:
 
         @tool(name="draft_tasks")
         async def draft_tasks(brief: str) -> str:
-            """Get a task plan: Task Analyzer, checked by the Task Assessor.
+            """Get a task plan checked by the Task Assessor; creates its tasks.
 
             Args:
                 brief: What the plan must cover.
@@ -690,31 +781,26 @@ class Workers:
             chain = _Chain(session_id, wid)
             plan = await self._plan_chain(chain, _PLAN, wid, request=brief)
             return (
-                f"PLAN {plan.head()}\n\nPlan:\n{plan.plan or 'none'}\n\n"
+                f"PLAN {await self._settle(wid, plan)}\n\n"
                 f"Final review:\n{plan.review or 'none'}\n\n"
-                f"agents: {', '.join(chain.ids)}"
+                f"agents: {', '.join(chain.ids)}\n"
+                f"{_RUN_HINT if plan.approved else _CREATE_HINT}"
             )
 
         @tool(name="execute_task")
-        async def execute_task(task_id: int, instructions: str) -> str:
-            """Do one task: Task Executor, checked by the Result Reviewer.
+        async def execute_task(task_id: int, notes: str = "") -> str:
+            """Do one stored task: Task Executor, checked by the Result Reviewer.
 
             Args:
                 task_id: Task number from the plan.
-                instructions: How to do it.
+                notes: Extra context for the Task Executor (optional).
             """
             try:
                 await self.store.update_task(wid, task_id, "in_progress")
             except ValueError as exc:
                 return f"error: {exc}"
-            chain = _Chain(
-                session_id,
-                wid,
-                task_id,
-                await self._task_text(wid, task_id),
-                instructions,
-            )
-            return await self._exec_chain(chain)
+            head, brief = await self._task_text(wid, task_id, notes or "")
+            return await self._exec_chain(_Chain(session_id, wid, task_id, head, brief))
 
         @tool(name="task_trace")
         async def task_trace(task_id: int) -> str:
