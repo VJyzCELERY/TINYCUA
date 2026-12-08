@@ -54,6 +54,9 @@ ContextFor = Callable[[str], Awaitable[RoleContext]]
 MAX_ROUNDS = 3
 """Revision rounds of a plan chain and fix rounds of an execution chain."""
 
+_PLAN = (
+    "Draft a task plan for the goal and request above. Do not create or change files."
+)
 _ASSESS = "Review this task plan.\nRequest: {brief}\n\nPlan:\n{plan}"
 _REVISE = (
     "Revise this task plan.\nRequest: {brief}\n\nPrevious plan:\n{plan}\n\n"
@@ -373,6 +376,7 @@ class Workers:
         parent: str | None = None,
         task_id: int | None = None,
         link: Handoff | None = None,
+        request: str | None = None,
     ) -> str:
         """Create, start and wait for one subagent of the worker on goal + brief.
 
@@ -384,6 +388,7 @@ class Workers:
             parent: Parent agent (defaults to the Information Digester).
             task_id: Task whose ``execute_task`` chain it belongs to.
             link: Chain context; gives it handoff tools while it runs.
+            request: Requester's context, shown before the brief as information.
 
         Returns:
             The agent id; its row holds the result or the error.
@@ -403,7 +408,9 @@ class Workers:
             self._links[aid] = link
         try:
             spec = await self.spec_for(aid)
-            await self.host.start(aid, spec, [_user(brief_with_goal(goal, brief))])
+            await self.host.start(
+                aid, spec, [_user(brief_with_goal(goal, brief, request))]
+            )
             await self.host.wait(aid)
         except RoleError as exc:
             await self.host.finish(aid, "failed", None, str(exc))
@@ -466,7 +473,14 @@ class Workers:
         return f"files changed: {', '.join(sorted(paths)) or 'none'}"
 
     async def _step(
-        self, chain: _Chain, role: str, brief: str, parent: str, *, capped: bool = False
+        self,
+        chain: _Chain,
+        role: str,
+        brief: str,
+        parent: str,
+        *,
+        capped: bool = False,
+        request: str | None = None,
     ) -> _Step:
         """Run one fresh chain agent and read its answer and handoff request."""
         link = Handoff(capped=capped)
@@ -478,6 +492,7 @@ class Workers:
             parent=parent,
             task_id=chain.task_id,
             link=link,
+            request=request,
         )
         chain.ids.append(aid)
         row = await self.host.get(aid)
@@ -491,21 +506,31 @@ class Workers:
             )
         return _Step(aid, row["result"] or "", files, link, error)
 
-    async def _plan_chain(self, chain: _Chain, brief: str, parent: str) -> _Plan:
+    async def _plan_chain(
+        self, chain: _Chain, brief: str, parent: str, *, request: str | None = None
+    ) -> _Plan:
         """Task Analyzer -> Task Assessor; ``revise_plan`` runs a fresh pair.
 
         At most ``MAX_ROUNDS`` revisions; then ``revise_plan`` refuses and a
-        refused assessor's final word counts as not approved.
+        refused assessor's final word counts as not approved. With ``request``
+        (the Digester's brief) the first analyzer gets it as information and
+        ``brief`` as its task.
         """
-        analyzer_brief, rounds = brief, 0
+        analyzer_brief, rounds, asked = brief, 0, request or brief
         while True:
-            analyzer = await self._step(chain, "task_analyzer", analyzer_brief, parent)
+            analyzer = await self._step(
+                chain,
+                "task_analyzer",
+                analyzer_brief,
+                parent,
+                request=request if rounds == 0 else None,
+            )
             if analyzer.error:
                 return _Plan("", "", rounds, False, analyzer.error)
             assessor = await self._step(
                 chain,
                 "task_assessor",
-                _ASSESS.format(brief=brief, plan=analyzer.answer),
+                _ASSESS.format(brief=asked, plan=analyzer.answer),
                 analyzer.aid,
                 capped=rounds >= MAX_ROUNDS,
             )
@@ -517,7 +542,7 @@ class Workers:
             rounds += 1
             parent = assessor.aid
             analyzer_brief = _REVISE.format(
-                brief=brief, plan=analyzer.answer, feedback=assessor.link.text
+                brief=asked, plan=analyzer.answer, feedback=assessor.link.text
             )
 
     async def _exec_chain(self, chain: _Chain) -> str:
@@ -663,7 +688,7 @@ class Workers:
             if not (brief or "").strip():
                 return "error: brief is empty"
             chain = _Chain(session_id, wid)
-            plan = await self._plan_chain(chain, brief, wid)
+            plan = await self._plan_chain(chain, _PLAN, wid, request=brief)
             return (
                 f"PLAN {plan.head()}\n\nPlan:\n{plan.plan or 'none'}\n\n"
                 f"Final review:\n{plan.review or 'none'}\n\n"

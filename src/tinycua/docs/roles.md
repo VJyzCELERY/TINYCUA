@@ -114,7 +114,10 @@ result or a replan proposal.
   - `draft_tasks(brief)`: a plan chain (Task Analyzer -> Task Assessor,
     fresh pairs on `revise_plan`, at most 3 rounds). Returns
     `PLAN approved (rounds: N)` or `PLAN not approved after 3 rounds`, the
-    final plan, the final review and the agent ids.
+    final plan, the final review and the agent ids. The first Task Analyzer's
+    message is `Goal:`, then `Request:` (the brief, as information), then
+    `Your task:` "Draft a task plan for the goal and request above. Do not
+    create or change files."
   - `execute_task(task_id, instructions)`: marks the task `in_progress` and
     runs an execution chain (Task Executor -> Result Reviewer, fresh pairs on
     `request_fix`, at most 3 fix rounds; `request_replan` or

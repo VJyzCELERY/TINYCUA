@@ -216,20 +216,23 @@ class WorkStore:
         )
 
 
-def brief_with_goal(goal: str | None, brief: str) -> str:
-    """Build a subagent's first user message from the goal and its brief.
+def brief_with_goal(goal: str | None, brief: str, request: str | None = None) -> str:
+    """Build a subagent's first user message: goal, request, then its task.
 
     Args:
         goal: The worker's current goal, if any.
-        brief: What this subagent should do.
+        brief: What this subagent should do (its role's assignment).
+        request: Context from the requester, shown as information, not as the task.
 
     Returns:
-        The message text; the goal section is omitted when there is no goal.
+        The message text; empty goal or request sections are omitted.
     """
-    task = f"Your task:\n{brief}"
-    if goal and goal.strip():
-        return f"Goal:\n{goal.strip()}\n\n{task}"
-    return task
+    sections = [
+        f"Goal:\n{goal.strip()}" if goal and goal.strip() else "",
+        f"Request:\n{request.strip()}" if request and request.strip() else "",
+        f"Your task:\n{brief}",
+    ]
+    return "\n\n".join(part for part in sections if part)
 
 
 def goal_tools(store: WorkStore, worker_id: str) -> list[Tool]:

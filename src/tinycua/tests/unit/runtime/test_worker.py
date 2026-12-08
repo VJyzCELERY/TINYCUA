@@ -529,6 +529,11 @@ async def test_plan_chain_approved_first_time(runtime, workers, script):
     assert result.startswith("PLAN approved (rounds: 0)")
     for text in ("plan v1", "READY looks complete", *rows):
         assert text in result
+    brief = await _first_user(runtime["host"], next(iter(rows)))
+    assert brief.index("Goal:") < brief.index("Request:\nplan it")
+    assert "Your task:\nDraft a task plan" in brief
+    assessor_brief = await _first_user(runtime["host"], list(rows)[1])
+    assert "Request: plan it" in assessor_brief
 
 
 async def test_plan_chain_revise_runs_fresh_agents(runtime, workers, script):

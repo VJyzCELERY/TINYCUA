@@ -200,3 +200,11 @@ def test_brief_with_goal_combines_goal_and_brief(goal, expected):
     """Condition: goal present, missing, blank.
     Expected: goal section only when there is a goal."""
     assert brief_with_goal(goal, "find the port") == expected
+
+
+def test_brief_with_goal_puts_request_before_the_task():
+    """Condition: a request is given with the goal and the task.
+    Expected: sections in order Goal, Request, Your task."""
+    assert brief_with_goal("objective: A", "draft a plan", "build X") == (
+        "Goal:\nobjective: A\n\nRequest:\nbuild X\n\nYour task:\ndraft a plan"
+    )
