@@ -1,0 +1,177 @@
+# TinyCUA roles
+
+Each role is a prompt file (`tinycua/roles/prompts/<role>.md`), a list of
+tool kinds and a sandbox flag, defined in `tinycua/roles/registry.py`.
+`build_spec` turns a role into an `AgentSpec`; callers append their own tools
+(worker control, supervision, goal, facts, tasks, delegation). See
+[architecture.md](architecture.md) for how the pieces fit together.
+
+## Results: the last message
+
+There is no report or finish tool and no forced final call. An agent ends
+when it replies without calling tools; that last message is its result
+(`agent_runs.result`). The report formats in the prompts (for example
+`DONE`/`FAILED`/`NEEDS_INPUT`, `READY`/`REVISE`, `APPROVED`/`NEEDS_FIX`) are
+guidance for the model, not enforced or parsed by the runtime. The only
+runtime stops besides a normal end are the SDK safety stops (`no_progress`,
+`max_iterations`, default 50 turns per start), which mark the agent
+`failed`.
+
+When the Digester delegates, the runtime appends the files each subagent
+changed to its result:
+
+- Sandboxed roles: `files changed (sandbox only): a, b` (plus `deleted: ...`),
+  read from the sandbox upper layer.
+- Executor: `files changed: a, b` from its recorded `file_changes` rows.
+- `files changed: none` when nothing changed.
+
+## Tool kinds
+
+| Kind | Tools |
+|---|---|
+| `read_files` | `read`, `ls`, `grep`, `find` |
+| `files` | `read`, `write`, `edit`, `ls`, `find`, `grep` (`write`/`edit` results include a unified diff) |
+| `bash` | `bash` (sandboxed under bwrap, or real with change recording for the executor) |
+| `web` | `fetch_url`; `web_search` only when the `searxng_url` setting is set |
+| `memory` | `recall`, `pin`, `mark` |
+| `read_output` | `read_output` (pages through clipped `bash` output) |
+| `screen` | `screen_capture`, `screen_windows` |
+| `screen_act` | `screen` tools plus `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` |
+
+## Role table
+
+| Role | Sandboxed | Built-in tool kinds | Extra tools |
+|---|---|---|---|
+| `main` | no (has no write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
+| `digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
+| `fact_finder` | yes | same as digester | `record_fact`, `list_facts` |
+| `drafter` | yes | same as digester | `record_fact`, `list_facts` |
+| `assessor` | yes | same as digester | `record_fact`, `list_facts` |
+| `executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen_act` | `record_fact`, `list_facts` |
+| `reviewer` | yes | same as digester | `record_fact`, `list_facts` |
+
+Every role gets full read access. Sandboxed roles may write, but only to
+their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), and never
+need approval. The executor's `bash`, `write`, `edit` and screen act tools
+need approval in `ask` sessions.
+
+## Roles
+
+### main
+
+The conversational entry point, one per session, persistent across turns.
+It uses the LLM gate's priority lane.
+
+- **Purpose:** answer directly when read-only tools suffice; start a worker
+  when files must change, commands must run, or the work has many steps;
+  relay worker results and questions to the user.
+- **Worker tools** (`runtime/conductor.py`): `start_worker(goal)`,
+  `list_workers()`, `pause_worker(worker_id)` (hold),
+  `resume_worker(worker_id, message?)` (release a held worker, or continue
+  an ended one with a message), `steer_worker(worker_id, message)` (queue
+  instructions for a running worker), `cancel_worker(worker_id)` (the worker
+  and its live subagents). They only act on workers this main agent started.
+- **Context:** its system prompt ends with a `Workers:` list (id, status,
+  held, title), rebuilt every turn.
+- **Last message:** the chat reply. After a worker ends, main gets a report
+  turn with `[worker <id> finished: <status>]` and the Digester's last
+  message; its reply should state the result in plain words or ask the
+  user the worker's question.
+
+### digester
+
+The worker itself: one Digester per worker; its `worker_id` is its own id.
+It plans, delegates and judges, and is re-entered after every delegation
+(it is the worker's loop).
+
+- **Goal tools:** `set_goal(content)`, `update_goal(content)`. Each write is
+  a new version; the latest is injected into every subagent's first message.
+- **Facts:** `record_fact(statement, source?)`, `list_facts()`, shared by
+  every agent of the worker.
+- **Tasks:** `create_tasks(tasks, parent_id?)`, `list_tasks()`,
+  `update_task(task_id, status?, result?)`.
+- **Delegation** (`runtime/worker.py`):
+  - `find_facts(questions)`: one FactFinder per question, run concurrently;
+    answers come back together, each prefixed with the agent id.
+  - `draft_tasks(brief)`: the Drafter writes a plan, then the Assessor
+    reviews it; the Digester gets both.
+  - `execute_task(task_id, instructions)`: marks the task `in_progress`, the
+    Executor does it, then the Reviewer checks it given the Executor's last
+    message; the Digester gets both. The Digester sets the final task status
+    itself with `update_task`.
+- **Supervision:** all four tools, over every agent in the session (main
+  included).
+- **Last message:** the worker report, published as `worker.finished` and
+  passed to main. Prompt guidance: first line `DONE`, `FAILED` or
+  `NEEDS_INPUT`; what changed and how it was checked; for `NEEDS_INPUT`, one
+  question for the user.
+
+The Digester's own `write`, `edit` and `bash` only touch its sandbox. Real
+changes happen only through `execute_task`.
+
+### fact_finder
+
+- **Purpose:** answer one question with facts, using files, commands and the
+  web.
+- **Last message (guidance):** each fact with its source (path, command or
+  URL), and what could not be found. Facts should also be saved with
+  `record_fact` as they are found.
+
+### drafter
+
+- **Purpose:** write a task plan for the goal; it does not do the tasks.
+- **Last message (guidance):** the plan; per task a short title, what to do
+  with exact paths, and how to check it.
+
+### assessor
+
+- **Purpose:** review the Drafter's plan (given in its brief) against the
+  goal.
+- **Last message (guidance):** first line `READY` or `REVISE`; for
+  `REVISE`, each problem and its fix.
+
+### executor
+
+- **Purpose:** do one task in the real session directory; the only role
+  whose writes, commands and GUI actions are real. It also explores.
+- **Last message (guidance):** what it did and the commands it ran, how it
+  checked the result, and anything it could not do. It need not list
+  changed files; the runtime appends them.
+
+### reviewer
+
+- **Purpose:** check the Executor's work on one task by reading files and
+  running checks itself; it does not fix anything.
+- **Last message (guidance):** first line `APPROVED` or `NEEDS_FIX`; what it
+  checked and saw; for `NEEDS_FIX`, each problem and its fix.
+
+## Supervision
+
+A supervisor gets a subagent's last message by default. When it needs more,
+it inspects or questions the agent instead of forcing a retry. The tools
+(`runtime/supervision.py`) only see agents inside the caller's scope:
+
+| Supervisor | Scope |
+|---|---|
+| `digester` | Every agent in the session, including the main agent and other workers |
+| `main` | Agents descending from it through `parent_id` or `worker_id`: its workers and their subagents (not itself) |
+
+Subagents other than the Digester have no supervision tools.
+
+| Tool | Behavior |
+|---|---|
+| `list_agents()` | One line per agent in scope: id, role, status, title, parent, first 120 characters of the result. |
+| `read_transcript(agent_id, from_seq=0, to_seq=None)` | Numbered `#N role: text` lines; at most 200 lines per call. |
+| `search_transcripts(query, agent_ids=None)` | FTS5 keyword search (BM25 order) over in-scope transcripts, at most 30 hits. |
+| `ask_agent(agent_id, question)` | Resumes a finished (`done`, `failed` or `cancelled`) agent with the question as a new user message in its own transcript, waits, and returns its answer. A running, paused or interrupted agent returns an error suggesting `read_transcript`. |
+
+Out-of-scope ids return `error: no agent <id> in your scope`.
+
+## Memory (every role)
+
+- `recall`: read back compacted history by `query` (keywords, or a regex),
+  `ref` (one `#N` message), `from_seq` + `to_seq`, `note`, or `tag`.
+- `pin(key, text?, remove?)`: standing context shown in every compaction
+  summary (key up to 40 characters, text up to 500).
+- `mark`: label a stretch of work as a note (`open`/`close` a tag, or a past
+  `from_seq`/`to_seq` range).

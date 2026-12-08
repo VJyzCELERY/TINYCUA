@@ -1,0 +1,216 @@
+# TinyCUA runtime architecture
+
+TinyCUA decomposes *context exposure*: every model call sees only what one
+role needs. A persistent **main agent** talks to the user and controls
+long-running **workers**. Each worker is a **Digester** loop that plans,
+delegates to short-lived subagents, and judges their results. See
+[roles.md](roles.md) for the roles and their tools.
+
+```text
+src/tinycua-sdk      Agent loop library: AgentRun (pause, resume, steer, cancel, hooks)
+src/tinycua          Runtime: store, event bus, LLM gate, roles, tools, sandbox, CUA
+src/tinycua-backend  FastAPI REST + SSE server and the `tinycua` CLI client
+src/tinycua-web      React + Vite + Tailwind UI served by the backend
+```
+
+## Components
+
+| Component | Module | Responsibility |
+|---|---|---|
+| `AgentRun`, `LoopHooks` | `tinycua_sdk/agent/run.py` | One controllable agent conversation as a background task. Pauses and applies steer messages at checkpoints between turns. Hooks: `llm_slot`, `before_llm`, `before_tool`, `after_tool`, `on_event`, `on_turn_end`. Safety stops: `no_progress` (the same tool calls repeated) and `max_iterations`. |
+| `AgentHost`, `AgentSpec` | `runtime/agents.py` | Every agent is one `agent_runs` row. `start` loads the stored history, appends new messages and runs an `AgentRun` whose hooks persist each turn, publish events, take an LLM gate slot and apply the approval guard. Also `pause`/`resume`/`steer`/`cancel`/`wait`/`recover`. `AgentSpec.max_iterations` defaults to 50 per start. |
+| `EventBus` | `runtime/events.py` | Persists an event (assigning `seq`), then broadcasts it to subscribers. Ephemeral events (`llm.delta`) are broadcast with `seq = null` and never replayed. `subscribe(since)` replays and then follows live without duplicates. |
+| `LLMGate` | `runtime/gate.py` | Live-resizable FIFO semaphore around every LLM call (`max_parallel_llm`, default 1). The main agent uses a priority lane that is served first. |
+| `Compactor` | `runtime/compaction.py` | Deterministic, no-LLM compaction in the style of VCC (see below). Installed as `host.view_builder`. |
+| Memory tools | `runtime/memory.py` | `recall`, `pin`, `mark` for every agent; transcript search over FTS5 (`messages_fts`). |
+| `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. |
+| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a `Workers:` status block, and runs a report turn when a worker ends. |
+| `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
+| `Workers` | `runtime/worker.py` | Starts and continues Digesters, builds every worker agent's spec (`spec_for`), runs delegations and appends the files each subagent changed to its result. |
+| `WorkStore` | `runtime/work.py` | Worker goal versions, facts and tasks, plus the tools that edit them. |
+| Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
+| Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
+| `Approvals` | `runtime/approvals.py` | `before_tool` guard that parks gated calls in `ask` sessions until the user decides. |
+| `ChangeLog` | `runtime/changes.py` | Content-addressed before/after blobs plus a unified diff for every real file change; revert. |
+| `Workspace` | `tools/workspace.py` | Path confinement to the session directory, the fresh-read rule (an existing file must be read before it is overwritten), and the copy-on-write sandbox view. |
+| `bash`, sandbox | `tools/shell.py` | Shell commands; sandboxed agents run under a bubblewrap overlay. `probe_sandbox` runs at startup. |
+| `OutputStore` | `tools/results.py` | Saves clipped `bash` output in full; `read_output(handle)` pages it back. |
+| Web tools | `tools/web.py` | `fetch_url` (http(s) only, public addresses unless `allow_private_fetch`, checked on every redirect hop) and `web_search` (SearXNG, only when `searxng_url` is set). |
+| Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; the backend runs it hourly. |
+| `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
+| `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
+| Screen tools | `cua/tools.py`, `cua/screen.py` | `screen_capture` and `screen_windows` for every role; `screen_launch` and XTEST input (click, type, key, scroll) for the executor only. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. |
+
+### Sandbox
+
+Every role except the main agent and the executor is sandboxed. A sandboxed
+agent sees the session directory, but its writes land in
+`<data>/sandboxes/<agent_run_id>/upper`:
+
+- File tools read through `upper` onto the session directory and write only
+  to `upper`. Deletions are overlay whiteouts.
+- `bash` runs under `bwrap` with `/` bound read-only, a private `/tmp`, and an
+  overlay of the session directory (`--overlay-src <workdir> --overlay <upper>
+  <work> <workdir>`). `$HOME` and the rest of the filesystem are read-only.
+- Successful sandboxed `write`, `edit` and `bash` results carry a `sandbox`
+  note: the user's files did not change.
+- Sandboxed agents never need approval.
+
+At startup `probe_sandbox` runs one command over a throwaway overlay. If
+`bwrap` is missing or the overlay does not isolate writes, the reason is kept
+in `Runtime.sandbox_unavailable` and sandboxed roles cannot be built
+(`RoleError`). There is no copy fallback, so without a working sandbox no
+worker can start.
+
+### Real writes and the change log
+
+The executor writes the real session directory. Its file tools record each
+write through `Workspace.on_change`; its `bash` snapshots the tree before and
+after the command and records every changed file (`files_changed` in the
+result). Snapshots skip `.git`, `node_modules`, `.venv`, `__pycache__`,
+files over 2 MB, and stop after 5,000 files. A revert restores the "before"
+blob only if the file still matches the "after" blob; otherwise it is a
+conflict ("revert newer changes first").
+
+### Approvals
+
+In an `ask` session, a non-sandboxed agent's call to `bash`, `write`, `edit`,
+`screen_launch`, `screen_click`, `screen_type`, `screen_key` or
+`screen_scroll` becomes a pending approval: an `approvals` row, an
+`approval.requested` event, and agent status `awaiting_approval`. Approved
+calls run; denied calls return
+`{"error": "denied by the user; do not retry this call unless asked"}`.
+Cancelling the waiting agent denies the request. `yolo` sessions are not
+gated. The mode is read on every call, so switching it applies immediately.
+
+### Compaction (VCC style)
+
+Before each LLM call, `Compactor.view` checks the estimated size (about four
+characters per token, 800 per image) against the model profile's
+`max_context`. Above 60%, older messages are replaced by one summary and
+roughly the newest 30% stay verbatim. The summary has these sections when
+non-empty: Pinned context, Goal (the first compacted user message), Files,
+Outstanding (errors), Recent requests, Status, Notes, and a `#N` one-line
+transcript. It is stored in `compactions`; raw messages are never deleted.
+Agents read them back with `recall` (query, `ref`, range, note or tag), keep
+standing context with `pin` (agent pins and session pins both appear), and
+label ranges with `mark`.
+
+## Data flow of one user message
+
+1. **Interrupt.** `POST /api/sessions/{id}/messages` calls
+   `Conductor.send`. Under the session lock, `SessionControl.interrupt_session`
+   pauses every live, running, unheld non-main agent (Digesters and their
+   subagents). Each pauses at its next checkpoint, so an in-flight tool call
+   finishes first.
+2. **Main turn.** The main agent (created on first use) starts with its
+   stored history plus the user message. Its system prompt ends with a
+   `Workers:` list (id, status, held, title). It answers directly with its
+   read-only tools or calls `start_worker(goal)`, `steer_worker`,
+   `pause_worker`, `resume_worker`, `cancel_worker`.
+3. **Worker.** `start_worker` creates a `digester` row whose `worker_id` is
+   its own id, stores goal version 1, and starts the Digester with the goal.
+   The tool returns at once; the main turn continues.
+4. **Subagents.** The Digester calls `find_facts` (one FactFinder per
+   question, run concurrently and gated by `LLMGate`), `draft_tasks`
+   (Drafter, then Assessor on the draft) and `execute_task` (Executor, then
+   Reviewer on the Executor's last message). Each subagent's first message is
+   the worker's current goal plus its brief. When it ends, its last message is
+   returned to the Digester with `files changed: ...` appended (sandbox
+   upper-layer files for sandboxed roles, `file_changes` rows for the
+   executor).
+5. **Auto-resume.** When the main turn ends, the reply is returned to the
+   caller and every agent paused in step 1 resumes unless it was held in the
+   meantime (by `pause_worker` or a UI/API pause).
+6. **Report turn.** When the Digester's loop ends, its last message is
+   published as `worker.finished` (`done`, or `failed` for any other end
+   state except cancellation). The Conductor then runs a main turn whose
+   input is `[worker <id> finished: <status>]` plus that message, so the
+   main agent can tell the user or ask the user a question the worker ended
+   with. A cancelled worker publishes nothing and gets no report turn.
+7. **Answer.** The user's answer reaches the worker through main's
+   `resume_worker(worker_id, message)`, which continues an ended Digester with
+   the message in its own transcript.
+
+Agents in a worker only see the goal and their brief. Supervisors get more
+detail through the supervision tools rather than through forced reports.
+
+## Data model
+
+SQLite (WAL, foreign keys on) at `<data>/tinycua.db`. Migrations are the
+numbered files in `tinycua/store/schema/` applied at startup through
+`PRAGMA user_version`; opening a database from a newer schema fails.
+
+| Table | Key columns | Notes |
+|---|---|---|
+| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`. |
+| `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
+| `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
+| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `ended_at` | Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. |
+| `messages` | `agent_run_id`, `seq`, `role`, `content_json`, `text` | Full LLM-bound history per agent, unique per `(agent_run_id, seq)`. |
+| `messages_fts` | `text` | FTS5 index kept in sync by triggers; used by `recall` and `search_transcripts`. |
+| `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only; SSE replay source. |
+| `compactions` | `agent_run_id`, `upto_seq`, `summary_json` | One row per compaction. |
+| `pins` | `scope_id` (agent or session id), `key`, `text`, `source` (`agent`/`user`) | Standing context shown in every summary. |
+| `notes` | `agent_run_id`, `tag`, `from_seq`, `to_seq`, `title`, `body`, `open` | Written by `mark`. |
+| `file_changes` | `session_id`, `agent_run_id`, `path`, `before_sha`, `after_sha`, `diff`, `reverted_at` | Blobs live in `<data>/blobs/<sha[:2]>/<sha>`. |
+| `approvals` | `id` (`apr-...`), `session_id`, `agent_run_id`, `tool_name`, `args_json`, `status` (`pending`/`approved`/`denied`) | |
+| `worker_goals` | `worker_id`, `version`, `content` | Free-text goal; the latest version is current. |
+| `tasks` | `id`, `worker_id`, `parent_id`, `title`, `description`, `status`, `result` | Status: `pending`, `in_progress`, `done`, `failed`, `skipped`. |
+| `facts` | `worker_id`, `agent_run_id`, `statement`, `source` | Shared fact ledger of one worker. |
+
+### Data directory
+
+| Path | Content | Swept by retention |
+|---|---|---|
+| `tinycua.db` | The database above | no |
+| `blobs/` | Change-log file versions | no |
+| `workspaces/<session_id>/` | Default session directory when none is given | no |
+| `sandboxes/<agent_run_id>/{upper,work}` | Sandbox overlays | yes |
+| `outputs/<agent_run_id>/` | Full text of clipped `bash` output | yes |
+| `frames/<session_id>/<frame_id>.png` | Screen frames | yes |
+| `displays/<session_id>.log` | Xvfb and launched-app logs | no |
+
+The backend sweeps `sandboxes`, `outputs` and `frames` at startup and then
+hourly: entries untouched for `retention_days` are removed, then the oldest
+until the directory fits `retention_max_gb` (the budget applies to each of
+the three directories separately). Directories of live agents and of
+sessions with a running display are kept.
+
+## Events
+
+Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
+"created_at"}`.
+
+| Type | Payload | Source |
+|---|---|---|
+| `agent.created` | The full `agent_runs` row | `AgentHost.create` |
+| `agent.status` | `{"status", "hold"}` (`hold` is `0` or `1`) | every status change |
+| `llm.delta` | `{"kind": "content" \| "reasoning", "delta"}`; ephemeral, `seq` is `null` | model streaming |
+| `llm.usage` | `{"input_tokens", "output_tokens", "total_tokens"}` | after each LLM call |
+| `tool.started` | `{"call": {"id", "name", "arguments"}}` | before a tool runs |
+| `tool.finished` | `{"call": {...}, "result"}`; `result` is a string cut to 4,000 characters (non-string results are `repr`'d) | after a tool runs |
+| `run.steered` | `{"content"}` | a steer message was added to the run |
+| `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
+| `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
+| `worker.finished` | `{"worker_id", "status": "done" \| "failed", "summary"}` | Digester loop ended (not on cancel) |
+| `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is `null` | each stored capture |
+
+## Restart recovery
+
+`Runtime.open` recovers the state a previous process left:
+
+- Agents in `pending`, `running` or `paused` become `interrupted` with
+  `hold = 1`. Nothing restarts automatically.
+- Pending approvals are denied (`approval.decided` with `denied`).
+- The main agent simply starts again on the next user message, with its
+  stored history.
+- An interrupted worker is continued by the main agent's
+  `resume_worker(worker_id, message)`: there is no live run to release, so
+  the Digester is started again with the message on top of its stored
+  transcript. Its subagents left `interrupted` are first marked `cancelled`
+  (their delegating tool call died with the old process); the Digester
+  delegates again if it still needs the work.
+- An API/UI `resume` on an interrupted agent only clears its hold; it does
+  not start a run.
+- Virtual displays do not survive a restart; a new one starts on first use.

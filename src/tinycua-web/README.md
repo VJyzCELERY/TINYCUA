@@ -1,30 +1,75 @@
 # tinycua-web
 
-React + Vite + Tailwind web UI for TinyCUA. In development the Vite server
-proxies `/api` to the backend on `127.0.0.1:8765`; `npm run build` produces
-`dist/`, which the backend serves. The UI talks only to the HTTP API contract
-(REST + the per-session SSE stream).
+React + Vite + Tailwind web UI for TinyCUA. It talks only to the HTTP API
+(REST plus the per-session SSE stream) described in
+[../tinycua-backend/README.md](../tinycua-backend/README.md). The production
+build in `dist/` is served by `tinycua-server`.
+
+## Commands
 
 ```bash
 npm install
-npm run dev     # http://localhost:5173, backend must run on :8765
-npm test
-npm run lint
-npm run build
+npm run dev       # Vite dev server on http://localhost:5173
+npm run build     # type-check (tsc -b) and build into dist/
+npm test          # vitest (jsdom)
+npm run lint      # oxlint
+npm run preview   # serve the built dist/ locally
 ```
+
+`make install`, `make build`, `make test`, `make lint` and `make clean`
+(removes `dist/`) wrap the same commands.
+
+## Development
+
+The dev server proxies `/api` to `http://127.0.0.1:8765` (`vite.config.ts`),
+so start the backend first:
+
+```bash
+tinycua-server                # or: cd ../tinycua-backend && uv run tinycua-server
+npm run dev
+```
+
+If the backend runs on another port, change the proxy target in
+`vite.config.ts` for your local session.
+
+For normal use, run `npm run build` once and open the backend's URL; the
+server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
+
+## UI overview
+
+- **Sidebar:** new session, session list, settings.
+- **Top bar:** session title, model profile picker, Ask/YOLO approval-mode
+  toggle, sidebar and side-panel toggles, theme toggle.
+- **Chat:** the main agent's conversation with collapsible reasoning,
+  markdown, tool calls (diff-aware results), worker report cards, inline
+  approve/deny cards for pending approvals, and a live stream of the current
+  turn. Enter sends, Shift+Enter inserts a newline, Stop interrupts the main
+  turn.
+- **Side panel tabs** (Left/Right arrows switch tabs):
+
+| Tab | Shows |
+|---|---|
+| Agents | Live agent tree with status and hold indicator; pause, resume, cancel. Selecting an agent opens its trace. |
+| Trace | Message timeline of the selected agent (default: main) with token usage, and JSON/JSONL export links. |
+| Changes | Recorded file changes with diffs and revert. |
+| Screen | The latest frame of the session's virtual display. |
+
+- **Dialogs:** Settings (model profiles with "Fetch models", max parallel LLM
+  calls, SearXNG URL, private fetch, retention) and New session (title,
+  workdir, profile, approval mode; server-side workdir errors are shown
+  inline). Esc closes dialogs.
+
+The theme follows `prefers-color-scheme` until toggled in the top bar
+(stored in `localStorage`).
 
 ## Layout
 
-- `src/api/` typed client (`client.ts`, errors as `ApiError` with the contract
-  `code`/`message`) and the SSE hook (`useEventStream.ts`; the browser
-  reconnects and resumes with `Last-Event-ID`).
-- `src/state/` pure reducers: `session.ts` folds events into the agent tree,
-  the main agent's live stream, approvals, usage and screen frames (persisted
-  events are deduplicated by `seq`); `chat.ts` turns stored messages into chat
-  items (tool results paired with calls, worker reports recognised).
-- `src/components/` shell (sidebar, top bar), `chat/`, `panels/` (Agents,
-  Trace, Changes, Screen) and `dialogs/` (Settings, New session).
-
-Keyboard: Enter sends, Shift+Enter inserts a newline, Esc closes dialogs,
-Left/Right arrows move between side-panel tabs. The theme follows
-`prefers-color-scheme` until toggled (stored in `localStorage`).
+- `src/api/`: typed client (`client.ts`; errors are `ApiError` with the
+  contract's `code`/`message`) and the SSE hook (`useEventStream.ts`; the
+  browser reconnects and resumes with `Last-Event-ID`).
+- `src/state/`: pure reducers. `session.ts` folds events into the agent
+  tree, the main agent's live stream, approvals, usage and screen frames
+  (persisted events are deduplicated by `seq`); `chat.ts` turns stored
+  messages into chat items.
+- `src/components/`: shell (`Sidebar`, `TopBar`), `chat/`, `panels/` and
+  `dialogs/`.

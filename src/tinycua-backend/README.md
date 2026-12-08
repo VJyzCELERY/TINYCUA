@@ -1,35 +1,220 @@
 # tinycua-backend
 
-FastAPI server exposing the TinyCUA runtime over REST + SSE, serving the web UI
-build, plus a thin `tinycua` CLI client that talks only to the HTTP API.
+FastAPI server exposing the TinyCUA runtime over REST + SSE and serving the
+web UI build, plus `tinycua`, a thin CLI client that talks only to the HTTP
+API. The server is a thin layer over `tinycua.runtime.app.Runtime`; see
+[../tinycua/docs/architecture.md](../tinycua/docs/architecture.md).
+
+## Install
+
+As command-line tools (`tinycua-server`, `tinycua` on `PATH`), from the
+repository root:
+
+```bash
+uv tool install --editable ./src/tinycua-backend
+```
+
+The install is editable, so it follows the source checkout. The runtime
+(`../tinycua`) and SDK (`../tinycua-sdk`) are resolved from their sibling
+paths.
+
+For development inside this subproject:
 
 ```bash
 uv sync
-uv run tinycua-server                     # http://127.0.0.1:8765 (loopback, no auth)
-uv run tinycua-server --port 9000 --data-dir ./data
+uv run tinycua-server
 uv run pytest
+make lint
 ```
 
-- Data dir: `--data-dir`, else `$TINYCUA_DATA_DIR`, else `~/.local/share/tinycua`.
-- Web build: `$TINYCUA_WEB_DIST`, else `../tinycua-web/dist`; served at `/` with SPA
-  fallback when present.
-- API: `/api/...` (settings, model profiles, sessions, messages, agents, SSE
-  events, changes, approvals, export). OpenAPI schema at `/openapi.json`.
-  Errors are `{"error": {"code": "...", "message": "..."}}`.
-
-## CLI
+## Server
 
 ```bash
-tinycua profiles add --name local --base-url http://127.0.0.1:9091/v1 --model my-model
-tinycua sessions create --title demo --workdir "$PWD" --mode ask
-tinycua send SESSION "Create hello.txt" --wait      # reply + agent tree
-tinycua send SESSION "Explain this repo" --stream   # live output
-tinycua agents SESSION
-tinycua control AGENT pause|resume|cancel [--message M]
-tinycua approve APPROVAL_ID [--deny]
-tinycua export SESSION --format jsonl -o trace.jsonl
-tinycua settings --set max_parallel_llm=2
+tinycua-server [--host 127.0.0.1] [--port 8765] [--data-dir DIR]
 ```
 
-Use `--url` (default `http://127.0.0.1:8765`) for another server. API errors
-print `error: <message>` and exit 1.
+| Option | Default | Notes |
+|---|---|---|
+| `--host` | `127.0.0.1` | There is no authentication; keep it on loopback. |
+| `--port` | `8765` | If the port is already taken, pick another, e.g. `--port 8777`, and pass the same URL to the CLI with `--url`. |
+| `--data-dir` | `$TINYCUA_DATA_DIR`, else `~/.local/share/tinycua` | Database, blobs, sandboxes, outputs, frames, default workspaces. |
+
+| Environment variable | Meaning |
+|---|---|
+| `TINYCUA_DATA_DIR` | Data directory when `--data-dir` is not given. |
+| `TINYCUA_WEB_DIST` | Web build to serve; default `../tinycua-web/dist` relative to this subproject's source (works with the editable install). |
+
+On startup the server opens the runtime: it migrates the database, marks
+agents left running by a previous process as `interrupted` (held), denies
+pending approvals and probes the bubblewrap sandbox. It sweeps sandboxes,
+saved outputs and screen frames at startup and hourly (`retention_days`,
+`retention_max_gb`). On shutdown it stops every virtual display.
+
+## API reference
+
+Base URL `http://127.0.0.1:<port>`. JSON everywhere. The OpenAPI schema is
+at `/openapi.json`.
+
+### Errors
+
+Every error has the body:
+
+```json
+{"error": {"code": "not_found", "message": "session not found"}}
+```
+
+| Code | Status | When |
+|---|---|---|
+| `not_found` | 404 | Unknown session, agent, profile, change, approval, frame, `/api` route, or no web build |
+| `invalid_input` | 422 (or the framework's 4xx) | Body/query validation failure (message `<field>: <reason>`), bad workdir, unknown model profile, workdir change |
+| `conflict` | 409 | Control of an ended agent, revert conflict, approval already decided |
+| `no_model_profile` | 409 | Sending a message to a session without a usable model profile |
+| `upstream_error` | 502 | `/models` of a profile's endpoint failed |
+| `internal` | 500 | Unhandled error (details are only logged) |
+
+### Settings
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /api/settings` | | Settings |
+| `PUT /api/settings` | Any subset of Settings | Settings (applied live) |
+
+Settings: `{"max_parallel_llm": 1, "searxng_url": null, "allow_private_fetch":
+false, "retention_days": 7, "retention_max_gb": 2}`. Validation:
+`max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
+`allow_private_fetch` a boolean, retention values > 0. Only
+`max_parallel_llm` needs a live apply; the others are read when an agent is
+built or the sweeper runs.
+
+### Model profiles
+
+Profile: `{"id", "name", "base_url", "model", "supports_vision", "max_context",
+"created_at", "has_api_key"}`. The key itself is never returned.
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /api/model-profiles` | | `[Profile]`, oldest first |
+| `POST /api/model-profiles` | `{"name", "base_url", "model", "api_key"?, "supports_vision"? (false), "max_context"? (131072)}` | `201` Profile |
+| `PUT /api/model-profiles/{id}` | Same as POST; an empty or missing `api_key` keeps the stored key | Profile |
+| `DELETE /api/model-profiles/{id}` | | `204`; sessions using it lose their profile |
+| `GET /api/model-profiles/{id}/models` | | `{"models": ["<id>", ...]}` from `<base_url>/models` |
+
+`base_url` is the OpenAI-compatible base including `/v1`, for example
+`http://127.0.0.1:8080/v1`.
+
+### Sessions
+
+Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
+"ask" | "yolo", "created_at", "updated_at"}`.
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /api/sessions` | | `[Session]`, most recently updated first |
+| `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? ("ask")}` | `201` Session |
+| `GET /api/sessions/{id}` | | Session |
+| `PATCH /api/sessions/{id}` | `{"title"?, "model_profile_id"?, "approval_mode"?}` (`workdir` only if unchanged) | Session |
+| `DELETE /api/sessions/{id}` | | `204`; cancels live agents, stops the display, deletes the session's records (the workdir is kept) |
+
+`workdir` must be an existing absolute directory; without it a fresh
+directory is created under `<data>/workspaces/<id>`. Without
+`model_profile_id` the first profile is used.
+
+### Chat and control
+
+| Method and path | Body | Response |
+|---|---|---|
+| `POST /api/sessions/{id}/messages` | `{"text"}` | `{"reply", "main_id"}` |
+| `POST /api/sessions/{id}/messages?wait=true&timeout=1800` | `{"text"}` | `{"reply", "main_id", "agents": [AgentSummary], "status": "settled" \| "timeout"}` |
+| `POST /api/sessions/{id}/interrupt` | | `{"stopped": bool}` |
+| `GET /api/sessions/{id}/agents` | | `[AgentSummary]` in creation order |
+| `POST /api/agents/{id}/control` | `{"action": "pause" \| "resume" \| "cancel", "message"?}` | AgentSummary |
+| `GET /api/agents/{id}/messages` | | `[message]`, each with its `seq` |
+
+- `messages` runs one main turn: interrupt-pause the session's workers, run
+  the main agent, auto-resume. The call returns when the main turn ends.
+  With `wait=true` it then waits until the conductor's watched workers and
+  their report turns have finished (currently this covers every session in
+  the process), and `reply` is the main agent's latest result.
+- `interrupt` cancels the live main turn only; workers are not touched.
+- `control`: `pause` holds the agent (it stays paused across auto-resume),
+  `resume` clears the hold and resumes a live run (steering it with
+  `message` first), `cancel` cancels it. An ended agent returns `409`. On an
+  agent left `interrupted` by a restart, `resume` only clears the hold; ask
+  the main agent to `resume_worker` with a message to continue a worker.
+
+AgentSummary: `{"id", "parent_id", "worker_id", "role", "status", "hold":
+bool, "title", "result", "error", "created_at", "ended_at"}`. Build the tree
+from `parent_id`.
+
+### Trace, changes and approvals
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /api/sessions/{id}/export?format=json\|jsonl` | | Download. `json`: `{"session", "agents": [agent with "messages" and "children"]}`. `jsonl`: one message per line with `agent_id`, `agent_role`, `parent_id`. |
+| `GET /api/sessions/{id}/changes` | | `[{"id", "agent_run_id", "path", "diff", "created_at", "reverted_at"}]`, newest first |
+| `POST /api/changes/{id}/revert` | | The change row; `409` if already reverted or the file changed since |
+| `GET /api/sessions/{id}/approvals?status=pending\|approved\|denied` | | `[{"id", "agent_run_id", "tool_name", "args", "status", "created_at"}]`, oldest first |
+| `POST /api/approvals/{id}/decide` | `{"approve": bool}` | The approval; `409` if already decided |
+
+### Screen
+
+| Method and path | Response |
+|---|---|
+| `GET /api/sessions/{id}/screen.png` | Latest frame of the session (`404` until a capture exists) |
+| `GET /api/frames/{frame_id}.png` | One stored frame |
+
+### Event stream (SSE)
+
+`GET /api/sessions/{id}/events?since=<seq>` streams `text/event-stream`:
+
+```text
+: connected
+
+id: 42
+event: agent.status
+data: {"seq": 42, "session_id": "...", "agent_run_id": "main-1a2b3c4d", "type": "agent.status", "payload": {"status": "running", "hold": 0}, "created_at": 1765190000.0}
+
+event: llm.delta
+data: {"seq": null, ..., "type": "llm.delta", "payload": {"kind": "content", "delta": "Hel"}}
+
+: keep-alive
+```
+
+- Persisted events carry `id: <seq>`; ephemeral `llm.delta` events have no
+  `id:` and are never replayed.
+- Persisted events after `since` (default 0, i.e. all) are replayed first,
+  then live events follow. A numeric `Last-Event-ID` header overrides
+  `since`, so browsers resume where they stopped.
+- A `: keep-alive` comment is sent after 15 s without events.
+- Event types and payloads are listed in
+  [architecture.md § Events](../tinycua/docs/architecture.md#events).
+
+### Static web UI
+
+`/` and every unknown non-`/api` path serve the web build with an SPA
+fallback to `index.html`. Unknown `/api` paths are JSON `404`s.
+
+## CLI reference
+
+```bash
+tinycua [--url http://127.0.0.1:8765] <command>
+```
+
+| Command | Does |
+|---|---|
+| `tinycua profiles add --name N --base-url U --model M [--api-key K]` | Create a model profile (vision off, `max_context` 131072; change those in the web UI or via the API). |
+| `tinycua profiles list` | List profiles. |
+| `tinycua sessions create [--title T] [--workdir D] [--mode ask\|yolo]` | Create a session (uses the first profile). |
+| `tinycua sessions list` | List sessions. |
+| `tinycua send SESSION TEXT` | Run one main turn; print the reply. |
+| `tinycua send SESSION TEXT --wait [--timeout S]` | Also wait for workers and report turns; print the latest reply, status and agent tree. |
+| `tinycua send SESSION TEXT --stream` | Stream the main agent's text and every agent's tool calls until the main turn ends. |
+| `tinycua agents SESSION` | List the session's agents. |
+| `tinycua control AGENT pause\|resume\|cancel [--message M]` | Hold, resume or cancel an agent. |
+| `tinycua approve APPROVAL_ID [--deny]` | Approve (default) or deny a pending approval. |
+| `tinycua export SESSION [--format json\|jsonl] [-o FILE]` | Download the trace. |
+| `tinycua settings [--set key=value ...]` | Show settings, or update them (values are parsed as JSON when possible). |
+
+JSON responses are printed indented. API errors print `error: <message>` and
+exit 1; an unreachable server prints `error: cannot reach <url>`; usage
+errors exit 2.
