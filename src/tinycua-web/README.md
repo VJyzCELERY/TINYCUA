@@ -21,16 +21,19 @@ npm run preview   # serve the built dist/ locally
 
 ## Development
 
-The dev server proxies `/api` to `http://127.0.0.1:8765` (`vite.config.ts`),
-so start the backend first:
+The dev server proxies `/api` to `$TINYCUA_API_URL` (default
+`http://127.0.0.1:8765`, see `vite.config.ts`), so start the backend first:
 
 ```bash
 tinycua-server                # or: cd ../tinycua-backend && uv run tinycua-server
 npm run dev
 ```
 
-If the backend runs on another port, change the proxy target in
-`vite.config.ts` for your local session.
+If the backend runs elsewhere, point the proxy at it:
+
+```bash
+TINYCUA_API_URL=http://127.0.0.1:9000 npm run dev
+```
 
 For normal use, run `npm run build` once and open the backend's URL; the
 server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
