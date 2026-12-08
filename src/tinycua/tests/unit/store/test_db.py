@@ -81,6 +81,7 @@ async def test_open_renames_old_role_names(tmp_path):
             " updated_at) VALUES (?, 's', ?, 'done', 0, 0)",
             (f"{role}-1", role),
         )
+    await database.execute("ALTER TABLE agent_runs DROP COLUMN task_id")
     await database.execute("PRAGMA user_version = 2")
     await database.close()
     migrated = await Database.open(path)
@@ -94,4 +95,29 @@ async def test_open_renames_old_role_names(tmp_path):
         "executor-1": "task_executor",
         "reviewer-1": "result_reviewer",
     }
+    await migrated.close()
+
+
+async def test_open_adds_task_id_to_existing_agent_runs(tmp_path):
+    """Condition: a version-3 DB whose agent_runs has no task_id column.
+
+    Expected: reopening adds a nullable task_id and keeps existing rows.
+    """
+    path = tmp_path / "t.db"
+    database = await Database.open(path)
+    await database.execute(
+        "INSERT INTO sessions(id, title, workdir, approval_mode, created_at,"
+        " updated_at) VALUES ('s', 't', '/w', 'ask', 0, 0)"
+    )
+    await database.execute(
+        "INSERT INTO agent_runs(id, session_id, role, status, created_at,"
+        " updated_at) VALUES ('main-1', 's', 'main', 'done', 0, 0)"
+    )
+    await database.execute("ALTER TABLE agent_runs DROP COLUMN task_id")
+    await database.execute("PRAGMA user_version = 3")
+    await database.close()
+    migrated = await Database.open(path)
+    rows = await migrated.fetch_all("SELECT id, task_id FROM agent_runs")
+    assert rows == [{"id": "main-1", "task_id": None}]
+    assert await migrated.schema_version() == 4
     await migrated.close()

@@ -184,6 +184,7 @@ class AgentHost:
         brief: str = "",
         sandbox_dir: str | None = None,
         agent_id: str | None = None,
+        task_id: int | None = None,
     ) -> str:
         """Insert a pending agent row and announce it.
 
@@ -196,6 +197,7 @@ class AgentHost:
             brief: The agent's task brief.
             sandbox_dir: Where a sandboxed agent's writes go.
             agent_id: Id to use (see ``new_agent_id``); generated if omitted.
+            task_id: Task whose ``execute_task`` chain the agent belongs to.
 
         Returns:
             The new agent run id.
@@ -204,8 +206,8 @@ class AgentHost:
         now = time.time()
         await self.db.execute(
             "INSERT INTO agent_runs(id, session_id, parent_id, worker_id, role, status,"
-            " title, brief, sandbox_dir, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+            " title, brief, sandbox_dir, task_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
             (
                 aid,
                 session_id,
@@ -215,6 +217,7 @@ class AgentHost:
                 title or role,
                 brief,
                 sandbox_dir,
+                task_id,
                 now,
                 now,
             ),

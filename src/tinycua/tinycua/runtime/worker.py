@@ -1,9 +1,19 @@
 """Workers: an Information Digester loop plus the subagents it delegates to.
 
 A worker is one ``information_digester`` agent row whose ``worker_id`` is its
-own id. The Information Digester plans, delegates and judges through tools:
-``find_facts`` (one FactFinder per question), ``draft_tasks`` (Task Analyzer
-then Task Assessor) and ``execute_task`` (Task Executor then Result Reviewer).
+own id. The Information Digester plans and delegates through tools:
+``find_facts`` (one FactFinder per question), ``draft_tasks`` (plan chain) and
+``execute_task`` (execution chain); ``task_trace`` shows a task's chain.
+
+Chains run every round in fresh agents. Plan chain: Task Analyzer -> Task
+Assessor; the assessor's ``revise_plan`` runs a fresh analyzer (its child) and
+assessor, at most ``MAX_ROUNDS`` times. Execution chain: Task Executor ->
+Result Reviewer; ``request_fix`` runs a fresh executor/reviewer pair (at most
+``MAX_ROUNDS`` times); ``request_replan`` or the executor's
+``declare_blocker`` runs a plan chain on the failed task. The runner, not the
+agents, counts rounds and enforces caps; finishing without a handoff tool is
+approval. The task is marked ``done`` (approved) or ``failed`` (replan).
+
 Every subagent starts with only the worker's goal and its brief. There is no
 report tool: each agent's last message is its result, and the files it changed
 are appended automatically. When the Information Digester's loop ends, its last
@@ -18,9 +28,8 @@ Example:
 from __future__ import annotations
 
 import asyncio
-import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +37,7 @@ from tinycua_sdk import Tool, tool
 
 from tinycua.roles import ROLES, RoleContext, RoleError, build_spec, sandbox_upper
 from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec, new_agent_id
+from tinycua.runtime.handoff import Handoff, handoff_tools, stop_guard
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.work import (
     WorkStore,
@@ -41,37 +51,107 @@ from tinycua.tools.workspace import Workspace
 ContextFor = Callable[[str], Awaitable[RoleContext]]
 
 
-MAX_FIX_ROUNDS = 2
-_FIX = (
-    "The checker asked for changes:\n{feedback}\n\n"
-    "Fix them. Your last message is your updated result."
+MAX_ROUNDS = 3
+"""Revision rounds of a plan chain and fix rounds of an execution chain."""
+
+_ASSESS = "Review this task plan.\nRequest: {brief}\n\nPlan:\n{plan}"
+_REVISE = (
+    "Revise this task plan.\nRequest: {brief}\n\nPrevious plan:\n{plan}\n\n"
+    "Task Assessor feedback:\n{feedback}"
 )
-_RECHECK = "Check the updated result:\n{work}"
+_EXECUTE = "Task {task}\n{instructions}"
+_REVIEW = (
+    "Review the work on task {task}.\nInstructions: {instructions}\n\n"
+    "Task Executor's last message:\n{report}"
+)
+_FIX = (
+    "Task {task}\n{instructions}\n\nThe Result Reviewer asked for fixes:\n"
+    "{findings}\n\nPrevious Task Executor's last message:\n{report}"
+)
+_REPLAN = (
+    "Task {task} failed and needs a new plan.\nInstructions: {instructions}\n\n"
+    "Last Task Executor message:\n{report}\n\nReviews:\n{reviews}\n\n"
+    "Reason: {reason}\n\nPropose replacement tasks for this task."
+)
+_TRACE_WIDTH = 100
 
 
-@dataclass(frozen=True)
-class _Pair:
-    """A maker agent whose result a checker agent reviews."""
+@dataclass
+class _Step:
+    """One finished agent run of a chain.
 
-    maker: str
-    brief: str
-    checker: str
-    review: Callable[[str], str]
-    fix_word: str
+    Attributes:
+        aid: Agent id.
+        answer: Its last message.
+        files: ``files changed: ...`` line (Task Executor only, else empty).
+        link: Its handoff record.
+        error: Set when it ended without an answer or a handoff.
+    """
+
+    aid: str
+    answer: str
+    files: str
+    link: Handoff
+    error: str | None
+
+    @property
+    def text(self) -> str:
+        """The last message plus the files changed line, if any."""
+        return f"{self.answer}\n{self.files}" if self.files else self.answer
+
+    @property
+    def word(self) -> str:
+        """The handoff text if it handed off, else its last message."""
+        return self.link.text if self.link.tool else self.answer
 
 
-def _verdict(text: str) -> str:
-    """Return the first word of a checker's answer, e.g. ``READY``."""
-    match = re.match(r"[^A-Za-z]*([A-Za-z_]+)", text)
-    return match.group(1).upper() if match else ""
+@dataclass
+class _Chain:
+    """State of one ``draft_tasks`` or ``execute_task`` chain."""
+
+    session_id: str
+    wid: str
+    task_id: int | None = None
+    task: str = ""
+    instructions: str = ""
+    ids: list[str] = field(default_factory=list)
+    rounds: int = 0
+    reviews: list[str] = field(default_factory=list)
+    report: str = ""
 
 
-def _round_note(rounds: int, verdict: str, fix_word: str) -> str:
-    if _verdict(verdict) == fix_word:
-        return f"\n\n(still {fix_word} after {rounds} fix rounds; you decide)"
-    if rounds:
-        return f"\n\n(revised {rounds} time{'s' if rounds > 1 else ''})"
-    return ""
+@dataclass
+class _Plan:
+    """Outcome of a plan chain."""
+
+    plan: str
+    review: str
+    rounds: int
+    approved: bool
+    error: str | None = None
+
+    def head(self) -> str:
+        """One line: approved with rounds, not approved, or the error."""
+        if self.error:
+            return self.error
+        if self.approved:
+            return f"approved (rounds: {self.rounds})"
+        return f"not approved after {self.rounds} rounds"
+
+
+def _first_line(text: str | None) -> str:
+    """Return the first non-empty line of ``text``, cut for a trace line."""
+    line = next((ln.strip() for ln in (text or "").splitlines() if ln.strip()), "-")
+    return line if len(line) <= _TRACE_WIDTH else line[: _TRACE_WIDTH - 1] + "…"
+
+
+def _ancestors(row: dict[str, Any], rows: dict[str, dict]) -> list[dict]:
+    """Return the ancestors of ``row`` inside ``rows``, nearest first."""
+    found = []
+    while row["parent_id"] in rows:
+        row = rows[row["parent_id"]]
+        found.append(row)
+    return found
 
 
 def _user(text: str) -> dict[str, str]:
@@ -91,6 +171,7 @@ class Workers:
         """
         self.host, self.contexts, self.store = host, contexts, store
         self._watchers: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
+        self._links: dict[str, Handoff] = {}
 
     async def start_worker(self, session_id: str, goal: str, parent_id: str) -> str:
         """Create an Information Digester, store goal v1 and start it with the goal.
@@ -222,6 +303,9 @@ class Workers:
     async def spec_for(self, agent_id: str) -> AgentSpec:
         """Rebuild the ``AgentSpec`` of an existing agent from its row.
 
+        While the agent runs inside a chain it also gets its role's handoff
+        tools and the stop guard (composed with the approval guard).
+
         Raises:
             KeyError: If the agent does not exist.
             RoleError: If its role cannot be built.
@@ -242,7 +326,14 @@ class Workers:
             ]
         elif wid:
             extra = fact_tools(self.store, wid, agent_id)
-        return build_spec(ctx, role, agent_id, extra_tools=extra)
+        link = self._links.get(agent_id)
+        if link is None:
+            return build_spec(ctx, role, agent_id, extra_tools=extra)
+        spec = build_spec(
+            ctx, role, agent_id, extra_tools=[*extra, *handoff_tools(role, link)]
+        )
+        spec.before_tool = stop_guard(link, spec.before_tool)
+        return spec
 
     async def _watch(self, wid: str) -> dict[str, Any] | None:
         """Publish the Information Digester's final message as the worker's report.
@@ -272,6 +363,54 @@ class Workers:
         )
         return outcome
 
+    async def _spawn(
+        self,
+        session_id: str,
+        wid: str,
+        role: str,
+        brief: str,
+        *,
+        parent: str | None = None,
+        task_id: int | None = None,
+        link: Handoff | None = None,
+    ) -> str:
+        """Create, start and wait for one subagent of the worker on goal + brief.
+
+        Args:
+            session_id: Session of the worker.
+            wid: Worker id.
+            role: Subagent role.
+            brief: Its task brief.
+            parent: Parent agent (defaults to the Information Digester).
+            task_id: Task whose ``execute_task`` chain it belongs to.
+            link: Chain context; gives it handoff tools while it runs.
+
+        Returns:
+            The agent id; its row holds the result or the error.
+        """
+        goal = await self.store.current_goal(wid)
+        aid = new_agent_id(role)
+        await self._create(
+            session_id,
+            role,
+            aid,
+            parent_id=parent or wid,
+            worker_id=wid,
+            brief=brief,
+            task_id=task_id,
+        )
+        if link is not None:
+            self._links[aid] = link
+        try:
+            spec = await self.spec_for(aid)
+            await self.host.start(aid, spec, [_user(brief_with_goal(goal, brief))])
+            await self.host.wait(aid)
+        except RoleError as exc:
+            await self.host.finish(aid, "failed", None, str(exc))
+        finally:
+            self._links.pop(aid, None)
+        return aid
+
     async def _delegate(
         self, session_id: str, wid: str, role: str, brief: str
     ) -> tuple[str, str]:
@@ -280,60 +419,16 @@ class Workers:
         Returns:
             ``(agent_id, final answer or error text)``.
         """
-        goal = await self.store.current_goal(wid)
-        aid = new_agent_id(role)
-        await self._create(
-            session_id, role, aid, parent_id=wid, worker_id=wid, brief=brief
-        )
-        try:
-            spec = await self.spec_for(aid)
-        except RoleError as exc:
-            await self.host.finish(aid, "failed", None, str(exc))
-            return aid, f"error: {exc}"
-        await self.host.start(aid, spec, [_user(brief_with_goal(goal, brief))])
+        aid = await self._spawn(session_id, wid, role, brief)
         return aid, await self._answer(session_id, role, aid)
 
-    async def _resume(self, session_id: str, role: str, aid: str, message: str) -> str:
-        """Continue a finished subagent in its own session with ``message``."""
-        await self.host.start(aid, await self.spec_for(aid), [_user(message)])
-        return await self._answer(session_id, role, aid)
-
     async def _answer(self, session_id: str, role: str, aid: str) -> str:
-        """Wait for a subagent and return its last message plus files changed."""
-        answer = await self.host.wait(aid)
-        if not answer:
-            row = await self.host.get(aid)
-            answer = f"error: {role} {row['status']}: {row['error'] or 'no answer'}"
+        """Return a finished subagent's last message plus files changed."""
+        row = await self.host.get(aid)
+        answer = row["result"] or (
+            f"error: {role} {row['status']}: {row['error'] or 'no answer'}"
+        )
         return f"{answer}\n{await self._touched(session_id, role, aid)}"
-
-    async def _checked(self, session_id: str, wid: str, pair: _Pair) -> str:
-        """Run maker then checker; loop the checker's fix requests back.
-
-        While the checker's verdict asks for a fix (at most ``MAX_FIX_ROUNDS``
-        times), the same maker gets the feedback in its own session and the
-        same checker checks the new result. The Digester then judges.
-
-        Returns:
-            Both agents' last messages with their ids and a round note.
-        """
-        maker_id, work = await self._delegate(session_id, wid, pair.maker, pair.brief)
-        checker_id, verdict = await self._delegate(
-            session_id, wid, pair.checker, pair.review(work)
-        )
-        rounds = 0
-        while _verdict(verdict) == pair.fix_word and rounds < MAX_FIX_ROUNDS:
-            rounds += 1
-            work = await self._resume(
-                session_id, pair.maker, maker_id, _FIX.format(feedback=verdict)
-            )
-            verdict = await self._resume(
-                session_id, pair.checker, checker_id, _RECHECK.format(work=work)
-            )
-        note = _round_note(rounds, verdict, pair.fix_word)
-        return (
-            f"[{maker_id}] {pair.maker}:\n{work}\n\n"
-            f"[{checker_id}] {pair.checker}:\n{verdict}{note}"
-        )
 
     async def _touched(self, session_id: str, role: str, aid: str) -> str:
         """List the files an agent changed, so it need not report them itself.
@@ -346,13 +441,7 @@ class Workers:
             ``deleted:`` part for sandbox deletions, or ``files changed: none``.
         """
         if not ROLES[role].sandboxed:
-            rows = await self.host.db.fetch_all(
-                "SELECT DISTINCT path FROM file_changes WHERE session_id = ?"
-                " AND agent_run_id = ? ORDER BY path",
-                (session_id, aid),
-            )
-            paths = ", ".join(r["path"] for r in rows) or "none"
-            return f"files changed: {paths}"
+            return await self._changed(session_id, [aid])
         ctx = await self.contexts(session_id)
         upper = sandbox_upper(ctx, aid)
         changes = Workspace(Path(ctx.session["workdir"]), upper=upper).sandbox_changes()
@@ -362,6 +451,180 @@ class Workers:
         if changes["deleted"]:
             text += f"; deleted: {', '.join(changes['deleted'])}"
         return text
+
+    async def _changed(self, session_id: str, aids: list[str]) -> str:
+        """Return ``files changed: ...`` from the agents' ``file_changes`` rows."""
+        paths = {
+            row["path"]
+            for aid in aids
+            for row in await self.host.db.fetch_all(
+                "SELECT DISTINCT path FROM file_changes WHERE session_id = ?"
+                " AND agent_run_id = ?",
+                (session_id, aid),
+            )
+        }
+        return f"files changed: {', '.join(sorted(paths)) or 'none'}"
+
+    async def _step(
+        self, chain: _Chain, role: str, brief: str, parent: str, *, capped: bool = False
+    ) -> _Step:
+        """Run one fresh chain agent and read its answer and handoff request."""
+        link = Handoff(capped=capped)
+        aid = await self._spawn(
+            chain.session_id,
+            chain.wid,
+            role,
+            brief,
+            parent=parent,
+            task_id=chain.task_id,
+            link=link,
+        )
+        chain.ids.append(aid)
+        row = await self.host.get(aid)
+        files = ""
+        if role == "task_executor":
+            files = await self._touched(chain.session_id, role, aid)
+        error = None
+        if link.tool is None and row["status"] != "done":
+            error = (
+                f"error: {role} {aid} {row['status']}: {row['error'] or 'no answer'}"
+            )
+        return _Step(aid, row["result"] or "", files, link, error)
+
+    async def _plan_chain(self, chain: _Chain, brief: str, parent: str) -> _Plan:
+        """Task Analyzer -> Task Assessor; ``revise_plan`` runs a fresh pair.
+
+        At most ``MAX_ROUNDS`` revisions; then ``revise_plan`` refuses and a
+        refused assessor's final word counts as not approved.
+        """
+        analyzer_brief, rounds = brief, 0
+        while True:
+            analyzer = await self._step(chain, "task_analyzer", analyzer_brief, parent)
+            if analyzer.error:
+                return _Plan("", "", rounds, False, analyzer.error)
+            assessor = await self._step(
+                chain,
+                "task_assessor",
+                _ASSESS.format(brief=brief, plan=analyzer.answer),
+                analyzer.aid,
+                capped=rounds >= MAX_ROUNDS,
+            )
+            if assessor.error:
+                return _Plan(analyzer.answer, "", rounds, False, assessor.error)
+            if assessor.link.tool is None:
+                approved = not assessor.link.refused
+                return _Plan(analyzer.answer, assessor.answer, rounds, approved)
+            rounds += 1
+            parent = assessor.aid
+            analyzer_brief = _REVISE.format(
+                brief=brief, plan=analyzer.answer, feedback=assessor.link.text
+            )
+
+    async def _exec_chain(self, chain: _Chain) -> str:
+        """Task Executor -> Result Reviewer, with fix rounds and one replan.
+
+        Returns:
+            The APPROVED or REPLAN text for the Information Digester, or an
+            error when a chain agent ended without an answer.
+        """
+        brief = _EXECUTE.format(task=chain.task, instructions=chain.instructions)
+        parent = chain.wid
+        while True:
+            executor = await self._step(chain, "task_executor", brief, parent)
+            if executor.error:
+                return self._stopped(chain, executor.error)
+            chain.report = executor.text
+            if executor.link.tool:
+                return await self._replan(chain, executor)
+            reviewer = await self._step(
+                chain,
+                "result_reviewer",
+                _REVIEW.format(
+                    task=chain.task,
+                    instructions=chain.instructions,
+                    report=executor.text,
+                ),
+                executor.aid,
+                capped=chain.rounds >= MAX_ROUNDS,
+            )
+            if reviewer.error:
+                return self._stopped(chain, reviewer.error)
+            chain.reviews.append(reviewer.word)
+            if reviewer.link.tool is None:
+                return await self._approved(chain, executor, reviewer)
+            if reviewer.link.tool == "request_replan":
+                return await self._replan(chain, reviewer)
+            chain.rounds += 1
+            parent = reviewer.aid
+            brief = _FIX.format(
+                task=chain.task,
+                instructions=chain.instructions,
+                findings=reviewer.link.text,
+                report=executor.text,
+            )
+
+    def _stopped(self, chain: _Chain, error: str) -> str:
+        return (
+            f"{error}\nChain stopped (fix rounds: {chain.rounds}); task"
+            f" #{chain.task_id} left in_progress.\nagents: {', '.join(chain.ids)}"
+        )
+
+    async def _approved(self, chain: _Chain, executor: _Step, reviewer: _Step) -> str:
+        """Mark the task done and summarize the approved chain."""
+        await self.store.update_task(chain.wid, chain.task_id, "done", executor.answer)
+        executors = [i for i in chain.ids if i.startswith("task_executor-")]
+        files = await self._changed(chain.session_id, executors)
+        return (
+            f"APPROVED task {chain.task} (fix rounds: {chain.rounds});"
+            f" task marked done.\nResult:\n{executor.answer}\n{files}\n\n"
+            f"Final review:\n{reviewer.answer}\n\nagents: {', '.join(chain.ids)}"
+        )
+
+    async def _replan(self, chain: _Chain, point: _Step) -> str:
+        """Run a plan chain on the failed task; mark it failed; summarize."""
+        reason = point.link.text
+        brief = _REPLAN.format(
+            task=chain.task,
+            instructions=chain.instructions,
+            report=chain.report,
+            reviews="\n---\n".join(chain.reviews) or "none",
+            reason=reason,
+        )
+        plan = await self._plan_chain(chain, brief, point.aid)
+        await self.store.update_task(chain.wid, chain.task_id, "failed", reason)
+        last = chain.reviews[-1] if chain.reviews else "none"
+        return (
+            f"REPLAN task {chain.task} (fix rounds: {chain.rounds});"
+            f" task marked failed.\nFailure: {point.aid}: {reason}\n\n"
+            f"Last review:\n{last}\n\nProposed plan ({plan.head()}):\n"
+            f"{plan.plan or 'none'}\n\nTask Assessor's final word:\n"
+            f"{plan.review or 'none'}\n\nagents: {', '.join(chain.ids)}\n"
+            "Create new tasks from the proposal with create_tasks, or decide"
+            " otherwise."
+        )
+
+    async def _trace(self, wid: str, task_id: int) -> str:
+        """List the agents of one of the worker's tasks, indented by depth."""
+        if not any(t["id"] == task_id for t in await self.store.list_tasks(wid)):
+            return f"error: no task #{task_id}"
+        rows = await self.host.db.fetch_all(
+            "SELECT id, parent_id, role, status, result FROM agent_runs"
+            " WHERE worker_id = ? AND task_id = ? ORDER BY created_at",
+            (wid, task_id),
+        )
+        if not rows:
+            return f"no agents ran for task #{task_id}"
+        by_id = {r["id"]: r for r in rows}
+        lines = []
+        for row in rows:
+            up = _ancestors(row, by_id)
+            rnd = sum(a["role"] == row["role"] for a in up)
+            lines.append(
+                f"{'  ' * len(up)}{row['role']} [{row['status']}] round {rnd}:"
+                f" {_first_line(row['result'])} ({row['id']})"
+            )
+        lines.append("Use read_transcript(agent_id) for an agent's details.")
+        return "\n".join(lines)
 
     async def _task_text(self, wid: str, task_id: int) -> str:
         task = next(t for t in await self.store.list_tasks(wid) if t["id"] == task_id)
@@ -392,54 +655,49 @@ class Workers:
 
         @tool(name="draft_tasks")
         async def draft_tasks(brief: str) -> str:
-            """Get a task plan from the Task Analyzer, reviewed by the Task Assessor.
+            """Get a task plan: Task Analyzer, checked by the Task Assessor.
 
             Args:
-                brief: What the plan must cover and anything to fix.
+                brief: What the plan must cover.
             """
             if not (brief or "").strip():
                 return "error: brief is empty"
-            return await self._checked(
-                session_id,
-                wid,
-                _Pair(
-                    "task_analyzer",
-                    brief,
-                    "task_assessor",
-                    lambda draft: (
-                        f"Review this task plan.\nRequest: {brief}\n\nPlan:\n{draft}"
-                    ),
-                    "REVISE",
-                ),
+            chain = _Chain(session_id, wid)
+            plan = await self._plan_chain(chain, brief, wid)
+            return (
+                f"PLAN {plan.head()}\n\nPlan:\n{plan.plan or 'none'}\n\n"
+                f"Final review:\n{plan.review or 'none'}\n\n"
+                f"agents: {', '.join(chain.ids)}"
             )
 
         @tool(name="execute_task")
         async def execute_task(task_id: int, instructions: str) -> str:
-            """Do one task with the Task Executor; the Result Reviewer checks it.
+            """Do one task: Task Executor, checked by the Result Reviewer.
 
             Args:
                 task_id: Task number from the plan.
-                instructions: How to do it, including fixes from earlier tries.
+                instructions: How to do it.
             """
             try:
                 await self.store.update_task(wid, task_id, "in_progress")
             except ValueError as exc:
                 return f"error: {exc}"
-            task = await self._task_text(wid, task_id)
-            return await self._checked(
+            chain = _Chain(
                 session_id,
                 wid,
-                _Pair(
-                    "task_executor",
-                    f"Task {task}\n{instructions}",
-                    "result_reviewer",
-                    lambda report: (
-                        f"Review the work on task {task}.\n"
-                        f"Instructions: {instructions}\n\n"
-                        f"Task Executor's last message:\n{report}"
-                    ),
-                    "NEEDS_FIX",
-                ),
+                task_id,
+                await self._task_text(wid, task_id),
+                instructions,
             )
+            return await self._exec_chain(chain)
 
-        return [find_facts, draft_tasks, execute_task]
+        @tool(name="task_trace")
+        async def task_trace(task_id: int) -> str:
+            """List the agents that worked on a task, one line each.
+
+            Args:
+                task_id: Task number.
+            """
+            return await self._trace(wid, task_id)
+
+        return [find_facts, draft_tasks, execute_task, task_trace]

@@ -4,10 +4,13 @@ Steps:
 1. Read the goal and the plan in your brief. list_facts shows what is already known.
 2. Check facts in the plan with read, ls, grep, find or bash when needed.
 3. Decide if the plan is ready.
+4. If the plan needs changes, call revise_plan(feedback) with each problem and its fix, then stop: reply with one short line, no more tool calls. A fresh Task Analyzer revises the plan.
+5. Otherwise, finish with your review. Finishing without revise_plan approves the plan.
 
 Your last message is your review. Write it like this:
-- First line: READY or REVISE.
-- For REVISE, each problem and its fix.
+- First line: READY.
+- What you checked.
+If revise_plan says the limit is reached, finish with your final review: first line READY or REVISE, then each remaining problem.
 
 Check:
 - Does the plan cover the whole goal and its constraints?

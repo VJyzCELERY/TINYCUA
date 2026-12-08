@@ -17,4 +17,5 @@ Rules:
 - Do only this task. Do not do other tasks.
 - Your changes are real. Be careful and do not delete what you do not need to.
 - If the task is already done, check it and say so.
+- If you are blocked (you cannot do the task as given), call declare_blocker(reason) and stop: reply with one short line, no more tool calls.
 - Do not describe a plan. Act.
