@@ -1,0 +1,177 @@
+import { describe, expect, test } from 'vitest'
+import type { AgentSummary, StreamEvent } from '../api/types'
+import { agentTree, initialSessionState, sessionReducer, type SessionState } from './session'
+
+let nextSeq = 1
+function ev(
+  type: string,
+  payload: Record<string, unknown>,
+  agent: string | null = 'm1',
+  seq: number | null = nextSeq++,
+): StreamEvent {
+  return { seq, session_id: 's1', agent_run_id: agent, type, payload, created_at: 0 }
+}
+
+function agent(id: string, role: string, parent: string | null = null): AgentSummary {
+  return {
+    id,
+    parent_id: parent,
+    worker_id: null,
+    role,
+    status: 'running',
+    hold: false,
+    title: null,
+    result: null,
+    error: null,
+    created_at: 0,
+    ended_at: null,
+  }
+}
+
+function apply(events: StreamEvent[], state: SessionState = initialSessionState()) {
+  return events.reduce((s, event) => sessionReducer(s, { type: 'event', event }), state)
+}
+
+describe('agent tree', () => {
+  test('builds the tree from agent.created and agent.status events', () => {
+    // Condition: main, a digester under it and an executor under the digester.
+    // Expected: main is recorded, nesting follows parent_id, status/hold update.
+    const state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('agent.created', { ...agent('d1', 'digester', 'm1') }, 'd1'),
+      ev('agent.created', { ...agent('e1', 'executor', 'd1') }, 'e1'),
+      ev('agent.status', { status: 'paused', hold: true }, 'd1'),
+    ])
+    expect(state.mainId).toBe('m1')
+    expect(state.agents.d1.status).toBe('paused')
+    expect(state.agents.d1.hold).toBe(true)
+    const tree = agentTree(state.agentOrder.map((id) => state.agents[id]))
+    expect(tree).toHaveLength(1)
+    expect(tree[0].agent.id).toBe('m1')
+    expect(tree[0].children[0].agent.id).toBe('d1')
+    expect(tree[0].children[0].children[0].agent.id).toBe('e1')
+  })
+
+  test('a snapshot merges agents without duplicating order', () => {
+    const state = sessionReducer(
+      apply([ev('agent.created', { ...agent('m1', 'main') }, 'm1')]),
+      { type: 'agents', agents: [agent('m1', 'main'), agent('w1', 'digester', 'm1')] },
+    )
+    expect(state.agentOrder).toEqual(['m1', 'w1'])
+  })
+})
+
+describe('chat stream', () => {
+  test('appends content and reasoning deltas of the main agent only', () => {
+    // Condition: ephemeral deltas (seq null) for main and for a worker.
+    // Expected: main's text accumulates; worker deltas are ignored.
+    const state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('llm.delta', { kind: 'reasoning', delta: 'think ' }, 'm1', null),
+      ev('llm.delta', { kind: 'reasoning', delta: 'hard' }, 'm1', null),
+      ev('llm.delta', { kind: 'content', delta: 'Hel' }, 'm1', null),
+      ev('llm.delta', { kind: 'content', delta: 'lo' }, 'm1', null),
+      ev('llm.delta', { kind: 'content', delta: 'worker' }, 'w1', null),
+    ])
+    expect(state.live).toEqual([{ kind: 'text', content: 'Hello', reasoning: 'think hard' }])
+  })
+
+  test('tool calls interleave with text and receive their results', () => {
+    const state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('llm.delta', { kind: 'content', delta: 'Looking' }, 'm1', null),
+      ev('tool.started', { call: { id: 'c1', name: 'read', arguments: { path: 'a' } } }),
+      ev('tool.finished', { call: { id: 'c1', name: 'read' }, result: 'data' }),
+      ev('llm.delta', { kind: 'content', delta: 'Done' }, 'm1', null),
+    ])
+    expect(state.live).toEqual([
+      { kind: 'text', content: 'Looking', reasoning: '' },
+      { kind: 'tool', id: 'c1', name: 'read', arguments: { path: 'a' }, result: 'data' },
+      { kind: 'text', content: 'Done', reasoning: '' },
+    ])
+    expect(state.changesVersion).toBe(1)
+  })
+
+  test('main settling bumps mainSettled and a sync clears the live buffer', () => {
+    // Condition: main finishes its turn (status done), then the client resyncs.
+    // Expected: settle counter increments once; synced clears live + pending.
+    let state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('llm.delta', { kind: 'content', delta: 'Hi' }, 'm1', null),
+    ])
+    state = sessionReducer(state, { type: 'send', text: 'hello' })
+    expect(state.pendingUser).toEqual(['hello'])
+    state = apply([ev('agent.status', { status: 'running', hold: false })], state)
+    expect(state.mainSettled).toBe(0)
+    state = apply([ev('agent.status', { status: 'done', hold: false })], state)
+    expect(state.mainSettled).toBe(1)
+    state = sessionReducer(state, { type: 'synced' })
+    expect(state.live).toEqual([])
+    expect(state.pendingUser).toEqual([])
+  })
+
+  test('a failed send removes its optimistic message', () => {
+    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'x' })
+    state = sessionReducer(state, { type: 'send-failed', text: 'x' })
+    expect(state.pendingUser).toEqual([])
+  })
+})
+
+describe('approvals', () => {
+  test('requested approvals become pending and decisions update them', () => {
+    const state = apply([
+      ev('approval.requested', { id: 'a1', tool: 'bash', arguments: { command: 'ls' } }, 'e1'),
+      ev('approval.requested', { id: 'a2', tool: 'write', args: { path: 'f' } }, 'e1'),
+      ev('approval.decided', { id: 'a1', status: 'approved' }, 'e1'),
+    ])
+    expect(state.approvals.a1).toMatchObject({ status: 'approved', tool: 'bash' })
+    expect(state.approvals.a2).toMatchObject({
+      status: 'pending',
+      agentId: 'e1',
+      args: { path: 'f' },
+    })
+  })
+
+  test('a pending snapshot adds rows from the approvals endpoint', () => {
+    const state = sessionReducer(initialSessionState(), {
+      type: 'approvals',
+      approvals: [
+        { id: 'a9', agent_run_id: 'e1', tool_name: 'edit', args: {}, status: 'pending', created_at: 0 },
+      ],
+    })
+    expect(state.approvals.a9).toMatchObject({ tool: 'edit', status: 'pending' })
+  })
+})
+
+describe('other events', () => {
+  test('usage accumulates per agent and screen frames are tracked', () => {
+    const state = apply([
+      ev('llm.usage', { input_tokens: 10, output_tokens: 2, total_tokens: 12 }, 'w1'),
+      ev('llm.usage', { input_tokens: 5, output_tokens: 1, total_tokens: 6 }, 'w1'),
+      ev('screen.frame', { frame_id: 'f7', width: 10, height: 10 }, null),
+    ])
+    expect(state.usage.w1).toEqual({ input: 15, output: 3, total: 18 })
+    expect(state.frameId).toBe('f7')
+  })
+})
+
+describe('SSE dedupe', () => {
+  test('ignores persisted events at or below the last seen seq', () => {
+    // Condition: a reconnect replays seq 5 and 6 after 6 was applied.
+    // Expected: replayed events change nothing; lastSeq stays 6.
+    const first = apply([
+      ev('llm.usage', { input_tokens: 1, output_tokens: 1, total_tokens: 2 }, 'w1', 5),
+      ev('llm.usage', { input_tokens: 1, output_tokens: 1, total_tokens: 2 }, 'w1', 6),
+    ])
+    const replayed = apply(
+      [
+        ev('llm.usage', { input_tokens: 1, output_tokens: 1, total_tokens: 2 }, 'w1', 5),
+        ev('llm.usage', { input_tokens: 1, output_tokens: 1, total_tokens: 2 }, 'w1', 6),
+      ],
+      first,
+    )
+    expect(replayed).toBe(first)
+    expect(replayed.lastSeq).toBe(6)
+    expect(replayed.usage.w1.total).toBe(4)
+  })
+})
