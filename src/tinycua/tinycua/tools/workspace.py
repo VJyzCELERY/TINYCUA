@@ -13,6 +13,7 @@ Example:
 from __future__ import annotations
 
 import hashlib
+import shutil
 import stat
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
@@ -202,6 +203,21 @@ class Workspace:
             elif item.is_file():
                 changes["changed"].append(rel)
         return changes
+
+
+def remove_tree(path: Path) -> None:
+    """Delete ``path`` recursively, including dirs a sandbox overlay left unreadable."""
+
+    def fix(func, failed: str, _exc: BaseException) -> None:
+        target = Path(failed)
+        target.parent.chmod(target.parent.stat().st_mode | stat.S_IRWXU)
+        if target.is_dir() and not target.is_symlink():
+            target.chmod(stat.S_IRWXU)
+            shutil.rmtree(target, onexc=fix)
+        else:
+            func(failed)
+
+    shutil.rmtree(path, onexc=fix)
 
 
 def _whiteout(path: Path) -> bool:

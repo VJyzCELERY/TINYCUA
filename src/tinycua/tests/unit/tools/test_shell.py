@@ -1,9 +1,11 @@
 import asyncio
+import shutil
 import time
 
 import pytest
 
-from tinycua.tools.shell import run_command
+from tinycua.tools import shell
+from tinycua.tools.shell import probe_sandbox, run_command
 from tinycua.tools.workspace import Workspace
 
 
@@ -59,3 +61,16 @@ async def test_sandboxed_command_cannot_change_workspace(tmp_path):
         "changed": ["keep.txt", "made.txt"],
         "deleted": ["gone.txt"],
     }
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+async def test_probe_sandbox_passes_when_overlay_works(tmp_path):
+    """Condition: bwrap with overlay support. Expected: None, scratch removed."""
+    assert await probe_sandbox(tmp_path / "probe") is None
+    assert not (tmp_path / "probe").exists()
+
+
+async def test_probe_sandbox_reports_missing_bwrap(tmp_path, monkeypatch):
+    """Condition: bwrap not on PATH. Expected: readable reason."""
+    monkeypatch.setattr(shell.shutil, "which", lambda _name: None)
+    assert "bubblewrap" in await probe_sandbox(tmp_path / "probe")

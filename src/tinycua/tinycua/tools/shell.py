@@ -13,11 +13,12 @@ import os
 import re
 import shutil
 import signal
+from pathlib import Path
 
 from tinycua_sdk import Tool, tool
 
 from tinycua.tools.results import OutputStore
-from tinycua.tools.workspace import Workspace
+from tinycua.tools.workspace import Workspace, remove_tree
 
 MAX_TIMEOUT = 600
 MAX_OUTPUT = 50_000
@@ -139,6 +140,28 @@ async def run_command(
 def _kill_group(proc: asyncio.subprocess.Process) -> None:
     with contextlib.suppress(ProcessLookupError):
         os.killpg(proc.pid, signal.SIGKILL)
+
+
+async def probe_sandbox(scratch: Path) -> str | None:
+    """Check that sandboxed commands work; return why not, or ``None``.
+
+    Runs one command over a throwaway overlay in ``scratch`` (removed after).
+    """
+    if shutil.which("bwrap") is None:
+        return "bubblewrap (bwrap) is not installed; sandboxed agents are unavailable"
+    lower = scratch / "lower"
+    lower.mkdir(parents=True, exist_ok=True)
+    try:
+        ws = Workspace(lower, upper=scratch / "sandbox" / "upper")
+        result = await run_command(ws, "echo ok > probe", timeout=30)
+        isolated = (scratch / "sandbox" / "upper" / "probe").is_file() and not (
+            lower / "probe"
+        ).exists()
+        if result.get("exit_code") == 0 and isolated:
+            return None
+        return f"sandbox overlay unavailable: {result.get('output', '').strip()}"
+    finally:
+        remove_tree(scratch)
 
 
 def bash_tool(ws: Workspace, store: OutputStore | None = None) -> Tool:
