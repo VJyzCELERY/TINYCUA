@@ -6,7 +6,7 @@ import time
 
 import pytest
 
-from tinycua.runtime.retention import sweep
+from tinycua.runtime.retention import expire_files, sweep
 from tinycua.tools.shell import run_command
 from tinycua.tools.workspace import Workspace
 
@@ -62,3 +62,30 @@ async def test_sweep_removes_dir_left_by_real_overlay(tmp_path):
     assert (await run_command(ws, "echo hi > f; rm -f nothing"))["exit_code"] == 0
     assert sweep(base, max_age_days=0, max_bytes=0) == ["a1"]
     assert not (base / "a1").exists()
+
+
+def test_expire_files_removes_old_logs_except_kept(tmp_path):
+    """Condition: old and recent display logs; one old log's display is live.
+
+    Expected: only the old log without a live display is removed; folders
+    and non-matching files are left alone.
+    """
+    base = tmp_path / "displays"
+    base.mkdir()
+    old = time.time() - 9 * DAY
+    for name in ("gone.log", "live.log", "fresh.log", "keep.txt"):
+        (base / name).write_text("x")
+    (base / "sub").mkdir()
+    for name in ("gone.log", "live.log", "keep.txt", "sub"):
+        os.utime(base / name, (old, old))
+
+    removed = expire_files(base, "*.log", max_age_days=7, keep={"live"})
+
+    assert removed == ["gone.log"]
+    assert sorted(p.name for p in base.iterdir()) == [
+        "fresh.log",
+        "keep.txt",
+        "live.log",
+        "sub",
+    ]
+    assert expire_files(tmp_path / "missing", "*.log", max_age_days=7) == []

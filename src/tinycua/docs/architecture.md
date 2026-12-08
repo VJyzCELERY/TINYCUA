@@ -36,7 +36,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `bash`, sandbox | `tools/shell.py` | Shell commands; sandboxed agents run under a bubblewrap overlay. `probe_sandbox` runs at startup. |
 | `OutputStore` | `tools/results.py` | Saves clipped `bash` output in full; `read_output(handle)` pages it back. |
 | Web tools | `tools/web.py` | `fetch_url` (http(s) only, public addresses unless `allow_private_fetch`, checked on every redirect hop) and `web_search` (SearXNG, only when `searxng_url` is set). |
-| Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; the backend runs it hourly. |
+| Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
 | `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
 | `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
 | Screen tools | `cua/tools.py`, `cua/screen.py` | `screen_capture` and `screen_windows` for every role; `screen_launch` and XTEST input (click, type, key, scroll) for the executor only. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. |
@@ -177,13 +177,17 @@ numbered files in `tinycua/store/schema/` applied at startup through
 | `sandboxes/<agent_run_id>/{upper,work}` | Sandbox overlays | yes |
 | `outputs/<agent_run_id>/` | Full text of clipped `bash` output | yes |
 | `frames/<session_id>/<frame_id>.png` | Screen frames | yes |
-| `displays/<session_id>.log` | Xvfb and launched-app logs | no |
+| `displays/<session_id>.log` | Xvfb and launched-app logs | by age only |
 
 The backend sweeps `sandboxes`, `outputs` and `frames` at startup and then
 hourly: entries untouched for `retention_days` are removed, then the oldest
-until the directory fits `retention_max_gb` (the budget applies to each of
-the three directories separately). Directories of live agents and of
-sessions with a running display are kept.
+until the directory fits `retention_max_gb`. The size budget applies per
+swept directory, so the three together may use up to three times
+`retention_max_gb`. Directories of live agents and of sessions with a
+running display are kept. Display logs (`displays/*.log`) untouched for
+`retention_days` are deleted too, except those of sessions with a running
+display; they have no size budget. `blobs/` and `workspaces/` are never
+swept: they hold the change log's revert history and the user's work.
 
 ## Events
 

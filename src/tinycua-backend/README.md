@@ -48,7 +48,8 @@ On startup the server opens the runtime: it migrates the database, marks
 agents left running by a previous process as `interrupted` (held), denies
 pending approvals and probes the bubblewrap sandbox. It sweeps sandboxes,
 saved outputs and screen frames at startup and hourly (`retention_days`,
-`retention_max_gb`). On shutdown it stops every virtual display.
+`retention_max_gb`, the size budget per directory) and deletes display logs
+older than `retention_days`. On shutdown it stops every virtual display.
 
 ## API reference
 

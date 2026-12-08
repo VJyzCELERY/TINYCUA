@@ -47,9 +47,9 @@ async def test_delete_session_stops_its_display(client, session, app):
 
 
 async def test_retention_sweeps_old_frames(tmp_path):
-    """Condition: an expired frames directory of a past session.
+    """Condition: an expired frames directory and display log of a past session.
 
-    Expected: the sweep removes it like sandboxes and outputs. Uses its own
+    Expected: the sweep removes both (a recent log stays). Uses its own
     runtime so the app's startup sweep cannot race with this one.
     """
     rt = await Runtime.open(tmp_path / "data")
@@ -60,8 +60,17 @@ async def test_retention_sweeps_old_frames(tmp_path):
         os.utime(old / "frm-1.png", (0, 0))
         os.utime(old, (0, 0))
 
+        logs = rt.data_dir / "displays"
+        logs.mkdir(parents=True, exist_ok=True)
+        stale_log, fresh_log = logs / "gone-session.log", logs / "new-session.log"
+        for log in (stale_log, fresh_log):
+            log.write_text("xvfb")
+        os.utime(stale_log, (0, 0))
+
         await _sweep_once(rt)
 
         assert not old.exists()
+        assert not stale_log.exists()
+        assert fresh_log.exists()
     finally:
         await rt.close()

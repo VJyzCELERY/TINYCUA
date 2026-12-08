@@ -588,10 +588,13 @@ async def _sweep_once(rt: Runtime) -> None:
             if rt.host.live(p.name) or rt.displays.get(p.name)
         }
         await asyncio.to_thread(retention.sweep, base, days, max_bytes, active)
+    logs = rt.data_dir / "displays"
+    live = {p.stem for p in logs.glob("*.log") if rt.displays.get(p.stem)}
+    await asyncio.to_thread(retention.expire_files, logs, "*.log", days, live)
 
 
 async def _retention_loop(rt: Runtime) -> None:
-    """Sweep sandboxes, outputs and frames now and then every hour."""
+    """Sweep sandboxes, outputs, frames and display logs, then every hour."""
     while True:
         try:
             await _sweep_once(rt)
