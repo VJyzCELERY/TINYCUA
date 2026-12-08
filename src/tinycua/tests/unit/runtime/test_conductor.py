@@ -148,7 +148,8 @@ async def test_user_message_interrupts_and_auto_resumes_worker(
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
-    script.turns["digester"] = [SLOW]
+    # Long enough to still be streaming when the user message arrives.
+    script.turns["digester"] = [{"content": "word " * 150, "chunk_delay": 0.02}]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
     control, seen = conductor.control, {}

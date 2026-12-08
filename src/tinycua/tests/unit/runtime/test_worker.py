@@ -318,3 +318,38 @@ async def test_continue_worker_cancels_orphaned_subagents(runtime, workers, scri
 
     assert (await host.get(orphan))["status"] == "cancelled"
     assert (await host.get(done))["status"] == "done"
+
+
+async def test_agent_rows_record_their_sandbox_dir(runtime, workers, script, tmp_path):
+    """Condition: a worker delegates to a sandboxed and a real-workdir agent.
+
+    Expected: sandboxed rows (digester, fact finder) store their sandbox upper
+    directory, also in their agent.created event; the executor stores none.
+    """
+    store = WorkStore(runtime["db"])
+    script.turns["digester"] = [{"content": "wait"}]
+    main = await runtime["host"].create(runtime["session"]["id"], "main")
+    wid = await workers.start_worker(runtime["session"]["id"], GOAL, main)
+    await workers.wait(wid)
+    (task_id,) = await store.create_tasks(wid, [{"title": "t"}])
+    script.turns["digester"] = [
+        _call("find_facts", questions=["Q?"]),
+        _call("execute_task", task_id=task_id, instructions="x"),
+        {"content": "ok"},
+    ]
+    await workers.continue_worker(wid, "go")
+    await workers.wait(wid)
+
+    host, sid = runtime["host"], runtime["session"]["id"]
+    sandboxes = tmp_path / "data" / "sandboxes"
+    (finder,) = await _children(host, sid, wid, "fact_finder")
+    (executor,) = await _children(host, sid, wid, "executor")
+    assert (await host.get(wid))["sandbox_dir"] == str(sandboxes / wid / "upper")
+    assert finder["sandbox_dir"] == str(sandboxes / finder["id"] / "upper")
+    assert executor["sandbox_dir"] is None
+    events = await runtime["bus"].replay(sid)
+    created = next(
+        e for e in events
+        if e["type"] == "agent.created" and e["agent_run_id"] == finder["id"]
+    )
+    assert created["payload"]["sandbox_dir"] == finder["sandbox_dir"]

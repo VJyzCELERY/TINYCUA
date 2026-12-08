@@ -147,6 +147,11 @@ def _event_body(event: dict[str, Any]) -> dict[str, Any]:
     return body
 
 
+def new_agent_id(role: str) -> str:
+    """Return a fresh agent run id such as ``executor-1a2b3c4d``."""
+    return f"{role}-{uuid.uuid4().hex[:8]}"
+
+
 class AgentHost:
     """Create, start and control agents; keep their state in the store."""
 
@@ -175,13 +180,24 @@ class AgentHost:
         title: str = "",
         brief: str = "",
         sandbox_dir: str | None = None,
+        agent_id: str | None = None,
     ) -> str:
         """Insert a pending agent row and announce it.
+
+        Args:
+            session_id: Owning session.
+            role: Role name.
+            parent_id: Agent that started this one.
+            worker_id: Worker the agent belongs to.
+            title: Display title (defaults to the role).
+            brief: The agent's task brief.
+            sandbox_dir: Where a sandboxed agent's writes go.
+            agent_id: Id to use (see ``new_agent_id``); generated if omitted.
 
         Returns:
             The new agent run id.
         """
-        aid = f"{role}-{uuid.uuid4().hex[:8]}"
+        aid = agent_id or new_agent_id(role)
         now = time.time()
         await self.db.execute(
             "INSERT INTO agent_runs(id, session_id, parent_id, worker_id, role, status,"

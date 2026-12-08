@@ -25,7 +25,7 @@ from typing import Any
 from tinycua_sdk import Tool, tool
 
 from tinycua.roles import ROLES, RoleContext, RoleError, build_spec, sandbox_upper
-from tinycua.runtime.agents import AgentHost, AgentSpec
+from tinycua.runtime.agents import AgentHost, AgentSpec, new_agent_id
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.work import (
     WorkStore,
@@ -76,11 +76,15 @@ class Workers:
             msg = "goal is empty"
             raise ValueError(msg)
         title = goal.strip().splitlines()[0][:60]
-        wid = await self.host.create(
-            session_id, "digester", parent_id=parent_id, title=title, brief=goal
-        )
-        await self.host.db.execute(
-            "UPDATE agent_runs SET worker_id = ? WHERE id = ?", (wid, wid)
+        wid = new_agent_id("digester")
+        await self._create(
+            session_id,
+            "digester",
+            wid,
+            parent_id=parent_id,
+            worker_id=wid,
+            title=title,
+            brief=goal,
         )
         await self.store.set_goal(wid, goal)
         try:
@@ -100,6 +104,17 @@ class Workers:
         await self._cancel_orphans(worker_id)
         await self.host.start(worker_id, spec, [_user(message)])
         self._watchers[worker_id] = asyncio.create_task(self._watch(worker_id))
+
+    async def _create(
+        self, session_id: str, role: str, aid: str, **fields: Any
+    ) -> None:
+        """Create an agent row, recording the sandbox dir of sandboxed roles."""
+        sandbox = None
+        if ROLES[role].sandboxed:
+            sandbox = str(sandbox_upper(await self.contexts(session_id), aid))
+        await self.host.create(
+            session_id, role, agent_id=aid, sandbox_dir=sandbox, **fields
+        )
 
     async def _cancel_orphans(self, worker_id: str) -> None:
         """Cancel subagents a restart left interrupted under this worker.
@@ -177,8 +192,9 @@ class Workers:
             ``(agent_id, final answer or error text)``.
         """
         goal = await self.store.current_goal(wid)
-        aid = await self.host.create(
-            session_id, role, parent_id=wid, worker_id=wid, brief=brief
+        aid = new_agent_id(role)
+        await self._create(
+            session_id, role, aid, parent_id=wid, worker_id=wid, brief=brief
         )
         try:
             spec = await self.spec_for(aid)
