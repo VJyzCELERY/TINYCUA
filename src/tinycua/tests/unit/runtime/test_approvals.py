@@ -144,3 +144,36 @@ async def test_cancel_while_waiting_denies_and_recover_clears_orphans(
     )
     assert await approvals.recover() == 1
     assert (await approvals.get("old"))["status"] == "denied"
+
+
+@tool(name="screen_click")
+def screen_click(x: int, y: int) -> str:
+    """Fake CUA input tool.
+
+    Args:
+        x: X.
+        y: Y.
+    """
+    RAN.append(f"click {x} {y}")
+    return "clicked"
+
+
+async def test_ask_mode_gates_screen_input_tools(runtime, script):
+    """Condition: ask mode, executor calls screen_click, user denies.
+    Expected: a pending approval for screen_click; the click never runs."""
+    approvals = Approvals(runtime["db"], runtime["host"])
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["executor"] = [
+        {"tool_calls": [{"name": "screen_click", "arguments": {"x": 1, "y": 2}}]},
+        {"content": "finished"},
+    ]
+    aid = await host.create(sid, "executor")
+    guard = approvals.guard(sid, sandboxed=False)
+    spec = AgentSpec("executor", "sys", [screen_click], before_tool=guard)
+    await host.start(aid, spec, [{"role": "user", "content": "go"}])
+
+    pending = await _pending(approvals, sid)
+    assert pending["tool_name"] == "screen_click"
+    await approvals.decide(pending["id"], approve=False)
+    assert await host.wait(aid) == "finished"
+    assert RAN == []

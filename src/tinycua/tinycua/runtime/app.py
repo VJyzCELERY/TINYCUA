@@ -1,7 +1,8 @@
 """The assembled TinyCUA runtime for one data directory.
 
 ``Runtime.open`` wires the store, event bus, LLM gate, agent host (with VCC
-compaction), approvals, change log, workers and the session conductor, and
+compaction), approvals, change log, virtual displays and screen frames,
+workers and the session conductor, and
 recovers state left by a previous process. Servers and scripts use it as the
 single entry point.
 
@@ -17,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from tinycua.cua.display import DisplayManager
+from tinycua.cua.frames import FrameStore
 from tinycua.roles import RoleContext
 from tinycua.runtime.agents import AgentFactory, AgentHost, default_agent_factory
 from tinycua.runtime.approvals import Approvals
@@ -55,6 +58,8 @@ class Runtime:
     control: SessionControl
     conductor: Conductor
     sandbox_unavailable: str | None
+    displays: DisplayManager
+    frames: FrameStore
 
     @classmethod
     async def open(
@@ -103,6 +108,8 @@ class Runtime:
             control=control,
             conductor=None,  # type: ignore[arg-type]
             sandbox_unavailable=await probe_sandbox(data_dir / "probe"),
+            displays=DisplayManager(data_dir),
+            frames=FrameStore(data_dir, bus),
         )
         rt.workers = Workers(host, rt.context, WorkStore(db))
         rt.conductor = Conductor(host, rt.workers, control)
@@ -119,6 +126,8 @@ class Runtime:
             searxng_url=await self.db.get_setting("searxng_url"),
             allow_private=bool(await self.db.get_setting("allow_private_fetch")),
             sandbox_unavailable=self.sandbox_unavailable,
+            displays=self.displays,
+            frames=self.frames,
         )
 
     async def apply_settings(self) -> None:
@@ -126,5 +135,6 @@ class Runtime:
         self.gate.set_limit(int(await self.db.get_setting("max_parallel_llm", 1)))
 
     async def close(self) -> None:
-        """Close the database."""
+        """Stop every virtual display and close the database."""
+        self.displays.stop_all()
         await self.db.close()

@@ -1,0 +1,180 @@
+"""Tests for the screen tools against a real Xvfb (tinycua/cua/tools.py)."""
+
+import base64
+import io
+
+import pytest
+from PIL import Image
+from xhelpers import (
+    call,
+    launch_client,
+    log_lines,
+    make_tools,
+    needs_xvfb,
+    typed,
+    wait_for,
+)
+
+from tinycua.cua.display import DisplayManager
+from tinycua.cua.tools import ACT_TOOLS, VIEW_TOOLS
+from tinycua.runtime.approvals import GATED_TOOLS
+
+pytestmark = needs_xvfb
+
+
+def _image(result):
+    """Return (text, PIL image) from an image tool result."""
+    text, part = result["content"]
+    data = base64.b64decode(part.file.data)
+    return text.text, Image.open(io.BytesIO(data))
+
+
+async def _settled(log, prefix, count):
+    async def enough():
+        return len(log_lines(log, prefix)) >= count
+
+    await wait_for(enough)
+    return log_lines(log, prefix)
+
+
+def test_tool_sets_follow_can_act(manager, frames, workdir):
+    """Condition: build with and without can_act. Expected: view tools only,
+    or view plus act tools; every act tool is approval-gated."""
+    view = make_tools(manager, frames, workdir, can_act=False)
+    act = make_tools(manager, frames, workdir, can_act=True)
+    assert set(view) == VIEW_TOOLS == {"screen_capture", "screen_windows"}
+    assert set(act) == VIEW_TOOLS | ACT_TOOLS
+    assert ACT_TOOLS <= GATED_TOOLS
+    assert not VIEW_TOOLS & GATED_TOOLS
+
+
+async def test_launch_runs_app_on_virtual_display_in_workdir(tools, manager, workdir):
+    """Condition: user DISPLAY/WAYLAND_DISPLAY set; launch the test client.
+    Expected: it runs on the session display with cwd=workdir, no Wayland,
+    and screen_windows reports its title and geometry."""
+    result, log, win = await launch_client(tools, workdir)
+
+    name = manager.get("s1").name
+    assert result == {"pid": result["pid"], "display": name}
+    assert log.read_text().splitlines()[0] == f"env {name} None cwd={workdir}"
+    assert (win["x"], win["y"], win["width"], win["height"]) == (50, 60, 300, 200)
+    assert isinstance(win["id"], int)
+
+
+async def test_capture_returns_png_and_stores_frame(tools, frames, bus, workdir):
+    """Condition: a white 300x200 window at (50, 60) on a black screen.
+    Expected: a 1280x800 PNG showing it, a stored frame and a screen.frame event."""
+    await launch_client(tools, workdir)
+
+    text, img = _image(await call(tools, "screen_capture"))
+
+    assert img.size == (1280, 800)
+    assert img.getpixel((60, 70))[:3] == (255, 255, 255)
+    assert img.getpixel((10, 10))[:3] == (0, 0, 0)
+    assert "1280x800" in text
+    assert "image pixels" in text
+    frame_id = bus.events[-1][2]["frame_id"]
+    assert bus.events[-1] == (
+        "s1",
+        "screen.frame",
+        {"frame_id": frame_id, "width": 1280, "height": 800},
+    )
+    assert frames.latest("s1") == frames.path(frame_id)
+
+
+async def test_capture_of_a_window_is_a_crop_with_offset(tools, workdir):
+    """Condition: capture by window id; then an unknown id.
+    Expected: a 300x200 crop whose text states the (50, 60) offset; an error."""
+    _, _, win = await launch_client(tools, workdir)
+
+    text, img = _image(await call(tools, "screen_capture", window_id=win["id"]))
+    missing = await call(tools, "screen_capture", window_id=0x7FFFFFF)
+
+    assert img.size == (300, 200)
+    assert "(50, 60)" in text
+    assert "error" in missing
+
+
+async def test_click_reaches_app_and_returns_frame(tools, workdir):
+    """Condition: single left click, then a double right click.
+    Expected: button presses at those coordinates and an image result."""
+    _, log, _ = await launch_client(tools, workdir)
+
+    result = await call(tools, "screen_click", x=100, y=120)
+    await call(tools, "screen_click", x=110, y=130, button=3, double=True)
+
+    assert _image(result)[1].size == (1280, 800)
+    assert await _settled(log, "button ", 3) == [
+        ["1", "100", "120"],
+        ["3", "110", "130"],
+        ["3", "110", "130"],
+    ]
+
+
+async def test_type_and_key_reach_focused_app(tools, workdir):
+    """Condition: click into the window, type text (shifted and non-ASCII
+    chars), then ctrl+s and Return. Expected: the app receives each key."""
+    _, log, _ = await launch_client(tools, workdir)
+    await call(tools, "screen_click", x=100, y=120)
+
+    await call(tools, "screen_type", text="Hi there!é")
+    await call(tools, "screen_key", combo="ctrl+s")
+    await call(tools, "screen_key", combo="Return")
+
+    keys = await _settled(log, "key ", 12)
+    assert typed(log).startswith("Hi there!é")
+    assert keys[-2][0] == str(ord("s"))
+    assert int(keys[-2][1]) & 4
+    assert keys[-1][0] == str(0xFF0D)
+
+
+async def test_scroll_sends_wheel_buttons(tools, workdir):
+    """Condition: scroll down 2, then up 1. Expected: buttons 5, 5, 4."""
+    _, log, _ = await launch_client(tools, workdir)
+
+    await call(tools, "screen_scroll", x=100, y=120, dy=2)
+    await call(tools, "screen_scroll", x=100, y=120, dy=-1)
+
+    presses = await _settled(log, "button ", 3)
+    assert [p[0] for p in presses] == ["5", "5", "4"]
+
+
+@pytest.mark.parametrize(
+    ("name", "kwargs"),
+    [
+        ("screen_click", {"x": 5000, "y": 10}),
+        ("screen_click", {"x": 10, "y": 10, "button": 9}),
+        ("screen_key", {"combo": "ctrl+nosuchkey"}),
+        ("screen_launch", {"command": "  "}),
+    ],
+)
+async def test_invalid_input_returns_error(tools, name, kwargs):
+    """Condition: out-of-bounds click, bad button, unknown key, empty command.
+    Expected: an error result, no exception."""
+    assert "error" in await call(tools, name, **kwargs)
+
+
+async def test_downscaled_capture_maps_clicks_to_screen(tmp_path, frames, workdir):
+    """Condition: a 2560x1600 display. Expected: 1280x800 images, and a click
+    at image (100, 120) lands at screen (200, 240)."""
+    manager = DisplayManager(tmp_path / "big", size=(2560, 1600))
+    try:
+        tools = make_tools(manager, frames, workdir)
+        _, log, _ = await launch_client(tools, workdir)
+
+        text, img = _image(await call(tools, "screen_capture"))
+        await call(tools, "screen_click", x=100, y=120)
+
+        assert img.size == (1280, 800)
+        assert "2560x1600" in text
+        assert await _settled(log, "button ", 1) == [["1", "200", "240"]]
+    finally:
+        manager.stop_all()
+
+
+async def test_tools_report_display_failure(tmp_path, frames, workdir):
+    """Condition: Xvfb cannot start. Expected: tools return an error."""
+    manager = DisplayManager(tmp_path / "data", xvfb="false")
+    tools = make_tools(manager, frames, workdir)
+    assert "could not start" in (await call(tools, "screen_capture"))["error"]
+    assert "error" in await call(tools, "screen_windows")

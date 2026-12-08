@@ -5,6 +5,9 @@ import shutil
 import pytest
 from tinycua_sdk import RunContext, tool
 
+from tinycua.cua.display import DisplayManager
+from tinycua.cua.frames import FrameStore
+from tinycua.cua.tools import ACT_TOOLS, VIEW_TOOLS
 from tinycua.roles import ROLES, RoleContext, RoleError, build_spec
 from tinycua.runtime.approvals import Approvals
 from tinycua.runtime.changes import ChangeLog
@@ -119,6 +122,17 @@ def test_build_spec_gives_role_tool_set(make_ctx, role, expected):
     assert spec.role == role
     assert spec.instructions == ROLES[role].instructions()
     assert spec.priority is (role == "main")
+
+
+@pytest.mark.parametrize("role", sorted(ROLES))
+def test_screen_tools_view_for_all_roles_act_for_executor(make_ctx, tmp_path, role):
+    """Condition: a display manager and frame store in the context.
+    Expected: every role gets the view tools; only the executor gets the
+    launch and input tools."""
+    data = tmp_path / "data"
+    ctx = make_ctx(displays=DisplayManager(data), frames=FrameStore(data))
+    screen = {n for n in _names(build_spec(ctx, role, f"{role}-1")) if "screen" in n}
+    assert screen == (VIEW_TOOLS | ACT_TOOLS if role == "executor" else VIEW_TOOLS)
 
 
 def test_build_spec_adds_web_search_and_extra_tools(make_ctx):

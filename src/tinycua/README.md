@@ -13,5 +13,9 @@ uv run pytest
 make lint
 ```
 
+Screen (CUA) tools need `Xvfb` on `PATH`; each session gets its own virtual
+display and never uses the user's `DISPLAY` or Wayland session. Their tests
+skip when `Xvfb` is missing.
+
 Live-model tests are opt-in: copy `.env.test.example` to `.env.test`, start an
 OpenAI-compatible server, and run `TINYCUA_LIVE_LLM=1 uv run pytest -m live_llm`.

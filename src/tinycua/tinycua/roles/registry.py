@@ -22,6 +22,9 @@ from typing import Any, Protocol
 
 from tinycua_sdk import Tool, tool
 
+from tinycua.cua.display import DisplayManager
+from tinycua.cua.frames import FrameStore
+from tinycua.cua.tools import screen_tools
 from tinycua.runtime.agents import AgentSpec, ToolGuard
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.memory import memory_tools
@@ -35,6 +38,7 @@ from tinycua.tools.workspace import Workspace
 READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _WORKER_KINDS = ("files", "bash", "web", "memory", "read_output")
+_SUBAGENT_KINDS = (*_WORKER_KINDS, "screen")
 
 
 class RoleError(ValueError):
@@ -57,7 +61,8 @@ class Role:
         name: Role name, also the ``AgentSpec.role``.
         prompt: Prompt file name under ``tinycua/roles/prompts``.
         tools: Tool kinds: ``read_files``, ``files``, ``bash``, ``web``,
-            ``memory``, ``read_output``.
+            ``memory``, ``read_output``, ``screen`` (capture and window list)
+            or ``screen_act`` (also launch and input).
         sandboxed: Writes go to a sandbox overlay instead of the workdir.
         priority: Use the LLM gate's priority lane (main agent only).
     """
@@ -81,13 +86,13 @@ def _role(name: str, tools: tuple[str, ...], sandboxed: bool, **kw: Any) -> Role
 ROLES: dict[str, Role] = {
     r.name: r
     for r in (
-        _role("main", ("read_files", "web", "memory"), False, priority=True),
-        _role("digester", _WORKER_KINDS, True),
-        _role("fact_finder", _WORKER_KINDS, True),
-        _role("drafter", _WORKER_KINDS, True),
-        _role("assessor", _WORKER_KINDS, True),
-        _role("executor", _WORKER_KINDS, False),
-        _role("reviewer", _WORKER_KINDS, True),
+        _role("main", ("read_files", "web", "memory", "screen"), False, priority=True),
+        _role("digester", _SUBAGENT_KINDS, True),
+        _role("fact_finder", _SUBAGENT_KINDS, True),
+        _role("drafter", _SUBAGENT_KINDS, True),
+        _role("assessor", _SUBAGENT_KINDS, True),
+        _role("executor", (*_WORKER_KINDS, "screen_act"), False),
+        _role("reviewer", _SUBAGENT_KINDS, True),
     )
 }
 
@@ -106,6 +111,9 @@ class RoleContext:
         allow_private: Let ``fetch_url`` reach non-public addresses.
         sandbox_unavailable: ``probe_sandbox`` result; when set, sandboxed
             roles cannot be built.
+        displays: Virtual display manager; without it (or ``frames``) no
+            screen tools are built.
+        frames: Store for captured screen frames.
     """
 
     db: Database
@@ -116,6 +124,8 @@ class RoleContext:
     searxng_url: str | None = None
     allow_private: bool = False
     sandbox_unavailable: str | None = None
+    displays: DisplayManager | None = None
+    frames: FrameStore | None = None
 
 
 @dataclass
@@ -132,6 +142,14 @@ def _bash(p: _Parts) -> list[Tool]:
     return [_recorded_bash(p)]
 
 
+def _screen(p: _Parts, *, can_act: bool) -> list[Tool]:
+    displays, frames = p.ctx.displays, p.ctx.frames
+    if displays is None or frames is None:
+        return []
+    sid = p.ctx.session["id"]
+    return screen_tools(displays, sid, p.ws.root, frames, can_act=can_act)
+
+
 _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
     "read_files": lambda p: [
         t for t in file_tools(p.ws) if t.name in READ_ONLY_FILE_TOOLS
@@ -141,6 +159,8 @@ _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
     "web": lambda p: web_tools(p.ctx.searxng_url, p.ctx.allow_private),
     "memory": lambda p: memory_tools(p.ctx.db, p.aid),
     "read_output": lambda p: [read_output_tool(p.store)],
+    "screen": lambda p: _screen(p, can_act=False),
+    "screen_act": lambda p: _screen(p, can_act=True),
 }
 
 

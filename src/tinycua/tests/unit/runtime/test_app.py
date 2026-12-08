@@ -1,5 +1,9 @@
 """Tests for the assembled runtime (tinycua/runtime/app.py)."""
 
+import shutil
+
+import pytest
+
 from tinycua.runtime.app import Runtime
 
 
@@ -64,3 +68,25 @@ async def test_reopen_marks_running_agents_interrupted(tmp_path, script):
         assert (row["status"], row["hold"]) == ("interrupted", 1)
     finally:
         await rt.close()
+
+
+@pytest.mark.skipif(shutil.which("Xvfb") is None, reason="needs Xvfb")
+async def test_runtime_wires_screen_and_stops_displays_on_close(tmp_path, script):
+    """Condition: a session with a running display and a saved frame, then close.
+    Expected: context carries the runtime's displays and frames; the frame
+    event is persisted on the bus; close stops the display."""
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        session = await rt.sessions.create(title="s", workdir=str(tmp_path))
+        ctx = await rt.context(session["id"])
+        disp = await rt.displays.ensure(session["id"])
+        frame_id = await rt.frames.save(session["id"], b"png", 1, 1)
+
+        assert (ctx.displays, ctx.frames) == (rt.displays, rt.frames)
+        rows = await rt.db.fetch_all("SELECT type FROM events")
+        assert "screen.frame" in [r["type"] for r in rows]
+        assert rt.frames.latest(session["id"]) == rt.frames.path(frame_id)
+    finally:
+        await rt.close()
+    assert disp.process.poll() is not None
+    assert rt.displays.get(session["id"]) is None

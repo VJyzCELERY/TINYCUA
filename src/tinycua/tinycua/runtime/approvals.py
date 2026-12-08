@@ -1,7 +1,7 @@
 """User approval of side-effecting tool calls.
 
 In an ``ask`` session, a call to a gated tool (real ``bash``, ``write``,
-``edit``; later CUA input) is stored as a pending approval, announced as an
+``edit``, CUA launch and input) is stored as a pending approval, announced as an
 ``approval.requested`` event, and the agent waits in ``awaiting_approval``
 until the user decides. Approved calls run; denied calls return an error the
 model can read. ``yolo`` sessions and sandboxed agents are not gated.
@@ -24,7 +24,18 @@ from tinycua_sdk.agent.run import RunContext
 from tinycua.runtime.agents import AgentHost, ToolGuard
 from tinycua.store.db import Database
 
-GATED_TOOLS = frozenset({"bash", "write", "edit"})
+GATED_TOOLS = frozenset(
+    {
+        "bash",
+        "write",
+        "edit",
+        "screen_launch",
+        "screen_click",
+        "screen_type",
+        "screen_key",
+        "screen_scroll",
+    }
+)
 DENIED = {"error": "denied by the user; do not retry this call unless asked"}
 
 
