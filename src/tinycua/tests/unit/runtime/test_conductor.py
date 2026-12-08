@@ -263,7 +263,8 @@ async def test_steer_and_cancel_worker(runtime, script, conductor):
     await conductor.send(sid, "stop")
     await conductor.drain()
 
-    assert (await runtime["host"].get(wid))["status"] == "cancelled"
+    row = await runtime["host"].get(wid)
+    assert (row["status"], row["error"]) == ("cancelled", None)
     assert (await runtime["host"].get(await conductor.main_id(sid)))[
         "result"
     ] == "cancelled"
@@ -366,12 +367,13 @@ async def test_cancel_worker_tool_cancels_restarted_tree(runtime, script, conduc
     assert (await host.get(main))["result"] == "cancelled it"
 
 
-async def test_user_cancel_of_running_worker_gets_report_turn(
-    runtime, script, conductor
-):
-    """Condition: a user (API/UI) cancels a running worker.
+async def _user_cancelled_worker(runtime, script, conductor, report_turn):
+    """Start a slow worker, cancel it as the user (API/UI) and run the report.
 
-    Expected: worker.finished says cancelled and main gets a report turn.
+    ``report_turn(worker_id)`` returns main's scripted report turn.
+
+    Returns:
+        ``(session id, worker id)``.
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goals=[GOAL]), {"content": "s"}]]
@@ -380,18 +382,78 @@ async def test_user_cancel_of_running_worker_gets_report_turn(
     ]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
-    script.queue["main"] = [[{"content": "the worker was cancelled"}]]
-
+    script.queue["main"] = [report_turn(worker["id"])]
     assert await conductor.cancel_worker(worker["id"], report=True) is True
+    await conductor.drain()
+    return sid, worker["id"]
+
+
+async def test_user_cancel_report_turn_cannot_resume_or_restart(
+    runtime, script, conductor
+):
+    """Condition: the user cancels a running worker; in the report turn main
+    calls resume_worker on it and start_worker with the same goal.
+
+    Expected: the report says the user cancelled it and not to resume or
+    restart it; both calls are refused, the worker stays cancelled (marked
+    durably on its row, shown by list_workers) and no new worker starts.
+    """
+    sid, wid = await _user_cancelled_worker(
+        runtime,
+        script,
+        conductor,
+        lambda wid: [
+            _call("resume_worker", worker_id=wid, message="go on"),
+            _call("start_worker", goals=[GOAL]),
+            _call("list_workers"),
+            {"content": "It was stopped."},
+        ],
+    )
+
+    host = runtime["host"]
+    main = await conductor.main_id(sid)
+    text = await _main_text(runtime, conductor, sid)
+    assert f"[worker {wid} cancelled by the user]" in text
+    assert "Do not resume or restart it. Tell the user it was stopped." in text
+    refused_resume, refused_start, listed = (await _tool_results(host, main))[-3:]
+    assert refused_resume == (
+        f"error: worker {wid} was cancelled by the user; do not resume or"
+        " restart it unless the user asks"
+    )
+    assert str(refused_start).startswith("error:")
+    assert (await host.get(main))["result"] == "It was stopped."
+    row = await host.get(wid)
+    assert (row["status"], row["error"]) == ("cancelled", "cancelled by the user")
+    assert len(await _workers(runtime)) == 1
+    assert await _open_agents(host, sid) == []
+    assert f"{wid} [cancelled, by the user]" in listed
+
+
+async def test_user_message_after_user_cancel_may_resume_the_worker(
+    runtime, script, conductor
+):
+    """Condition: after a user cancel and its report turn, the user asks to
+    continue and main calls resume_worker.
+
+    Expected: the resume is allowed: the worker runs again, finishes and its
+    report reaches main.
+    """
+    sid, wid = await _user_cancelled_worker(
+        runtime, script, conductor, lambda _: [{"content": "It was stopped."}]
+    )
+    script.turns["information_digester"] = [{"content": "finished after all"}]
+    script.queue["main"] = [
+        [_call("resume_worker", worker_id=wid, message="continue"), {"content": "k"}],
+        [{"content": "done now"}],
+    ]
+    await conductor.send(sid, "continue it")
     await conductor.drain()
 
     host = runtime["host"]
-    assert f"[worker {worker['id']} finished: cancelled]" in await _main_text(
-        runtime, conductor, sid
-    )
     main = await conductor.main_id(sid)
-    assert (await host.get(main))["result"] == "the worker was cancelled"
-    assert await _open_agents(host, sid) == []
+    assert f"worker {wid} continued" in await _tool_results(host, main)
+    assert (await host.get(wid))["status"] == "done"
+    assert "finished after all" in await _main_text(runtime, conductor, sid)
 
 
 async def test_status_marks_stale_workers_until_cleaned_up(runtime, script, conductor):

@@ -8,6 +8,12 @@ or ask the user a question the worker ended with. A successful
 ``start_worker`` ends main's turn at once (the SDK's ``StopRun``); its reply
 is generated, so main starts workers at most once per turn.
 
+A user cancel is final: a worker cancelled by the user (API/UI) is marked on
+its row (``error``: ``cancelled by the user``) and gets a report turn that
+says so. In any main turn not started by a user message (report turns),
+``resume_worker`` refuses that worker, and in the report turn of the cancel
+``start_worker`` refuses. A later user message lets main resume it.
+
 Example:
     >>> conductor = Conductor(host, workers, SessionControl(host))
     >>> reply = await conductor.send(session_id, "Create hello.txt")
@@ -39,6 +45,17 @@ _STALE_HINT = (
     " or cancel_worker(worker_id) to clean up."
 )
 
+
+USER_CANCELLED = "cancelled by the user"
+"""``agent_runs.error`` of a worker the user (API/UI) cancelled."""
+_KEEP_CANCELLED = (
+    "error: worker {} was cancelled by the user; do not resume or restart it"
+    " unless the user asks"
+)
+_NO_RESTART = (
+    "error: the user just cancelled worker {}; nothing started. Do not restart"
+    " its work unless the user asks; tell the user it was stopped."
+)
 
 _GOAL_TITLE = 80
 """Characters of a goal's first line shown in the start reply."""
@@ -78,8 +95,18 @@ def _goal_list(goals: Any) -> list[str] | str:
     return texts
 
 
-def _report_text(outcome: dict[str, Any]) -> str:
-    """Render a worker outcome as the main agent's follow-up message."""
+def _report_text(outcome: dict[str, Any], *, by_user: bool = False) -> str:
+    """Render a worker outcome as the main agent's follow-up message.
+
+    Args:
+        outcome: ``{worker_id, status, summary}`` of the ended worker.
+        by_user: The user cancelled it; the text says not to resume it.
+    """
+    if by_user:
+        return (
+            f"[worker {outcome['worker_id']} cancelled by the user]\n"
+            "Do not resume or restart it. Tell the user it was stopped."
+        )
     return (
         f"[worker {outcome['worker_id']} finished: {outcome['status']}]\n"
         f"{outcome['summary']}"
@@ -103,6 +130,7 @@ class Conductor:
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._report_cancel: set[str] = set()
+        self._user_cancelled: set[str] = set()
 
     async def main_id(self, session_id: str) -> str:
         """Return the session's main agent id, creating the agent if needed."""
@@ -124,7 +152,7 @@ class Conductor:
         async with self._lock(session_id):
             await self.control.interrupt_session(session_id)
             try:
-                return await self._turn(session_id, text)
+                return await self._turn(session_id, text, by_user=True)
             finally:
                 await self.control.auto_resume(session_id)
 
@@ -148,6 +176,7 @@ class Conductor:
             RoleError: If the Information Digester cannot be built (no sandbox).
         """
         await self.workers.continue_worker(worker_id, message or CONTINUE_MESSAGE)
+        self._user_cancelled.discard(worker_id)
         self._watch(session_id, worker_id)
 
     async def cancel_worker(self, worker_id: str, *, report: bool = False) -> bool:
@@ -155,29 +184,69 @@ class Conductor:
 
         Args:
             worker_id: Worker to cancel.
-            report: Run a report turn when a running worker ends cancelled
-                (a user/UI cancel); main's own ``cancel_worker`` passes False.
+            report: A user/UI cancel: mark the worker cancelled by the user
+                (``USER_CANCELLED``) and run a report turn when a running
+                worker ends cancelled; main's own ``cancel_worker`` passes
+                False.
 
         Returns:
             Whether anything was cancelled.
         """
-        if report and self.host.live(worker_id) is not None:
+        if not report:
+            return await self.workers.cancel_worker(worker_id)
+        self._user_cancelled.add(worker_id)  # before the report turn can run
+        if self.host.live(worker_id) is not None:
             self._report_cancel.add(worker_id)
-        return await self.workers.cancel_worker(worker_id)
+        if not await self.workers.cancel_worker(worker_id):
+            self._user_cancelled.discard(worker_id)
+            return False
+        await self.host.db.execute(
+            "UPDATE agent_runs SET error = ? WHERE id = ?", (USER_CANCELLED, worker_id)
+        )
+        return True
+
+    async def _cancelled_by_user(self, worker_id: str) -> bool:
+        """Whether the user cancelled the worker and nothing resumed it since."""
+        if worker_id in self._user_cancelled:
+            return True
+        row = await self.host.get(worker_id)
+        return row["status"] == "cancelled" and row["error"] == USER_CANCELLED
 
     def _lock(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())
 
-    async def _turn(self, session_id: str, text: str) -> str | None:
-        """Run one main-agent turn with ``text`` and return its reply."""
+    async def _turn(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        by_user: bool = False,
+        cancelled: str | None = None,
+    ) -> str | None:
+        """Run one main-agent turn with ``text`` and return its reply.
+
+        Args:
+            session_id: Session of the turn.
+            text: The user message or worker report.
+            by_user: The turn answers a user message (may resume a worker the
+                user cancelled).
+            cancelled: Worker whose user cancel this report turn announces
+                (``start_worker`` refuses in it).
+        """
         mid = await self.main_id(session_id)
         if self.host.live(mid) is not None:
             await self.host.wait(mid)
-        spec = await self._main_spec(session_id, mid)
+        spec = await self._main_spec(session_id, mid, by_user, cancelled)
         await self.host.start(mid, spec, [_user(text)])
         return await self.host.wait(mid)
 
-    async def _main_spec(self, session_id: str, mid: str) -> AgentSpec:
+    async def _main_spec(
+        self,
+        session_id: str,
+        mid: str,
+        by_user: bool = False,
+        cancelled: str | None = None,
+    ) -> AgentSpec:
         """Build the main agent's spec with worker tools and a status summary.
 
         The status block starts with the session's real working folder, so
@@ -185,7 +254,7 @@ class Conductor:
         """
         ctx = await self.workers.contexts(session_id)
         tools = [
-            *self._worker_tools(session_id, mid),
+            *self._worker_tools(session_id, mid, by_user, cancelled),
             *supervision_tools(
                 self.host, session_id, scope=mid, spec_for=self.workers.spec_for
             ),
@@ -225,6 +294,8 @@ class Conductor:
             held = ", held" if r["hold"] and r["status"] not in TERMINAL else ""
             mark = self._stale_mark(r, rows)
             stale = stale or bool(mark)
+            if r["status"] == "cancelled" and r["error"] == USER_CANCELLED:
+                mark += ", by the user"
             lines.append(f"- {r['id']} [{r['status']}{held}{mark}] {r['title']}")
         if not lines:
             return "Workers: none"
@@ -244,7 +315,8 @@ class Conductor:
             if outcome is None or (outcome["status"] == "cancelled" and not reported):
                 return
             async with self._lock(session_id):
-                await self._turn(session_id, _report_text(outcome))
+                text = _report_text(outcome, by_user=reported)
+                await self._turn(session_id, text, cancelled=wid if reported else None)
         except Exception:
             logger.exception("worker report turn failed worker_id=%s", wid)
 
@@ -276,17 +348,22 @@ class Conductor:
         rows = await self._workers_of(session_id, mid)
         return None if any(r["id"] == wid for r in rows) else _NOT_YOURS.format(wid)
 
-    async def _start(self, session_id: str, mid: str, goals: Any) -> str | StopRun:
+    async def _start(
+        self, session_id: str, mid: str, goals: Any, cancelled: str | None = None
+    ) -> str | StopRun:
         """Start one worker per goal and end main's turn.
 
         Every goal is checked before any starts: blank, repeated, already an
         active worker's goal, or over the ``max_parallel_llm`` cap (counting
-        main's active workers) is an ``error: ...`` and nothing starts.
+        main's active workers) is an ``error: ...`` and nothing starts. In the
+        report turn of a user cancel (``cancelled``) nothing starts either.
 
         Returns:
             ``StopRun`` with the generated reply (tool result: the worker ids),
             or an error text (main's turn goes on).
         """
+        if cancelled is not None:
+            return _NO_RESTART.format(cancelled)
         texts = _goal_list(goals)
         if isinstance(texts, str):
             return texts
@@ -344,10 +421,12 @@ class Conductor:
         return f"worker {wid} held"
 
     async def _resume(
-        self, session_id: str, mid: str, wid: str, message: str | None
+        self, session_id: str, mid: str, wid: str, message: str | None, by_user: bool
     ) -> str:
         if error := await self._not_yours(session_id, mid, wid):
             return error
+        if not by_user and await self._cancelled_by_user(wid):
+            return _KEEP_CANCELLED.format(wid)
         row = await self.host.get(wid)
         if row["status"] == "running" and not row["hold"]:
             return (
@@ -379,11 +458,19 @@ class Conductor:
             return f"error: worker {wid} has already ended"
         return f"worker {wid} cancelled"
 
-    def _worker_tools(self, session_id: str, mid: str) -> list[Tool]:
+    def _worker_tools(
+        self, session_id: str, mid: str, by_user: bool, cancelled: str | None
+    ) -> list[Tool]:
         """Tools the main agent uses to start and control its workers.
 
         ``start_worker``'s description states the current worker cap (the
         LLM gate's ``max_parallel_llm`` limit).
+
+        Args:
+            session_id: Session of main.
+            mid: Main agent id.
+            by_user: The turn answers a user message.
+            cancelled: Worker whose user cancel this report turn announces.
         """
 
         @tool(name="start_worker", can_end_run=True)
@@ -394,7 +481,7 @@ class Conductor:
                 goals: One clear objective per independent worker, with the
                     user's constraints.
             """
-            return await self._start(session_id, mid, goals)
+            return await self._start(session_id, mid, goals, cancelled)
 
         start_worker.description = (
             f"Start up to {self.host.gate.limit} worker(s) at once, one per"
@@ -424,7 +511,7 @@ class Conductor:
                 worker_id: Worker to resume.
                 message: New instructions or the user's answer to its question.
             """
-            return await self._resume(session_id, mid, worker_id, message)
+            return await self._resume(session_id, mid, worker_id, message, by_user)
 
         @tool(name="steer_worker")
         async def steer_worker(worker_id: str, message: str) -> str:

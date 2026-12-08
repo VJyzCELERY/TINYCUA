@@ -114,7 +114,10 @@ It uses the LLM gate's priority lane.
 - **Last message:** the chat reply. After a worker ends (except when main
   cancelled it itself), main gets a report turn with `[worker <id> finished: <status>]` and the Information Digester's last
   message; its reply should state the result in plain words or ask the
-  user the worker's question.
+  user the worker's question. A worker the user cancelled (API/UI) is
+  reported as `[worker <id> cancelled by the user]` plus "Do not resume or
+  restart it. Tell the user it was stopped."; it stays cancelled unless the
+  user asks again (see architecture.md, Cancel).
 
 ### information_digester (Information Digester)
 

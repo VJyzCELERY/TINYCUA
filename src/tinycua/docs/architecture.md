@@ -142,8 +142,19 @@ label ranges with `mark`.
    can tell the user or ask the user a question the worker ended with. A
    worker cancelled by main's own `cancel_worker` (or by a session delete)
    gets no report turn; one cancelled through the API/UI does, if it was
-   running in this process.
-7. **Cancel.** Cancelling a worker (main's `cancel_worker`, or API `cancel`
+   running in this process, with the input `[worker <id> cancelled by the
+   user]` plus "Do not resume or restart it. Tell the user it was stopped."
+7. **Cancel.** A user cancel is final. An API/UI `cancel` of an Information
+   Digester marks the worker cancelled by the user (`agent_runs.error` =
+   `cancelled by the user`, so it survives a restart; `list_workers` shows
+   `[cancelled, by the user]`). In a main turn not started by a user
+   message (a report turn), `resume_worker` on it returns `error: worker
+   <id> was cancelled by the user; do not resume or restart it unless the
+   user asks`, and in the report turn announcing the cancel `start_worker`
+   refuses too (nothing starts). A main turn started by a later user
+   message may resume it; continuing it clears the mark. Main's own
+   `cancel_worker` sets no mark.
+   Cancelling a worker (main's `cancel_worker`, or API `cancel`
    on an Information Digester) cancels the Information Digester first, so it cannot react or start new
    subagents, then every subagent of it that has not ended, live or stored,
    and waits for them. A stored worker gets its `worker.finished` event at

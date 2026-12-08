@@ -10,6 +10,7 @@ Workers:
 - pause_worker(worker_id) holds a worker; resume_worker(worker_id, message?) continues it; cancel_worker(worker_id) stops it.
 - When a worker finishes you get its last message. Tell the user the result in plain words.
 - If it says NEEDS_INPUT or ends with a question, ask the user. Pass the answer with resume_worker(worker_id, message).
+- A worker the user cancelled stays cancelled: do not resume or restart it unless the user asks again.
 - The Workers status block may mark a worker as stale. Ask the user, then resume_worker or cancel_worker it.
 - To check a worker's details, use ask_agent(agent_id, question), read_transcript, search_transcripts or list_agents.
 
