@@ -1428,3 +1428,49 @@ async def test_verdict_run_ends_on_a_short_tool_result(
     assert first["result"] == full
     later = [await _first_user(host, r["id"]) for r in rows[rows.index(first) + 1 :]]
     assert any(full in text for text in [result, *later])
+
+
+FULL_GOAL = "Add TOML support. Acceptance: ZZ-UI-CHECK the settings page renders."
+SUMMARY = "Add TOML support to the config loader."
+SUMMARY_LABEL = "Goal (summary; your task below is what you do):\n" + SUMMARY
+
+
+async def test_start_worker_goal_v1_summary_is_first_sentence(runtime, workers, script):
+    """Condition: start a worker whose goal has two sentences.
+    Expected: goal v1 keeps the full text; its summary is the first sentence."""
+    script.turns["information_digester"] = [{"content": "ok"}]
+    main = await runtime["host"].create(runtime["session"]["id"], "main")
+    wid = await workers.start_worker(runtime["session"]["id"], FULL_GOAL, main)
+    await workers.wait(wid)
+    store = WorkStore(runtime["db"])
+    assert await store.current_goal(wid) == FULL_GOAL
+    assert await store.current_goal_summary(wid) == "Add TOML support."
+
+
+async def test_chain_agents_get_full_goal_or_summary_by_role(runtime, workers, script):
+    """Condition: the Digester sets a goal with an acceptance line and a summary,
+    then finds facts, drafts a plan and executes its first task.
+
+    Expected: analyzer and assessor briefs hold the full goal; fact finder,
+    executor and reviewer briefs hold only the labelled summary.
+    """
+    script.turns["task_analyzer"] = _propose("Parse")
+    await _start(
+        runtime,
+        workers,
+        script,
+        _call("set_goal", content=FULL_GOAL, summary=SUMMARY),
+        _call("find_facts", questions=["Q?"]),
+        _call("draft_tasks", brief="plan it"),
+        _call("execute_task", task_id=1),
+    )
+    host = runtime["host"]
+    rows = await host.list(runtime["session"]["id"])
+    briefs = {
+        r["role"]: await _first_user(host, r["id"]) for r in rows if r["role"] != "main"
+    }
+    for role in ("task_analyzer", "task_assessor"):
+        assert "ZZ-UI-CHECK" in briefs[role], role
+    for role in ("fact_finder", "task_executor", "result_reviewer"):
+        assert briefs[role].startswith(SUMMARY_LABEL), role
+        assert "ZZ-UI-CHECK" not in briefs[role], role

@@ -24,7 +24,9 @@ that still gave none, or failed, gets one fresh replacement; a second failure
 is never approval: no tasks are created and an executed task stays
 ``in_progress``.
 
-Every subagent starts with only the worker's goal and its brief. There is no
+Every subagent starts with only the worker's goal and its brief. Planning
+roles (``FULL_GOAL_ROLES``) get the full goal; every other role gets only the
+goal summary, so it works on its own task, not the plan's acceptance. There is no
 report tool: each agent's last message is its result, and the files it changed
 are appended automatically. When the Information Digester's loop ends, its last
 message is published as the worker's report in a ``worker.finished`` event.
@@ -63,6 +65,9 @@ ContextFor = Callable[[str], Awaitable[RoleContext]]
 
 MAX_ROUNDS = 3
 """Revision rounds of a plan chain and fix rounds of an execution chain."""
+
+FULL_GOAL_ROLES = frozenset({"information_digester", "task_analyzer", "task_assessor"})
+"""Roles whose brief holds the full goal; other roles get only its summary."""
 
 _PLAN = (
     "Draft a task plan for the goal and request above and submit it with"
@@ -416,6 +421,8 @@ class Workers:
     ) -> str:
         """Create, start and wait for one subagent of the worker on goal + brief.
 
+        ``FULL_GOAL_ROLES`` get the full goal; other roles get its summary.
+
         Args:
             session_id: Session of the worker.
             wid: Worker id.
@@ -430,7 +437,12 @@ class Workers:
         Returns:
             The agent id; its row holds the result or the error.
         """
-        goal = await self.store.current_goal(wid)
+        full = role in FULL_GOAL_ROLES
+        goal = await (
+            self.store.current_goal(wid)
+            if full
+            else self.store.current_goal_summary(wid)
+        )
         aid = new_agent_id(role)
         await self._create(
             session_id,
@@ -442,7 +454,8 @@ class Workers:
             task_id=task_id,
             title=title,
         )
-        await self._run(aid, brief_with_goal(goal, brief, request), link)
+        message = brief_with_goal(goal, brief, request, summary=not full)
+        await self._run(aid, message, link)
         return aid
 
     async def _run(self, aid: str, message: str, link: Handoff | None) -> None:
