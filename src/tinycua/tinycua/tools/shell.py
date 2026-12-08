@@ -16,6 +16,7 @@ import signal
 
 from tinycua_sdk import Tool, tool
 
+from tinycua.tools.results import OutputStore
 from tinycua.tools.workspace import Workspace
 
 MAX_TIMEOUT = 600
@@ -74,25 +75,37 @@ def sandbox_argv(ws: Workspace, command: str) -> list[str]:
     ]
 
 
-def _clip(text: str) -> str:
+def _clip(text: str, store: OutputStore | None) -> dict:
+    """Keep head and tail of long output; save the full text when possible."""
     text = _ANSI.sub("", text)
     if len(text) <= MAX_OUTPUT:
-        return text
-    half = MAX_OUTPUT // 2
-    omitted = len(text) - MAX_OUTPUT
-    return f"{text[:half]}\n[... {omitted} chars omitted ...]\n{text[-half:]}"
+        return {"output": text}
+    head, tail = text[: MAX_OUTPUT // 2], text[-(MAX_OUTPUT // 2) :]
+    omitted = f"{len(text) - MAX_OUTPUT} chars omitted"
+    if store is None:
+        return {"output": f"{head}\n[... {omitted} ...]\n{tail}"}
+    handle = store.save(text)
+    hint = f"full output: read_output(handle='{handle}')"
+    return {
+        "output": f"{head}\n[... {omitted}; {hint} ...]\n{tail}",
+        "full_output": handle,
+    }
 
 
-async def run_command(ws: Workspace, command: str, timeout: int = 120) -> dict:
+async def run_command(
+    ws: Workspace, command: str, timeout: int = 120, store: OutputStore | None = None
+) -> dict:
     """Run ``command`` and return its exit code and combined output.
 
     Args:
         ws: Workspace (sandboxed workspaces run under bubblewrap).
         command: Shell command.
         timeout: Seconds before the process group is killed (max 600).
+        store: Where to save the full text when output is clipped.
 
     Returns:
-        ``{"exit_code", "output"}``, plus ``timed_out`` or ``error`` when relevant.
+        ``{"exit_code", "output"}``, plus ``timed_out``, ``error`` or
+        ``full_output`` (a ``read_output`` handle) when relevant.
     """
     if any(p.search(command) for p in _BLOCKED):
         return {"error": "command blocked by safety policy"}
@@ -120,7 +133,7 @@ async def run_command(ws: Workspace, command: str, timeout: int = 120) -> dict:
             "timed_out": True,
             "output": f"command timed out after {timeout}s",
         }
-    return {"exit_code": proc.returncode, "output": _clip(out.decode(errors="replace"))}
+    return {"exit_code": proc.returncode, **_clip(out.decode(errors="replace"), store)}
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:
@@ -128,8 +141,8 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
         os.killpg(proc.pid, signal.SIGKILL)
 
 
-def bash_tool(ws: Workspace) -> Tool:
-    """Return the ``bash`` tool bound to ``ws``."""
+def bash_tool(ws: Workspace, store: OutputStore | None = None) -> Tool:
+    """Return the ``bash`` tool bound to ``ws``, spilling long output to ``store``."""
 
     @tool(name="bash")
     async def bash(command: str, timeout: int = 120) -> dict:
@@ -139,6 +152,6 @@ def bash_tool(ws: Workspace) -> Tool:
             command: Command line to run.
             timeout: Seconds before it is killed (max 600).
         """
-        return await run_command(ws, command, timeout)
+        return await run_command(ws, command, timeout, store)
 
     return bash
