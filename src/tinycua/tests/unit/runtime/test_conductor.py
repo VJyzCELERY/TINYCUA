@@ -236,7 +236,8 @@ async def test_steer_and_cancel_worker(runtime, script, conductor):
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
-    script.turns["digester"] = [SLOW]
+    # Long enough that the cancel always lands first.
+    script.turns["digester"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
     wid = worker["id"]

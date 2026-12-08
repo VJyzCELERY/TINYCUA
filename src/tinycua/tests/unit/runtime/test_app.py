@@ -1,0 +1,66 @@
+"""Tests for the assembled runtime (tinycua/runtime/app.py)."""
+
+from tinycua.runtime.app import Runtime
+
+
+async def test_runtime_runs_a_main_turn_from_a_data_dir(tmp_path, script):
+    """Condition: open a runtime on an empty data dir with a profile and session.
+
+    Expected: a user message gets the main agent's reply, persisted in the db.
+    """
+    script.turns["main"] = [{"content": "Hello there!"}]
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        await rt.sessions.save_profile(name="p", base_url="http://x/v1", model="m")
+        session = await rt.sessions.create(title="s", workdir=str(tmp_path))
+
+        reply = await rt.conductor.send(session["id"], "hi")
+
+        assert reply == "Hello there!"
+        main = await rt.conductor.main_id(session["id"])
+        assert (await rt.host.get(main))["status"] == "done"
+    finally:
+        await rt.close()
+
+
+async def test_context_and_gate_follow_settings(tmp_path, script):
+    """Condition: settings for web search, private fetch and parallelism.
+
+    Expected: role contexts carry the web settings; the gate limit follows
+    ``max_parallel_llm`` after ``apply_settings``.
+    """
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        session = await rt.sessions.create(title="s", workdir=str(tmp_path))
+        assert rt.gate.limit == 1
+        await rt.db.set_setting("searxng_url", "http://127.0.0.1:18080")
+        await rt.db.set_setting("allow_private_fetch", True)
+        await rt.db.set_setting("max_parallel_llm", 3)
+
+        await rt.apply_settings()
+        ctx = await rt.context(session["id"])
+
+        assert (ctx.searxng_url, ctx.allow_private) == ("http://127.0.0.1:18080", True)
+        assert ctx.session["id"] == session["id"]
+        assert rt.gate.limit == 3
+    finally:
+        await rt.close()
+
+
+async def test_reopen_marks_running_agents_interrupted(tmp_path, script):
+    """Condition: an agent row left running by a previous process.
+
+    Expected: reopening the runtime marks it interrupted and held.
+    """
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    session = await rt.sessions.create(title="s", workdir=str(tmp_path))
+    aid = await rt.host.create(session["id"], "main")
+    await rt.host.set_status(aid, "running")
+    await rt.close()
+
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        row = await rt.host.get(aid)
+        assert (row["status"], row["hold"]) == ("interrupted", 1)
+    finally:
+        await rt.close()
