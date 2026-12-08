@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import type { ChatItem } from '../../state/chat'
 import type { LiveSegment } from '../../state/session'
 import { AssistantBlock, ChatItemView, UserBubble } from './Messages'
+import { ToolDraftView } from './ToolCallView'
 
 interface Props {
   items: ChatItem[]
@@ -48,13 +49,12 @@ export function AgentConversation({ items, live, busy, pendingUser = [], emptyTe
         {pendingUser.map((text, i) => (
           <UserBubble key={`pending-${i}`} text={text} />
         ))}
-        {live.map((segment, i) =>
-          segment.kind === 'text' ? (
-            <AssistantBlock key={`live-${i}`} text={segment.content} reasoning={segment.reasoning} />
-          ) : (
-            <AssistantBlock key={`live-${i}`} text="" reasoning="" tools={[segment]} />
-          ),
-        )}
+        {live.map((segment, i) => {
+          if (segment.kind === 'text')
+            return <AssistantBlock key={`live-${i}`} text={segment.content} reasoning={segment.reasoning} />
+          if (segment.kind === 'draft') return <ToolDraftView key={`live-${i}`} name={segment.name} args={segment.args} />
+          return <AssistantBlock key={`live-${i}`} text="" reasoning="" tools={[segment]} />
+        })}
         {busy && live.length === 0 && <p className="animate-pulse text-sm text-neutral-500">Thinking…</p>}
         {children}
       </div>

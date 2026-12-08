@@ -46,7 +46,10 @@ server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
 - **Chat:** the main agent's conversation with collapsible reasoning,
   markdown, tool calls (diff-aware results), worker report cards, inline
   approve/deny cards for pending approvals, and a live stream of the current
-  turn. Enter sends, Shift+Enter inserts a newline, Stop interrupts the main
+  turn. A tool call shows up while its arguments stream (`llm.tool_delta`) as
+  a "writing arguments… (N chars)" card with the last 2,000 characters, and
+  becomes the normal tool card when it starts (the Trace view does the same).
+  Enter sends, Shift+Enter inserts a newline, Stop interrupts the main
   turn.
 - **Side panel tabs** (Left/Right arrows switch tabs):
 

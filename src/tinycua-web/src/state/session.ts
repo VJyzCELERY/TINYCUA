@@ -15,7 +15,19 @@ export interface LiveTool {
   result?: string
 }
 
-export type LiveSegment = LiveText | LiveTool
+/** A tool call whose arguments are still streaming (no `tool.started` yet). */
+export interface LiveToolDraft {
+  kind: 'draft'
+  /** Position of the call within its LLM response. */
+  index: number
+  /** Call id the later `tool.started` carries, when the provider sent one. */
+  id: string | null
+  name: string
+  /** Argument text received so far. */
+  args: string
+}
+
+export type LiveSegment = LiveText | LiveTool | LiveToolDraft
 
 export interface PendingApproval {
   id: string
@@ -119,8 +131,11 @@ function applyStatus(state: SessionState, id: string, payload: Record<string, un
   const hold = typeof payload.hold === 'boolean' ? payload.hold : current.hold
   const settled = isActive(status) ? state.settled : { ...state.settled, [id]: (state.settled[id] ?? 0) + 1 }
   const workerEnded = current.role === 'information_digester' && TERMINAL.has(status)
+  const live = state.live[id]
+  const drafts = !isActive(status) && live?.some((s) => s.kind === 'draft')
   return {
     ...state,
+    live: drafts ? { ...state.live, [id]: live.filter((s) => s.kind !== 'draft') } : state.live,
     workVersion: state.workVersion + (workerEnded ? 1 : 0),
     agents: { ...state.agents, [id]: { ...current, status, hold } },
     agentVersion: { ...state.agentVersion, [id]: (state.agentVersion[id] ?? 0) + 1 },
@@ -144,6 +159,26 @@ function applyDelta(state: SessionState, id: string, payload: Record<string, unk
   return setLive(state, id, [...head, next])
 }
 
+function applyToolDelta(state: SessionState, id: string, payload: Record<string, unknown>): SessionState {
+  const index = Number(payload.index ?? 0)
+  const delta = String(payload.delta ?? '')
+  const segments = state.live[id] ?? []
+  const at = segments.findIndex((s) => s.kind === 'draft' && s.index === index)
+  if (at < 0) {
+    const callId = typeof payload.id === 'string' && payload.id ? payload.id : null
+    const draft: LiveToolDraft = { kind: 'draft', index, id: callId, name: String(payload.name ?? 'tool'), args: delta }
+    return setLive(state, id, [...segments, draft])
+  }
+  const draft = segments[at] as LiveToolDraft
+  return setLive(state, id, segments.with(at, { ...draft, args: draft.args + delta }))
+}
+
+/** Position of the draft a started call replaces: same call id, else the first draft. */
+function draftFor(segments: LiveSegment[], callId: string): number {
+  const byId = segments.findIndex((s) => s.kind === 'draft' && s.id === callId)
+  return byId >= 0 ? byId : segments.findIndex((s) => s.kind === 'draft')
+}
+
 interface CallPayload {
   id?: string
   name?: string
@@ -156,19 +191,18 @@ function applyTool(state: SessionState, agentId: string, payload: Record<string,
   const segments = state.live[agentId] ?? []
   const found = segments.some((s) => s.kind === 'tool' && s.id === id)
   const result = done ? String(payload.result ?? '') : undefined
-  const live = found
-    ? segments.map((s) => (s.kind === 'tool' && s.id === id ? { ...s, result } : s))
-    : [
-        ...segments,
-        {
-          kind: 'tool' as const,
-          id,
-          name: String(call.name ?? 'tool'),
-          arguments: call.arguments,
-          ...(done ? { result } : {}),
-        },
-      ]
-  return setLive(state, agentId, live)
+  if (found) {
+    return setLive(state, agentId, segments.map((s) => (s.kind === 'tool' && s.id === id ? { ...s, result } : s)))
+  }
+  const tool: LiveTool = {
+    kind: 'tool',
+    id,
+    name: String(call.name ?? 'tool'),
+    arguments: call.arguments,
+    ...(done ? { result } : {}),
+  }
+  const draft = done ? -1 : draftFor(segments, id)
+  return setLive(state, agentId, draft < 0 ? [...segments, tool] : segments.with(draft, tool))
 }
 
 function addUsage(state: SessionState, id: string, payload: Record<string, unknown>) {
@@ -199,6 +233,8 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
       return agentId ? applyStatus(state, agentId, payload) : state
     case 'llm.delta':
       return agentId ? applyDelta(state, agentId, payload) : state
+    case 'llm.tool_delta':
+      return agentId ? applyToolDelta(state, agentId, payload) : state
     case 'tool.started':
       return agentId ? applyTool(state, agentId, payload, false) : state
     case 'tool.finished': {

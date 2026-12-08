@@ -118,6 +118,43 @@ describe('chat stream', () => {
     expect(state.changesVersion).toBe(1)
   })
 
+  test('streamed tool-call arguments build drafts that tool.started replaces', () => {
+    // Condition: two tool calls stream their arguments, then both start; the
+    // second has no provider call id, so its start carries a different id.
+    // Expected: drafts accumulate by index after the text; each tool.started
+    // replaces its draft in place (by id, else the first remaining draft).
+    let state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('llm.delta', { kind: 'content', delta: 'Writing' }, 'm1', null),
+      ev('llm.tool_delta', { index: 0, id: 'c1', name: 'write', delta: '' }, 'm1', null),
+      ev('llm.tool_delta', { index: 1, id: null, name: 'read', delta: '' }, 'm1', null),
+      ev('llm.tool_delta', { index: 0, id: 'c1', name: 'write', delta: '{"path":' }, 'm1', null),
+      ev('llm.tool_delta', { index: 1, id: null, name: 'read', delta: '{}' }, 'm1', null),
+      ev('llm.tool_delta', { index: 0, id: 'c1', name: 'write', delta: '"a"}' }, 'm1', null),
+    ])
+    expect(state.live.m1).toEqual([
+      { kind: 'text', content: 'Writing', reasoning: '' },
+      { kind: 'draft', index: 0, id: 'c1', name: 'write', args: '{"path":"a"}' },
+      { kind: 'draft', index: 1, id: null, name: 'read', args: '{}' },
+    ])
+    state = apply([ev('tool.started', { call: { id: 'c1', name: 'write', arguments: { path: 'a' } } })], state)
+    expect(state.live.m1[1]).toEqual({ kind: 'tool', id: 'c1', name: 'write', arguments: { path: 'a' } })
+    state = apply([ev('tool.started', { call: { id: 'u9', name: 'read', arguments: {} } })], state)
+    expect(state.live.m1.map((s) => s.kind)).toEqual(['text', 'tool', 'tool'])
+  })
+
+  test('drafts left when the agent stops running are dropped', () => {
+    // Condition: a tool call is streaming when the agent is cancelled.
+    // Expected: the draft disappears; streamed text stays.
+    const state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('llm.delta', { kind: 'content', delta: 'Hi' }, 'm1', null),
+      ev('llm.tool_delta', { index: 0, id: 'c1', name: 'write', delta: '{' }, 'm1', null),
+      ev('agent.status', { status: 'cancelled', hold: false }),
+    ])
+    expect(state.live.m1).toEqual([{ kind: 'text', content: 'Hi', reasoning: '' }])
+  })
+
   test('main settling bumps its settle counter and a sync clears the live buffer', () => {
     // Condition: main finishes its turn (status done), then the client resyncs.
     // Expected: settle counter increments once; synced clears live + pending.
