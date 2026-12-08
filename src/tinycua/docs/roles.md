@@ -163,7 +163,7 @@ Subagents other than the Digester have no supervision tools.
 | `list_agents()` | One line per agent in scope: id, role, status, title, parent, first 120 characters of the result. |
 | `read_transcript(agent_id, from_seq=0, to_seq=None)` | Numbered `#N role: text` lines; at most 200 lines per call. |
 | `search_transcripts(query, agent_ids=None)` | FTS5 keyword search (BM25 order) over in-scope transcripts, at most 30 hits. |
-| `ask_agent(agent_id, question)` | Resumes a finished (`done`, `failed` or `cancelled`) agent with the question as a new user message in its own transcript, waits, and returns its answer. A running, paused or interrupted agent returns an error suggesting `read_transcript`. |
+| `ask_agent(agent_id, question)` | Resumes a finished (`done`, `failed` or `cancelled`) agent with the question as a new user message in its own transcript, waits, and returns its answer. A running, paused or interrupted agent returns an error suggesting `read_transcript`. The main agent is never asked (resuming it would rebuild it without its worker tools and write into the user's chat); the Digester gets an error pointing to `read_transcript` and `search_transcripts`. |
 
 Out-of-scope ids return `error: no agent <id> in your scope`.
 

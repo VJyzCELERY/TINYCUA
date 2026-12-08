@@ -100,10 +100,19 @@ class _Supervisor:
         return "\n".join(lines) or "no matches"
 
     async def ask(self, agent_id: str, question: str) -> str:
-        """Resume a finished in-scope agent with a question; return its answer."""
+        """Resume a finished in-scope agent with a question; return its answer.
+
+        The main agent is refused: resuming it would rebuild it without its
+        worker tools and write the question into the user's chat.
+        """
         agent = await self.find(agent_id)
         if agent is None:
             return _out_of_scope(agent_id)
+        if agent["role"] == "main":
+            return (
+                f"error: {agent_id} is the main agent and cannot be asked; read its"
+                " conversation with read_transcript or search_transcripts"
+            )
         if self.host.live(agent_id) is not None or agent["status"] not in _FINISHED:
             return (
                 f"error: {agent_id} is {agent['status']}; read its transcript with"
@@ -174,7 +183,7 @@ def supervision_tools(
 
     @tool(name="ask_agent")
     async def ask_agent(agent_id: str, question: str) -> str:
-        """Ask a finished agent a follow-up question in its own session.
+        """Ask a finished agent (not the main agent) a follow-up question.
 
         Args:
             agent_id: Finished agent to ask.

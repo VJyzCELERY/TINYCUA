@@ -244,3 +244,22 @@ async def test_ask_agent_refuses_live_and_out_of_scope_agents(tree, script):
     out = await ask.invoke(agent_id=tree["stray"], question="?")
     assert out.startswith("error:")
     assert tree["specs"] == []
+
+
+async def test_ask_agent_refuses_the_main_agent(tree):
+    """Condition: a session-scope supervisor asks the finished main agent.
+
+    Expected: an error pointing to the transcript tools; main is not rebuilt
+    and its transcript is unchanged.
+    """
+    host = tree["host"]
+    before = await host.messages(tree["main"])
+    ask = _tools(tree, None)["ask_agent"]
+
+    out = await ask.invoke(agent_id=tree["main"], question="what did the user say?")
+
+    assert out.startswith("error:")
+    assert "read_transcript" in out
+    assert "search_transcripts" in out
+    assert tree["specs"] == []
+    assert await host.messages(tree["main"]) == before
