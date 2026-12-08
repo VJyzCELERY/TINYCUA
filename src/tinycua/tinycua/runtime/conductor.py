@@ -235,12 +235,33 @@ class Conductor:
         return None if any(r["id"] == wid for r in rows) else _NOT_YOURS.format(wid)
 
     async def _start(self, session_id: str, mid: str, goal: str) -> str:
+        if dup := await self._same_goal(session_id, mid, goal):
+            return (
+                f"error: worker {dup} already works on this goal; end your turn "
+                "and wait for its report (steer_worker adds instructions)"
+            )
         try:
             wid = await self.workers.start_worker(session_id, goal, mid)
         except ValueError as exc:
             return f"error: {exc}"
         self._watch(session_id, wid)
-        return f"started worker {wid}"
+        return (
+            f"started worker {wid}. It runs in the background and its report "
+            "arrives when it ends. Tell the user it started, then end your turn."
+        )
+
+    async def _same_goal(self, session_id: str, mid: str, goal: str) -> str | None:
+        """Return the id of main's active worker with the same goal, if any."""
+
+        def norm(text: str | None) -> str:
+            return " ".join((text or "").split()).casefold()
+
+        for r in await self._workers_of(session_id, mid):
+            if r["status"] in TERMINAL:
+                continue
+            if norm(await self.workers.store.current_goal(r["id"])) == norm(goal):
+                return r["id"]
+        return None
 
     async def _pause(self, session_id: str, mid: str, wid: str) -> str:
         if error := await self._not_yours(session_id, mid, wid):
@@ -254,6 +275,12 @@ class Conductor:
     ) -> str:
         if error := await self._not_yours(session_id, mid, wid):
             return error
+        row = await self.host.get(wid)
+        if row["status"] == "running" and not row["hold"]:
+            return (
+                f"error: worker {wid} is already running; wait for its report "
+                "or use steer_worker to add instructions"
+            )
 
         async def release(aid: str) -> bool:
             return await self.control.release(aid, message if aid == wid else None)

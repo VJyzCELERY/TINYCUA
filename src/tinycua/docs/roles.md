@@ -77,6 +77,11 @@ It uses the LLM gate's priority lane.
   worker), `cancel_worker(worker_id)` (the worker and every subagent of it
   that has not ended, running or not, also after a restart). They only act
   on workers this main agent started.
+- **Guards:** `start_worker` tells main to end its turn and wait for the
+  report, and refuses a goal that one of main's active workers already has
+  (whitespace and case ignored). `resume_worker` refuses a worker that is
+  running and not held (use `steer_worker`); an interrupt-paused worker
+  during main's turn can still be resumed.
 - **Context:** its system prompt ends with a `Workers:` list (id, status,
   held, title), rebuilt every turn; `list_workers` returns the same text.
   A worker that is not running in this process but has not ended (for

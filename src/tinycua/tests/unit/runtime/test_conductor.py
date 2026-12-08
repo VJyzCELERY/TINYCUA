@@ -440,3 +440,57 @@ async def test_status_marks_ended_worker_with_open_subagents(
     assert "dangling subagents" in text
     assert "Stale workers above" in text
     assert "Stale workers above" not in clean
+
+
+async def test_start_worker_refuses_duplicate_goal_and_says_to_wait(
+    runtime, script, conductor
+):
+    """Condition: main starts a worker, then starts one again with the same goal.
+
+    Expected: the first reply tells main to end its turn and wait for the report;
+    the second is refused, naming the running worker; only one worker exists.
+    """
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [
+        [
+            _call("start_worker", goal=GOAL),
+            _call("start_worker", goal=f"  {GOAL.upper()} "),
+            {"content": "started"},
+        ]
+    ]
+    script.turns["information_digester"] = [SLOW]
+    await conductor.send(sid, "go")
+    [worker] = await _workers(runtime)
+    first, second = await _tool_results(runtime["host"], await conductor.main_id(sid))
+    assert "end your turn" in str(first)
+    assert str(second).startswith("error:")
+    assert worker["id"] in str(second)
+    await conductor.drain()
+
+
+async def test_resume_worker_refuses_a_running_worker(
+    runtime, script, conductor, monkeypatch
+):
+    """Condition: in the turn that starts a worker, main calls resume_worker on it.
+
+    Expected: an error pointing to steer_worker; the worker keeps running and ends.
+    """
+    import tinycua.runtime.worker as worker_module
+
+    wid = "information_digester-fixed"
+    monkeypatch.setattr(worker_module, "new_agent_id", lambda _role: wid)
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [
+        [
+            _call("start_worker", goal=GOAL),
+            _call("resume_worker", worker_id=wid, message="go on"),
+            {"content": "started"},
+        ]
+    ]
+    script.turns["information_digester"] = [SLOW]
+    await conductor.send(sid, "go")
+    result = (await _tool_results(runtime["host"], await conductor.main_id(sid)))[-1]
+    assert str(result).startswith("error:")
+    assert "steer_worker" in str(result)
+    await conductor.drain()
+    assert (await runtime["host"].get(wid))["status"] == "done"
