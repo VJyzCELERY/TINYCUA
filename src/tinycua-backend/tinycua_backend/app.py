@@ -329,6 +329,7 @@ async def send_message(
         await rt.sessions.profile_for(session_id)
     except SessionError as exc:
         raise ApiError(409, "no_model_profile", str(exc)) from None
+    await rt.sessions.touch(session_id)
     reply = await rt.conductor.send(session_id, body.text)
     main_id = await rt.conductor.main_id(session_id)
     if not wait:

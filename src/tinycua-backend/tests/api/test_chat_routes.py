@@ -26,6 +26,21 @@ async def test_send_message_returns_main_reply(client, session, script):
     assert messages[-1]["role"] == "assistant"
 
 
+async def test_send_message_moves_session_to_top_of_list(client, session, tmp_path):
+    """Condition: a newer session exists; a message goes to the older one.
+
+    Expected: the older session's ``updated_at`` advances and it lists first.
+    """
+    newer = (await client.post("/api/sessions", json={"workdir": str(tmp_path)})).json()
+    assert (await client.get("/api/sessions")).json()[0]["id"] == newer["id"]
+
+    await client.post(f"/api/sessions/{session['id']}/messages", json={"text": "hi"})
+
+    listed = (await client.get("/api/sessions")).json()
+    assert listed[0]["id"] == session["id"]
+    assert listed[0]["updated_at"] > session["updated_at"]
+
+
 async def test_send_wait_returns_settled_tree_after_worker(client, session, script):
     """Condition: main starts a worker; its digester just answers.
 

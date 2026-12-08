@@ -109,7 +109,7 @@ Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /api/sessions` | | `[Session]`, most recently updated first |
+| `GET /api/sessions` | | `[Session]`, most recently updated first (sending a message updates `updated_at`) |
 | `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? ("ask")}` | `201` Session |
 | `GET /api/sessions/{id}` | | Session |
 | `PATCH /api/sessions/{id}` | `{"title"?, "model_profile_id"?, "approval_mode"?}` (`workdir` only if unchanged) | Session |
