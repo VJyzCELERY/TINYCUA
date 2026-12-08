@@ -82,6 +82,7 @@ async def test_open_renames_old_role_names(tmp_path):
             (f"{role}-1", role),
         )
     await database.execute("ALTER TABLE agent_runs DROP COLUMN task_id")
+    await database.execute("ALTER TABLE worker_goals DROP COLUMN summary")
     await database.execute("PRAGMA user_version = 2")
     await database.close()
     migrated = await Database.open(path)
@@ -114,10 +115,34 @@ async def test_open_adds_task_id_to_existing_agent_runs(tmp_path):
         " updated_at) VALUES ('main-1', 's', 'main', 'done', 0, 0)"
     )
     await database.execute("ALTER TABLE agent_runs DROP COLUMN task_id")
+    await database.execute("ALTER TABLE worker_goals DROP COLUMN summary")
     await database.execute("PRAGMA user_version = 3")
     await database.close()
     migrated = await Database.open(path)
     rows = await migrated.fetch_all("SELECT id, task_id FROM agent_runs")
     assert rows == [{"id": "main-1", "task_id": None}]
-    assert await migrated.schema_version() == 4
+    assert await migrated.schema_version() >= 4
+    await migrated.close()
+
+
+async def test_open_adds_summary_to_existing_worker_goals(tmp_path):
+    """Condition: a version-4 DB whose worker_goals has no summary column.
+
+    Expected: reopening adds an empty summary and keeps existing goal rows.
+    """
+    path = tmp_path / "t.db"
+    database = await Database.open(path)
+    await database.execute(
+        "INSERT INTO worker_goals(worker_id, version, content, created_at)"
+        " VALUES ('w1', 1, 'Build X. Check UI.', 0)"
+    )
+    await database.execute("ALTER TABLE worker_goals DROP COLUMN summary")
+    await database.execute("PRAGMA user_version = 4")
+    await database.close()
+    migrated = await Database.open(path)
+    rows = await migrated.fetch_all(
+        "SELECT worker_id, content, summary FROM worker_goals"
+    )
+    assert rows == [{"worker_id": "w1", "content": "Build X. Check UI.", "summary": ""}]
+    assert await migrated.schema_version() == 5
     await migrated.close()

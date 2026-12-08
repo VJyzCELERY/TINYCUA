@@ -3,9 +3,11 @@
 import pytest
 
 from tinycua.runtime.work import (
+    SUMMARY_MAX,
     WorkStore,
     brief_with_goal,
     fact_tools,
+    first_sentence,
     goal_tools,
     task_tools,
 )
@@ -128,17 +130,64 @@ async def test_update_task_rejects_invalid_updates(
 
 
 async def test_goal_tools_set_and_update(store):
-    """Condition: update before any goal, set, then update.
+    """Condition: update before any goal, set, then update, each with a summary.
     Expected: update refused first; short version confirmations after."""
     tools = _by_name(goal_tools(store, "w1"))
     assert set(tools) == {"set_goal", "update_goal"}
-    assert "set_goal" in await tools["update_goal"].invoke(content="x")
-    assert await tools["set_goal"].invoke(content="objective: A") == "goal v1 saved"
-    assert await tools["update_goal"].invoke(content="objective: B") == (
-        "goal v2 saved"
+    assert "set_goal" in await tools["update_goal"].invoke(content="x", summary="x")
+    assert await tools["set_goal"].invoke(
+        content="objective: A", summary="Build A."
+    ) == ("goal v1 saved")
+    assert await tools["update_goal"].invoke(
+        content="objective: B", summary="Build B."
+    ) == ("goal v2 saved")
+    assert await tools["set_goal"].invoke(content="", summary="s") == (
+        "error: goal is empty"
     )
-    assert await tools["set_goal"].invoke(content="") == "error: goal is empty"
     assert await store.current_goal("w1") == "objective: B"
+    assert await store.current_goal_summary("w1") == "Build B."
+
+
+@pytest.mark.parametrize("tool_name", ["set_goal", "update_goal"])
+@pytest.mark.parametrize(
+    ("summary", "error"),
+    [
+        ("  ", "error: goal summary is empty"),
+        ("x" * (SUMMARY_MAX + 1), "error: goal summary is longer than 200 chars"),
+    ],
+)
+async def test_goal_tools_reject_bad_summary(store, tool_name, summary, error):
+    """Condition: set_goal/update_goal with a blank or too-long summary.
+    Expected: an error string; the stored goal stays as it was."""
+    await store.set_goal("w1", "objective: A", "Build A.")
+    tools = _by_name(goal_tools(store, "w1"))
+    assert await tools[tool_name].invoke(content="objective: B", summary=summary) == (
+        error
+    )
+    assert await store.goal_version("w1") == 1
+    assert await store.current_goal_summary("w1") == "Build A."
+
+
+async def test_set_goal_without_summary_uses_first_sentence(store):
+    """Condition: a goal stored without a summary; and no goal at all.
+    Expected: the summary is the goal's first sentence; None without a goal."""
+    await store.set_goal("w1", "Build a notes app. Check UI is not broken.")
+    assert await store.current_goal_summary("w1") == "Build a notes app."
+    assert await store.current_goal_summary("w2") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Build X. Check UI.", "Build X."),
+        ("  Build X\nAcceptance: UI works", "Build X"),
+        ("x" * 300, "x" * SUMMARY_MAX),
+    ],
+)
+def test_first_sentence_splits_and_truncates(text, expected):
+    """Condition: sentence end, newline end, overlong single sentence.
+    Expected: the first sentence, at most SUMMARY_MAX chars."""
+    assert first_sentence(text) == expected
 
 
 async def test_fact_tools_record_and_list(store):
@@ -207,4 +256,13 @@ def test_brief_with_goal_puts_request_before_the_task():
     Expected: sections in order Goal, Request, Your task."""
     assert brief_with_goal("objective: A", "draft a plan", "build X") == (
         "Goal:\nobjective: A\n\nRequest:\nbuild X\n\nYour task:\ndraft a plan"
+    )
+
+
+def test_brief_with_goal_labels_a_summary():
+    """Condition: the goal given is the summary.
+    Expected: the summary label says the task below is the work."""
+    assert brief_with_goal("Build A.", "do task 1", summary=True) == (
+        "Goal (summary; your task below is what you do):\nBuild A.\n\n"
+        "Your task:\ndo task 1"
     )

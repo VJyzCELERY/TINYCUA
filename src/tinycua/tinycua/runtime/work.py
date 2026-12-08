@@ -1,8 +1,10 @@
 """Worker goal, facts and task list, plus the tools that edit them.
 
 The Information Digester distills what it learns into the worker's **goal** (free text:
-objective, constraints, acceptance notes, key facts). Every goal write is a new
-version; the latest is current and is injected into each subagent brief.
+objective, constraints, acceptance notes, key facts) plus a short **summary**
+(one or two sentences, at most ``SUMMARY_MAX`` chars). Every goal write is a new
+version; the latest is current. Planning roles get the full goal in their
+brief; task-focused roles get only the summary (see ``brief_with_goal``).
 Facts are short statements agents record with their source; tasks are the
 Information Digester-owned plan. Tool outputs stay short for small models, and invalid
 input comes back as ``error: ...`` text instead of an exception.
@@ -18,6 +20,8 @@ from tinycua.store.db import Database
 
 TASK_STATUSES = ("pending", "in_progress", "done", "failed", "skipped")
 _RESULT_WIDTH = 200
+SUMMARY_MAX = 200
+"""Longest goal summary, in characters."""
 
 
 def _required(value: str, what: str) -> str:
@@ -25,6 +29,29 @@ def _required(value: str, what: str) -> str:
     text = (value or "").strip()
     if not text:
         msg = f"{what} is empty"
+        raise ValueError(msg)
+    return text
+
+
+def first_sentence(text: str) -> str:
+    """Return the first sentence of ``text`` (up to ``. `` or a newline).
+
+    Args:
+        text: Goal text.
+
+    Returns:
+        The sentence, stripped and cut to ``SUMMARY_MAX`` chars.
+    """
+    line = (text or "").strip().split("\n", 1)[0]
+    head, dot, _ = line.partition(". ")
+    return (head + dot).strip()[:SUMMARY_MAX]
+
+
+def _summary(value: str) -> str:
+    """Return a stripped goal summary, raising ``ValueError`` if blank or long."""
+    text = _required(value, "goal summary")
+    if len(text) > SUMMARY_MAX:
+        msg = f"goal summary is longer than {SUMMARY_MAX} chars"
         raise ValueError(msg)
     return text
 
@@ -55,20 +82,25 @@ class WorkStore:
         """
         self.db = db
 
-    async def set_goal(self, worker_id: str, content: str) -> int:
+    async def set_goal(
+        self, worker_id: str, content: str, summary: str | None = None
+    ) -> int:
         """Store a new goal version for a worker.
 
         Args:
             worker_id: Worker the goal belongs to.
             content: Full goal text; replaces the previous version.
+            summary: Short summary; ``None`` uses the goal's first sentence.
 
         Returns:
             The new version number (1 for the first goal).
 
         Raises:
-            ValueError: If ``content`` is blank.
+            ValueError: If ``content`` is blank, or ``summary`` is blank or
+                longer than ``SUMMARY_MAX`` chars.
         """
         content = _required(content, "goal")
+        summary = first_sentence(content) if summary is None else _summary(summary)
         row = await self.db.fetch_one(
             "SELECT COALESCE(MAX(version), 0) + 1 FROM worker_goals"
             " WHERE worker_id = ?",
@@ -76,9 +108,9 @@ class WorkStore:
         )
         version = int(row[0])
         await self.db.execute(
-            "INSERT INTO worker_goals(worker_id, version, content, created_at)"
-            " VALUES (?, ?, ?, ?)",
-            (worker_id, version, content, time.time()),
+            "INSERT INTO worker_goals(worker_id, version, content, summary,"
+            " created_at) VALUES (?, ?, ?, ?, ?)",
+            (worker_id, version, content, summary, time.time()),
         )
         return version
 
@@ -90,6 +122,20 @@ class WorkStore:
             (worker_id,),
         )
         return row[0] if row else None
+
+    async def current_goal_summary(self, worker_id: str) -> str | None:
+        """Return the latest goal summary of a worker, or ``None`` if unset.
+
+        A goal stored before summaries existed falls back to its first sentence.
+        """
+        row = await self.db.fetch_one(
+            "SELECT content, summary FROM worker_goals WHERE worker_id = ?"
+            " ORDER BY version DESC LIMIT 1",
+            (worker_id,),
+        )
+        if row is None:
+            return None
+        return row["summary"] or first_sentence(row["content"])
 
     async def goal_version(self, worker_id: str) -> int | None:
         """Return the latest goal version of a worker, or ``None`` if unset."""
@@ -216,19 +262,27 @@ class WorkStore:
         )
 
 
-def brief_with_goal(goal: str | None, brief: str, request: str | None = None) -> str:
+def brief_with_goal(
+    goal: str | None,
+    brief: str,
+    request: str | None = None,
+    *,
+    summary: bool = False,
+) -> str:
     """Build a subagent's first user message: goal, request, then its task.
 
     Args:
-        goal: The worker's current goal, if any.
+        goal: The worker's current goal (or its summary), if any.
         brief: What this subagent should do (its role's assignment).
         request: Context from the requester, shown as information, not as the task.
+        summary: ``goal`` is the summary; label it so the task stays the work.
 
     Returns:
         The message text; empty goal or request sections are omitted.
     """
+    label = "Goal (summary; your task below is what you do)" if summary else "Goal"
     sections = [
-        f"Goal:\n{goal.strip()}" if goal and goal.strip() else "",
+        f"{label}:\n{goal.strip()}" if goal and goal.strip() else "",
         f"Request:\n{request.strip()}" if request and request.strip() else "",
         f"Your task:\n{brief}",
     ]
@@ -246,32 +300,36 @@ def goal_tools(store: WorkStore, worker_id: str) -> list[Tool]:
         The two tools.
     """
 
-    async def save(content: str) -> str:
+    async def save(content: str, summary: str) -> str:
         try:
-            version = await store.set_goal(worker_id, content)
+            version = await store.set_goal(worker_id, content, summary or "")
         except ValueError as exc:
             return f"error: {exc}"
         return f"goal v{version} saved"
 
     @tool(name="set_goal")
-    async def set_goal(content: str) -> str:
+    async def set_goal(content: str, summary: str) -> str:
         """Write the worker's goal: objective, constraints, acceptance, key facts.
 
         Args:
             content: The full goal text.
+            summary: One or two sentences: what the user wants, no acceptance
+                details (at most 200 chars).
         """
-        return await save(content)
+        return await save(content, summary)
 
     @tool(name="update_goal")
-    async def update_goal(content: str) -> str:
+    async def update_goal(content: str, summary: str) -> str:
         """Replace the goal with a revised full text (keeps old versions).
 
         Args:
             content: The full revised goal text.
+            summary: One or two sentences: what the user wants, no acceptance
+                details (at most 200 chars).
         """
         if await store.current_goal(worker_id) is None:
             return "error: no goal yet; use set_goal first"
-        return await save(content)
+        return await save(content, summary)
 
     return [set_goal, update_goal]
 
