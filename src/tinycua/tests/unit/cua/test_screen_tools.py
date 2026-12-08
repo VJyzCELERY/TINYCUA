@@ -82,17 +82,56 @@ async def test_capture_returns_png_and_stores_frame(tools, frames, bus, workdir)
     assert frames.latest("s1") == frames.path(frame_id)
 
 
-async def test_capture_of_a_window_is_a_crop_with_offset(tools, workdir):
+async def test_capture_of_a_window_is_a_zoomed_crop_with_offset(tools, workdir):
     """Condition: capture by window id; then an unknown id.
-    Expected: a 300x200 crop whose text states the (50, 60) offset; an error."""
+    Expected: the 300x200 window zoomed 4x to 1200x800, text states the (50, 60)
+    offset and the zoom; an error for the unknown id."""
     _, _, win = await launch_client(tools, workdir)
 
     text, img = _image(await call(tools, "screen_capture", window_id=win["id"]))
     missing = await call(tools, "screen_capture", window_id=0x7FFFFFF)
 
-    assert img.size == (300, 200)
+    assert img.size == (1200, 800)
+    assert img.getpixel((600, 400))[:3] == (255, 255, 255)
     assert "(50, 60)" in text
+    assert "zoomed 4x" in text
     assert "error" in missing
+
+
+async def test_capture_of_a_region_is_zoomed_for_detail(tools, workdir):
+    """Condition: capture a 100x100 region at (40, 50) holding the window corner.
+    Expected: a 400x400 image (zoom 4x): black outside the window, white inside;
+    text states the offset and zoom."""
+    await launch_client(tools, workdir)
+
+    text, img = _image(
+        await call(tools, "screen_capture", x=40, y=50, width=100, height=100)
+    )
+
+    assert img.size == (400, 400)
+    assert img.getpixel((10, 10))[:3] == (0, 0, 0)
+    assert img.getpixel((200, 200))[:3] == (255, 255, 255)
+    assert "(40, 50)" in text
+    assert "zoomed 4x" in text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"x": 10},
+        {"x": 0, "y": 0, "width": 0, "height": 10},
+        {"x": 1270, "y": 0, "width": 100, "height": 10},
+        {"window_id": 1, "x": 0, "y": 0, "width": 10, "height": 10},
+    ],
+)
+async def test_capture_region_rejects_bad_input(tools, workdir, args):
+    """Condition: partial region, empty size, off-screen region, window plus region.
+    Expected: an error result, no image."""
+    await launch_client(tools, workdir)
+
+    result = await call(tools, "screen_capture", **args)
+
+    assert "error" in result
 
 
 async def test_click_reaches_app_and_returns_frame(tools, workdir):

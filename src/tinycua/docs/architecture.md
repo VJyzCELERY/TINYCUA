@@ -41,7 +41,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
 | `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
 | `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
-| Screen tools | `cua/tools.py`, `cua/screen.py` | One shared screen per session. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because apps act outside the sandbox. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. |
+| Screen tools | `cua/tools.py`, `cua/screen.py` | One shared screen per session. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because apps act outside the sandbox. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
 
 ### Sandbox
 

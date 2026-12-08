@@ -35,6 +35,7 @@ ACT_TOOLS = frozenset(
 _SETTLE = 0.3
 _MAX_TEXT = 2000
 _MAX_SCROLL = 50
+_MAX_ZOOM = 4
 
 
 @dataclass
@@ -53,12 +54,18 @@ class _Screen:
         except (DisplayError, ValueError, xerror.XError) as exc:
             return {"error": str(exc)}
 
-    async def capture(self, window_id: int | None = None) -> dict:
-        """Capture the screen (stored as a frame) or crop one window."""
+    async def capture(
+        self, window_id: int | None = None, region: _Region | None = None
+    ) -> dict:
+        """Capture the screen (stored as a frame), or a zoomed window or region."""
+        if window_id is not None and region is not None:
+            raise ValueError("give window_id or a region, not both")
         conn = (await self.manager.ensure(self.session_id)).conn
         img = screen.grab(conn)
         if window_id is not None:
             return self._window(conn, img, window_id)
+        if region is not None:
+            return _zoomed(img, region.box(img.size), "region")
         frame_id = await self.frames.save(self.session_id, _png(img), *img.size)
         full = conn.screen()
         text = (
@@ -77,13 +84,7 @@ class _Screen:
         box = [max(0, min(v, lim)) for v, lim in zip(box, img.size * 2, strict=True)]
         if box[2] <= box[0] or box[3] <= box[1]:
             raise ValueError(f"window {window_id} is off screen")
-        crop = img.crop(tuple(box))
-        text = (
-            f"Window {window_id} as a {crop.width}x{crop.height} image at offset"
-            f" ({box[0]}, {box[1]}) of the {img.width}x{img.height} screen image."
-            " Add the offset for screen_click and screen_scroll coordinates."
-        )
-        return _image_result(text, crop, f"window-{window_id}.png")
+        return _zoomed(img, tuple(box), f"window-{window_id}")
 
     async def windows(self) -> dict:
         """List top-level windows."""
@@ -147,6 +148,65 @@ def _png(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
+@dataclass
+class _Region:
+    """A capture region in screen-image pixels."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+    @classmethod
+    def of(
+        cls, x: int | None, y: int | None, w: int | None, h: int | None
+    ) -> _Region | None:
+        """Return a region, None when all parts are omitted.
+
+        Raises:
+            ValueError: If only some parts are given.
+        """
+        parts = (x, y, w, h)
+        if all(v is None for v in parts):
+            return None
+        if any(v is None for v in parts):
+            raise ValueError("a region needs x, y, width and height")
+        return cls(*parts)
+
+    def box(self, size: tuple[int, int]) -> tuple[int, int, int, int]:
+        """Return the crop box inside an image of ``size``.
+
+        Raises:
+            ValueError: If the region is empty or not fully on the image.
+        """
+        right, bottom = self.x + self.width, self.y + self.height
+        if self.width <= 0 or self.height <= 0:
+            raise ValueError("region width and height must be positive")
+        if self.x < 0 or self.y < 0 or right > size[0] or bottom > size[1]:
+            raise ValueError(f"region is outside the {size[0]}x{size[1]} screen image")
+        return self.x, self.y, right, bottom
+
+
+def _zoomed(img: Image.Image, box: tuple[int, int, int, int], name: str) -> dict:
+    """Crop ``box`` and enlarge it by a whole factor (max 4x) within the image size.
+
+    A bigger image gives a vision model more detail on a small area.
+    """
+    crop = img.crop(box)
+    fit = min(img.width // crop.width, img.height // crop.height)
+    zoom = max(1, min(_MAX_ZOOM, fit))
+    if zoom > 1:
+        size = (crop.width * zoom, crop.height * zoom)
+        crop = crop.resize(size, Image.Resampling.LANCZOS)
+    label = name.replace("-", " ").capitalize()
+    text = (
+        f"{label} at offset ({box[0]}, {box[1]}) of the {img.width}x{img.height}"
+        f" screen image, zoomed {zoom}x to a {crop.width}x{crop.height} image."
+        f" For screen_click and screen_scroll use offset + image pixel / {zoom}."
+    )
+    return _image_result(text, crop, f"{name}.png")
+
+
 def _image_result(text: str, img: Image.Image, name: str) -> dict:
     """Build the text + PNG content parts the SDK sends to the model."""
     attachment = FileAttachment.from_bytes(_png(img), "image/png", name)
@@ -185,14 +245,30 @@ def screen_tools(
 
 def _view_tools(s: _Screen) -> list[Tool]:
     @tool(name="screen_capture")
-    async def screen_capture(window_id: int | None = None) -> dict:
+    async def screen_capture(
+        window_id: int | None = None,
+        x: int | None = None,
+        y: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> dict:
         """Take a screenshot of the virtual display (PNG, max 1280 px wide).
 
+        A window or region is zoomed in (up to 4x) to show small details;
+        capture the whole screen first, then zoom into the part to check.
+
         Args:
-            window_id: Crop to this window id from screen_windows; omit for
-                the whole screen.
+            window_id: Crop to this window id from screen_windows.
+            x: Region left, in pixels of the whole-screen image.
+            y: Region top, in pixels of the whole-screen image.
+            width: Region width in pixels.
+            height: Region height in pixels.
         """
-        return await s.run(s.capture(window_id))
+
+        async def body() -> dict:
+            return await s.capture(window_id, _Region.of(x, y, width, height))
+
+        return await s.run(body())
 
     @tool(name="screen_windows")
     async def screen_windows() -> dict:
