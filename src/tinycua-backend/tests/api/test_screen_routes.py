@@ -2,6 +2,8 @@
 
 import os
 
+from tinycua.runtime.app import Runtime
+
 from tinycua_backend.app import _sweep_once
 
 PNG = b"\x89PNG\r\n\x1a\nfake"
@@ -44,17 +46,22 @@ async def test_delete_session_stops_its_display(client, session, app):
     assert stopped == [session["id"]]
 
 
-async def test_retention_sweeps_old_frames(app, data_dir):
+async def test_retention_sweeps_old_frames(tmp_path):
     """Condition: an expired frames directory of a past session.
 
-    Expected: the sweep removes it like sandboxes and outputs.
+    Expected: the sweep removes it like sandboxes and outputs. Uses its own
+    runtime so the app's startup sweep cannot race with this one.
     """
-    old = data_dir / "frames" / "gone-session"
-    old.mkdir(parents=True)
-    (old / "frm-1.png").write_bytes(PNG)
-    os.utime(old / "frm-1.png", (0, 0))
-    os.utime(old, (0, 0))
+    rt = await Runtime.open(tmp_path / "data")
+    try:
+        old = rt.data_dir / "frames" / "gone-session"
+        old.mkdir(parents=True)
+        (old / "frm-1.png").write_bytes(PNG)
+        os.utime(old / "frm-1.png", (0, 0))
+        os.utime(old, (0, 0))
 
-    await _sweep_once(app.state.runtime)
+        await _sweep_once(rt)
 
-    assert not old.exists()
+        assert not old.exists()
+    finally:
+        await rt.close()

@@ -30,7 +30,8 @@ async def test_send_wait_returns_settled_tree_after_worker(client, session, scri
     """Condition: main starts a worker; its digester just answers.
 
     Expected: ``wait=true`` returns the report-turn reply, status settled and
-    the agent tree (main + digester, both done).
+    the agent tree (main + digester, both done) with each agent's sandbox dir
+    (none for main, which works in the session dir).
     """
     script.queue["main"] = [
         [call("start_worker", goal="make hello.txt"), {"content": "Working."}],
@@ -51,6 +52,10 @@ async def test_send_wait_returns_settled_tree_after_worker(client, session, scri
     assert roles["digester"]["parent_id"] == body["main_id"]
     assert all(a["status"] == "done" for a in body["agents"])
     assert isinstance(roles["main"]["hold"], bool)
+    assert roles["main"]["sandbox_dir"] is None
+    assert roles["digester"]["sandbox_dir"].endswith(
+        f"/sandboxes/{roles['digester']['id']}/upper"
+    )
     listed = (await client.get(f"/api/sessions/{session['id']}/agents")).json()
     assert [a["id"] for a in listed] == [a["id"] for a in body["agents"]]
 
