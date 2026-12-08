@@ -1,0 +1,79 @@
+import { useState, type Dispatch } from 'react'
+import { api, errorMessage } from '../../api/client'
+import type { AgentSummary } from '../../api/types'
+import { agentTree, isActive, type AgentNode, type SessionAction, type SessionState } from '../../state/session'
+import { StatusBadge } from '../StatusBadge'
+
+interface Props {
+  state: SessionState
+  dispatch: Dispatch<SessionAction>
+  selectedId: string | null
+  onSelect: (id: string) => void
+}
+
+const TERMINAL = new Set(['done', 'failed', 'cancelled'])
+
+/** Live agent tree with status, hold indicator and pause/resume/cancel. */
+export function AgentsPanel({ state, dispatch, selectedId, onSelect }: Props) {
+  const [error, setError] = useState<string | null>(null)
+  const tree = agentTree(state.agentOrder.map((id) => state.agents[id]))
+
+  function control(agent: AgentSummary, action: 'pause' | 'resume' | 'cancel') {
+    setError(null)
+    api.controlAgent(agent.id, action).then(
+      (row) => dispatch({ type: 'agents', agents: [row] }),
+      (e: unknown) => setError(errorMessage(e)),
+    )
+  }
+
+  function renderNode(node: AgentNode) {
+    const { agent } = node
+    const ended = TERMINAL.has(agent.status)
+    const canResume = agent.hold || agent.status === 'paused' || agent.status === 'interrupted'
+    return (
+      <li key={agent.id}>
+        <div
+          className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${selectedId === agent.id ? 'bg-neutral-200 dark:bg-neutral-800' : ''}`}
+        >
+          <button
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            onClick={() => onSelect(agent.id)}
+            aria-current={selectedId === agent.id}
+            title="Show trace"
+          >
+            <span className="font-medium">{agent.role}</span>
+            <span className="truncate text-xs text-neutral-500">{agent.title}</span>
+          </button>
+          {agent.hold && <span className="text-xs text-amber-600 dark:text-amber-400">held</span>}
+          <StatusBadge status={agent.status} />
+          {agent.role !== 'main' && !ended && (
+            <span className="flex gap-1">
+              {canResume ? (
+                <button className="btn btn-xs" onClick={() => control(agent, 'resume')} aria-label={`Resume ${agent.role}`}>
+                  Resume
+                </button>
+              ) : (
+                <button className="btn btn-xs" onClick={() => control(agent, 'pause')} aria-label={`Pause ${agent.role}`} disabled={!isActive(agent.status)}>
+                  Pause
+                </button>
+              )}
+              <button className="btn btn-xs btn-danger" onClick={() => control(agent, 'cancel')} aria-label={`Cancel ${agent.role}`}>
+                Cancel
+              </button>
+            </span>
+          )}
+        </div>
+        {node.children.length > 0 && (
+          <ul className="ml-4 border-l border-neutral-300 pl-2 dark:border-neutral-700">{node.children.map(renderNode)}</ul>
+        )}
+      </li>
+    )
+  }
+
+  return (
+    <div className="space-y-2 p-3 text-sm">
+      {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
+      {tree.length === 0 ? <p className="text-neutral-500">No agents yet.</p> : <ul>{tree.map(renderNode)}</ul>}
+    </div>
+  )
+}

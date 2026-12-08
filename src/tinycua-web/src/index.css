@@ -1,1 +1,115 @@
 @import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  :root.dark {
+    color-scheme: dark;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-sky-500);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center gap-1 rounded-lg border border-neutral-300 px-3 py-1.5 text-sm hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800;
+  }
+  .btn-xs {
+    @apply px-2 py-0.5 text-xs;
+  }
+  .btn-ghost {
+    @apply border-transparent;
+  }
+  .btn-active {
+    @apply bg-neutral-200 dark:bg-neutral-800;
+  }
+  .btn-primary {
+    @apply border-transparent bg-neutral-900 text-white hover:bg-neutral-700 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300;
+  }
+  .btn-danger {
+    @apply border-red-500/50 text-red-700 hover:bg-red-500/10 dark:text-red-300 dark:hover:bg-red-500/10;
+  }
+  .input {
+    @apply w-full rounded-lg border border-neutral-300 bg-transparent px-2 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-900;
+  }
+  .card {
+    @apply rounded-xl border border-neutral-200 dark:border-neutral-800;
+  }
+  .label {
+    @apply text-xs font-medium uppercase tracking-wide text-neutral-500;
+  }
+  .code-block {
+    @apply max-h-96 overflow-auto rounded-lg bg-neutral-100 p-2 font-mono text-xs whitespace-pre-wrap break-words dark:bg-neutral-900;
+  }
+}
+
+.markdown {
+  @apply space-y-3 leading-relaxed break-words;
+}
+.markdown pre {
+  @apply overflow-x-auto rounded-lg bg-neutral-100 p-3 text-sm dark:bg-neutral-900;
+}
+.markdown :not(pre) > code {
+  @apply rounded bg-neutral-100 px-1 font-mono text-[0.9em] dark:bg-neutral-800;
+}
+.markdown ul {
+  @apply list-disc pl-6;
+}
+.markdown ol {
+  @apply list-decimal pl-6;
+}
+.markdown a {
+  @apply text-sky-600 underline dark:text-sky-400;
+}
+.markdown h1 {
+  @apply text-xl font-semibold;
+}
+.markdown h2 {
+  @apply text-lg font-semibold;
+}
+.markdown h3 {
+  @apply font-semibold;
+}
+.markdown blockquote {
+  @apply border-l-4 border-neutral-300 pl-3 text-neutral-600 dark:border-neutral-700 dark:text-neutral-400;
+}
+.markdown table {
+  @apply border-collapse text-sm;
+}
+.markdown th,
+.markdown td {
+  @apply border border-neutral-300 px-2 py-1 dark:border-neutral-700;
+}
+
+/* highlight.js tokens (light / dark) */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in {
+  @apply text-purple-700 dark:text-purple-300;
+}
+.hljs-string,
+.hljs-attr,
+.hljs-addition {
+  @apply text-green-700 dark:text-green-300;
+}
+.hljs-number,
+.hljs-literal {
+  @apply text-orange-700 dark:text-orange-300;
+}
+.hljs-comment,
+.hljs-quote {
+  @apply text-neutral-500 italic;
+}
+.hljs-title,
+.hljs-section,
+.hljs-function {
+  @apply text-sky-700 dark:text-sky-300;
+}
+.hljs-deletion {
+  @apply text-red-700 dark:text-red-300;
+}
