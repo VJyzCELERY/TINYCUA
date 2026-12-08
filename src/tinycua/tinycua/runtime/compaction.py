@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from tinycua.runtime.memory import set_pin
 from tinycua.store.db import Database
 
 _IMAGE_TOKENS = 800
@@ -108,12 +109,7 @@ class Compactor:
 
     async def pin(self, scope_id: str, key: str, text: str, *, source: str) -> None:
         """Set a standing instruction shown in every summary for ``scope_id``."""
-        await self._db.execute(
-            "INSERT INTO pins(scope_id, key, text, source, created_at)"
-            " VALUES (?, ?, ?, ?, ?) ON CONFLICT(scope_id, key)"
-            " DO UPDATE SET text = excluded.text, source = excluded.source",
-            (scope_id, key, text, source, time.time()),
-        )
+        await set_pin(self._db, scope_id, key, text, source)
 
     async def _summary(
         self, agent_run_id: str, compacted: list[dict], transcript_lines: int
