@@ -159,6 +159,7 @@ writes the session workdir. Build the tree from `parent_id`.
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/sessions/{id}/export?format=json\|jsonl` | | Download. `json`: `{"session", "agents": [agent with "messages" and "children"]}`. `jsonl`: one message per line with `agent_id`, `agent_role`, `parent_id`. |
+| `GET /api/sessions/{id}/work` | | `[{"worker_id", "title", "status", "goal", "goal_version", "tasks": [{"id", "parent_id", "title", "description", "status", "result"}], "facts": [{"id", "agent_run_id", "statement", "source", "created_at"}]}]`, one per worker in creation order; `goal`/`goal_version` are `null` before a goal is set |
 | `GET /api/sessions/{id}/changes` | | `[{"id", "agent_run_id", "path", "diff", "created_at", "reverted_at"}]`, newest first |
 | `POST /api/changes/{id}/revert` | | The change row; `409` if already reverted or the file changed since |
 | `GET /api/sessions/{id}/approvals?status=pending\|approved\|denied` | | `[{"id", "agent_run_id", "tool_name", "args", "status", "created_at"}]`, oldest first |

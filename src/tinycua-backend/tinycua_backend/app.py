@@ -27,6 +27,7 @@ from tinycua.runtime.agents import AgentFactory, default_agent_factory
 from tinycua.runtime.app import Runtime
 from tinycua.runtime.changes import ChangeError
 from tinycua.runtime.sessions import SessionError
+from tinycua.runtime.work import WorkStore
 
 from tinycua_backend.models import (
     DEFAULT_SETTINGS,
@@ -378,6 +379,31 @@ async def list_agents(session_id: str, request: Request) -> list[dict[str, Any]]
     rt = _rt(request)
     await _session(rt, session_id)
     return [_agent_summary(r) for r in await rt.host.list(session_id)]
+
+
+async def _worker_work(store: WorkStore, row: dict[str, Any]) -> dict[str, Any]:
+    wid = row["id"]
+    return {
+        "worker_id": wid,
+        "title": row["title"],
+        "status": row["status"],
+        "goal": await store.current_goal(wid),
+        "goal_version": await store.goal_version(wid),
+        "tasks": await store.list_tasks(wid),
+        "facts": await store.list_facts(wid),
+    }
+
+
+@sessions.get("/{session_id}/work")
+async def session_work(session_id: str, request: Request) -> list[dict[str, Any]]:
+    """Return each worker's goal, task list and facts, in creation order."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    return [
+        await _worker_work(rt.workers.store, row)
+        for row in await rt.host.list(session_id)
+        if row["role"] == "information_digester"
+    ]
 
 
 agents = APIRouter(prefix="/api")

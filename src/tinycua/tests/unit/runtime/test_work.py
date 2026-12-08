@@ -22,11 +22,14 @@ def _by_name(tools):
 
 async def test_set_goal_versions_and_current_goal_returns_latest(store):
     """Condition: two goal writes for w1, none for w2.
-    Expected: versions 1 and 2; latest content current; w2 has no goal."""
+    Expected: versions 1 and 2; latest content and version current; w2 has
+    no goal and no version."""
     assert await store.set_goal("w1", "objective: A") == 1
     assert await store.set_goal("w1", "objective: B") == 2
     assert await store.current_goal("w1") == "objective: B"
+    assert await store.goal_version("w1") == 2
     assert await store.current_goal("w2") is None
+    assert await store.goal_version("w2") is None
 
 
 async def test_set_goal_rejects_blank_content(store):

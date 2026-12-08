@@ -91,6 +91,14 @@ class WorkStore:
         )
         return row[0] if row else None
 
+    async def goal_version(self, worker_id: str) -> int | None:
+        """Return the latest goal version of a worker, or ``None`` if unset."""
+        row = await self.db.fetch_one(
+            "SELECT MAX(version) FROM worker_goals WHERE worker_id = ?",
+            (worker_id,),
+        )
+        return row[0]
+
     async def record_fact(
         self,
         worker_id: str,
