@@ -2,6 +2,7 @@ import asyncio
 import json
 
 from tinycua_sdk import tool
+from tinycua_sdk.testing import ScriptedLLMClient
 
 from tinycua.runtime.agents import AgentSpec
 
@@ -53,6 +54,72 @@ async def test_agent_run_persists_transcript_status_and_events(runtime, script):
         types
     )
     assert "llm.delta" not in types
+
+
+class _ToolStreamingClient(ScriptedLLMClient):
+    """Scripted client that streams each tool call's arguments in 10-char chunks."""
+
+    async def _stream(self, turn):
+        async for event in super()._stream(turn):
+            if event["type"] == "tool_call.ready":
+                item, args = {"id": f"item-{event['id']}"}, event["arguments"]
+                yield {
+                    "type": "response.output_item.added",
+                    **item,
+                    "call_id": event["id"],
+                    "name": event["name"],
+                }
+                for i in range(0, len(args), 10):
+                    yield {
+                        "type": "response.function_call_arguments.delta",
+                        **item,
+                        "arguments": args[i : i + 10],
+                    }
+                yield {**event, "type": "response.function_call_arguments.done"}
+            yield event
+
+
+async def test_tool_call_arguments_stream_as_coalesced_ephemeral_deltas(
+    runtime, script
+):
+    """Condition: two tool calls whose arguments stream in many small chunks.
+
+    Expected: per call, one ``llm.tool_delta`` start (name, call id, empty delta)
+    then fewer, coalesced deltas that rebuild the arguments; none persisted.
+    """
+    host, bus, sid = runtime["host"], runtime["bus"], runtime["session"]["id"]
+    script.client_type = _ToolStreamingClient
+    calls = [
+        {"id": "c1", "name": "echo", "arguments": {"text": "x" * 500}},
+        {"id": "c2", "name": "echo", "arguments": {"text": "y"}},
+    ]
+    script.turns["main"] = [{"tool_calls": calls}, {"content": "final"}]
+    seen = []
+
+    async def collect():
+        async for event in bus.subscribe(sid):
+            seen.append(event)
+
+    task = asyncio.create_task(collect())
+    await asyncio.sleep(0)
+    aid = await host.create(sid, "main")
+    await host.start(aid, AgentSpec("main", "sys", [echo]), [])
+    await host.wait(aid)
+    await asyncio.sleep(0.05)
+    task.cancel()
+    deltas = [e for e in seen if e["type"] == "llm.tool_delta"]
+    assert {(e["seq"], e["agent_run_id"]) for e in deltas} == {(None, aid)}
+    for index, call in enumerate(calls):
+        mine = [e["payload"] for e in deltas if e["payload"]["index"] == index]
+        assert mine[0] == {
+            "index": index,
+            "id": call["id"],
+            "name": "echo",
+            "delta": "",
+        }
+        assert "".join(p["delta"] for p in mine) == json.dumps(call["arguments"])
+    assert len(deltas) < 10  # 54 chunks in, coalesced out
+    assert "llm.tool_delta" not in await _events(runtime["db"])
 
 
 async def test_restart_continues_conversation_from_store(runtime, script):

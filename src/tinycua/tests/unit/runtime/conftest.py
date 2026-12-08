@@ -18,6 +18,7 @@ class Script:
         self.turns = {}
         self.queue = {}
         self.clients = []
+        self.client_type = ScriptedLLMClient
 
     def factory(self, spec, model):
         queued = self.queue.get(spec.role)
@@ -27,6 +28,8 @@ class Script:
             instructions=spec.instructions,
             tools=spec.tools,
         )
+        if self.client_type is not ScriptedLLMClient:
+            agent._llm_client = self.client_type(agent._llm_client._turns)
         self.clients.append(agent._llm_client)
         return agent
 

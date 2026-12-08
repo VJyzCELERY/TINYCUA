@@ -194,8 +194,8 @@ data: {"seq": null, ..., "type": "llm.delta", "payload": {"kind": "content", "de
 : keep-alive
 ```
 
-- Persisted events carry `id: <seq>`; ephemeral `llm.delta` events have no
-  `id:` and are never replayed.
+- Persisted events carry `id: <seq>`; ephemeral `llm.delta` and
+  `llm.tool_delta` events have no `id:` and are never replayed.
 - Persisted events after `since` (default 0, i.e. all) are replayed first,
   then live events follow. A numeric `Last-Event-ID` header overrides
   `since`, so browsers resume where they stopped.

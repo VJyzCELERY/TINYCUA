@@ -20,7 +20,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 |---|---|---|
 | `AgentRun`, `LoopHooks` | `tinycua_sdk/agent/run.py` | One controllable agent conversation as a background task. Pauses and applies steer messages at checkpoints between turns. Hooks: `llm_slot`, `before_llm`, `before_tool`, `after_tool`, `on_event`, `on_turn_end`. Safety stops: `no_progress` (the same tool calls repeated) and `max_iterations`. |
 | `AgentHost`, `AgentSpec` | `runtime/agents.py` | Every agent is one `agent_runs` row. `start` loads the stored history, appends new messages and runs an `AgentRun` whose hooks persist each turn, publish events, take an LLM gate slot and apply the approval guard. Also `pause`/`resume`/`steer`/`cancel`/`wait`/`recover`. The LLM turn cap per start is `AgentSpec.max_iterations` or, when unset, `AgentHost.max_iterations` from the `max_iterations` setting (default 50; `0` = no limit, run as `sys.maxsize` turns because the SDK has no unlimited value). |
-| `EventBus` | `runtime/events.py` | Persists an event (assigning `seq`), then broadcasts it to subscribers. Ephemeral events (`llm.delta`) are broadcast with `seq = null` and never replayed. `subscribe(since)` replays and then follows live without duplicates. |
+| `EventBus` | `runtime/events.py` | Persists an event (assigning `seq`), then broadcasts it to subscribers. Ephemeral events (`llm.delta`, `llm.tool_delta`) are broadcast with `seq = null` and never replayed. `subscribe(since)` replays and then follows live without duplicates. |
 | `LLMGate` | `runtime/gate.py` | Live-resizable FIFO semaphore around every LLM call (`max_parallel_llm`, default 1). The main agent uses a priority lane that is served first. |
 | `Compactor` | `runtime/compaction.py` | Deterministic, no-LLM compaction in the style of VCC (see below). Installed as `host.view_builder`. |
 | Memory tools | `runtime/memory.py` | `recall`, `pin`, `mark` for every agent; transcript search over FTS5 (`messages_fts`). |
@@ -332,6 +332,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `agent.created` | The full `agent_runs` row | `AgentHost.create` |
 | `agent.status` | `{"status", "hold"}` (`hold` is a bool) | every status change |
 | `llm.delta` | `{"kind": "content" \| "reasoning", "delta"}`; ephemeral, `seq` is `null` | model streaming |
+| `llm.tool_delta` | `{"index", "id", "name", "delta"}`; ephemeral, `seq` is `null`. `index` counts tool calls within one LLM call (from 0); `id` is the call id that `tool.started` will carry (`null` if the provider sends none). The first event per call has `delta: ""`; later ones carry argument text, coalesced to at most one event per 100 ms or 200 characters and flushed when the arguments end | model streaming a tool call |
 | `llm.usage` | `{"input_tokens", "output_tokens", "total_tokens"}` | after each LLM call |
 | `tool.started` | `{"call": {"id", "name", "arguments"}}` | before a tool runs |
 | `tool.finished` | `{"call": {...}, "result"}`; `result` is a string cut to 4,000 characters (non-string results are `repr`'d) | after a tool runs |

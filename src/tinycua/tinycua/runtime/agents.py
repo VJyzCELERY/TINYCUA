@@ -39,6 +39,13 @@ _RESULT_PREVIEW = 4000
 _SAFETY_STOPS = ("no_progress", "max_iterations")
 DEFAULT_MAX_ITERATIONS = 50
 """LLM turns per agent start unless the ``max_iterations`` setting says otherwise."""
+_TOOL_DELTA_INTERVAL = 0.1
+_TOOL_DELTA_CHARS = 200
+_TOOL_ARGS_END = (
+    "response.function_call_arguments.done",
+    "tool_call.ready",
+    "response.completed",
+)
 
 
 def _turn_cap(spec_cap: int | None, host_cap: int) -> int:
@@ -88,6 +95,9 @@ class _HostHooks(LoopHooks):
     ) -> None:
         self.host, self.session_id, self.spec = host, session_id, spec
         self.persisted = persisted
+        self._tool_calls: list[tuple[str, dict[str, Any]]] = []
+        self._pending: dict[str, Any] | None = None
+        self._flushed_at = 0.0
 
     def llm_slot(self, ctx: RunContext) -> AbstractAsyncContextManager[Any]:  # noqa: ARG002
         return self.host.gate.slot(priority=self.spec.priority)
@@ -131,7 +141,59 @@ class _HostHooks(LoopHooks):
             await self.host.bus.publish(
                 self.session_id, kind, _event_body(event), agent_run_id=aid
             )
+        await self._tool_stream_event(aid, kind, event)
         await self._status_event(ctx, kind, event)
+
+    async def _tool_stream_event(self, aid: str, kind: str, event: dict) -> None:
+        """Publish streaming tool-call arguments as coalesced ``llm.tool_delta``.
+
+        A call's start is sent at once (empty ``delta``); argument chunks are
+        buffered and sent at most every ``_TOOL_DELTA_INTERVAL`` seconds, once
+        ``_TOOL_DELTA_CHARS`` are buffered, or when the arguments end.
+        """
+        if kind == "response.created":
+            self._tool_calls = []
+        elif kind == "response.output_item.added":
+            await self._flush_tool_delta(aid)
+            call = {
+                "index": len(self._tool_calls),
+                "id": event.get("call_id") or event.get("id") or None,
+                "name": event.get("name", ""),
+            }
+            self._tool_calls.append((event.get("id", ""), call))
+            await self._publish_tool_delta(aid, {**call, "delta": ""})
+        elif kind == "response.function_call_arguments.delta":
+            await self._buffer_tool_delta(aid, event)
+        elif kind in _TOOL_ARGS_END:
+            await self._flush_tool_delta(aid)
+
+    async def _buffer_tool_delta(self, aid: str, event: dict) -> None:
+        if not self._tool_calls:
+            return
+        item = event.get("id", "")
+        call = next(
+            (c for i, c in reversed(self._tool_calls) if item and i == item),
+            self._tool_calls[-1][1],
+        )
+        if self._pending is not None and self._pending["index"] != call["index"]:
+            await self._flush_tool_delta(aid)
+        if self._pending is None:
+            self._pending = {**call, "delta": ""}
+        self._pending["delta"] += event.get("arguments", "")
+        due = time.monotonic() - self._flushed_at >= _TOOL_DELTA_INTERVAL
+        if due or len(self._pending["delta"]) >= _TOOL_DELTA_CHARS:
+            await self._flush_tool_delta(aid)
+
+    async def _flush_tool_delta(self, aid: str) -> None:
+        pending, self._pending = self._pending, None
+        if pending and pending["delta"]:
+            self._flushed_at = time.monotonic()
+            await self._publish_tool_delta(aid, pending)
+
+    async def _publish_tool_delta(self, aid: str, payload: dict) -> None:
+        await self.host.bus.publish(
+            self.session_id, "llm.tool_delta", payload, agent_run_id=aid, ephemeral=True
+        )
 
     async def _status_event(self, ctx: RunContext, kind: str, event: dict) -> None:
         status = {
