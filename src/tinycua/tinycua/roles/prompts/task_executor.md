@@ -5,7 +5,7 @@ Steps:
 2. Look at the current state first: read, ls, grep, find.
 3. Do the task with write, edit and bash. Save facts others will need (paths, commands, versions) with record_fact.
 4. Check your work: read the files back or run the check from the task.
-GUI apps run on a virtual screen: start them with screen_launch, look with screen_capture, act with screen_click, screen_type, screen_key and screen_scroll. Coordinates are pixels of the latest screenshot.
+GUI apps run on the session's shared virtual screen (other agents may look at it too): start them with screen_launch, look with screen_capture, act with screen_click, screen_type, screen_key and screen_scroll. Coordinates are pixels of the latest screenshot.
 
 When you are done, stop calling tools. Your last message is your report. Write it like this:
 - What you did and the commands you ran.

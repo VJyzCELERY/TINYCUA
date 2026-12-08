@@ -36,6 +36,11 @@ GATED_TOOLS = frozenset(
         "screen_scroll",
     }
 )
+# Screen apps run outside the sandbox, so these are gated even for
+# sandboxed agents.
+SCREEN_ACTIONS = frozenset(
+    {"screen_launch", "screen_click", "screen_type", "screen_key", "screen_scroll"}
+)
 DENIED = {"error": "denied by the user; do not retry this call unless asked"}
 
 
@@ -57,12 +62,13 @@ class Approvals:
 
         Args:
             session_id: Session whose approval mode applies (read per call).
-            sandboxed: Sandboxed agents never need approval.
+            sandboxed: Sandboxed agents need approval only for screen actions.
             gated: Tool names that need approval in ``ask`` mode.
         """
 
         async def before_tool(ctx: RunContext, call: dict[str, Any]) -> Any | None:
-            if sandboxed or call["name"] not in gated:
+            name = call["name"]
+            if name not in gated or (sandboxed and name not in SCREEN_ACTIONS):
                 return None
             row = await self.db.fetch_one(
                 "SELECT approval_mode FROM sessions WHERE id = ?", (session_id,)

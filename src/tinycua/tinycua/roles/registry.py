@@ -39,6 +39,8 @@ READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _WORKER_KINDS = ("files", "bash", "web", "memory", "read_output")
 _SUBAGENT_KINDS = (*_WORKER_KINDS, "screen")
+# Every role may view and act on the session's one shared screen. Screen
+# actions run outside the sandbox, so approvals gate them for every role.
 
 
 class RoleError(ValueError):
@@ -61,8 +63,8 @@ class Role:
         name: Role name, also the ``AgentSpec.role``.
         prompt: Prompt file name under ``tinycua/roles/prompts``.
         tools: Tool kinds: ``read_files``, ``files``, ``bash``, ``web``,
-            ``memory``, ``read_output``, ``screen`` (capture and window list)
-            or ``screen_act`` (also launch and input).
+            ``memory``, ``read_output`` or ``screen`` (capture, window list,
+            launch and input on the session's shared screen).
         sandboxed: Writes go to a sandbox overlay instead of the workdir.
         priority: Use the LLM gate's priority lane (main agent only).
     """
@@ -91,7 +93,7 @@ ROLES: dict[str, Role] = {
         _role("fact_finder", _SUBAGENT_KINDS, True),
         _role("task_analyzer", _SUBAGENT_KINDS, True),
         _role("task_assessor", _SUBAGENT_KINDS, True),
-        _role("task_executor", (*_WORKER_KINDS, "screen_act"), False),
+        _role("task_executor", _SUBAGENT_KINDS, False),
         _role("result_reviewer", _SUBAGENT_KINDS, True),
     )
 }
@@ -142,12 +144,12 @@ def _bash(p: _Parts) -> list[Tool]:
     return [_recorded_bash(p)]
 
 
-def _screen(p: _Parts, *, can_act: bool) -> list[Tool]:
+def _screen(p: _Parts) -> list[Tool]:
     displays, frames = p.ctx.displays, p.ctx.frames
     if displays is None or frames is None:
         return []
     sid = p.ctx.session["id"]
-    return screen_tools(displays, sid, p.ws.root, frames, can_act=can_act)
+    return screen_tools(displays, sid, p.ws.root, frames, can_act=True)
 
 
 _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
@@ -159,8 +161,7 @@ _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
     "web": lambda p: web_tools(p.ctx.searxng_url, p.ctx.allow_private),
     "memory": lambda p: memory_tools(p.ctx.db, p.aid),
     "read_output": lambda p: [read_output_tool(p.store)],
-    "screen": lambda p: _screen(p, can_act=False),
-    "screen_act": lambda p: _screen(p, can_act=True),
+    "screen": _screen,
 }
 
 

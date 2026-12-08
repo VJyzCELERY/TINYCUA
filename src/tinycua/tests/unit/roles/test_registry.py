@@ -125,16 +125,14 @@ def test_build_spec_gives_role_tool_set(make_ctx, role, expected):
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
-def test_screen_tools_view_for_all_roles_act_for_task_executor(
-    make_ctx, tmp_path, role
-):
+def test_every_role_can_view_and_act_on_the_shared_screen(make_ctx, tmp_path, role):
     """Condition: a display manager and frame store in the context.
-    Expected: every role gets the view tools; only the Task Executor gets the
-    launch and input tools."""
+    Expected: every role gets the view tools and the launch and input tools
+    (all agents of a session share one screen)."""
     data = tmp_path / "data"
     ctx = make_ctx(displays=DisplayManager(data), frames=FrameStore(data))
     screen = {n for n in _names(build_spec(ctx, role, f"{role}-1")) if "screen" in n}
-    assert screen == (VIEW_TOOLS | ACT_TOOLS if role == "task_executor" else VIEW_TOOLS)
+    assert screen == VIEW_TOOLS | ACT_TOOLS
 
 
 def test_build_spec_adds_web_search_and_extra_tools(make_ctx):

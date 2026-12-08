@@ -125,9 +125,7 @@ async def test_decide_unknown_or_already_decided_returns_false(runtime, script):
     await runtime["host"].wait(aid)
 
 
-async def test_cancel_while_waiting_denies_and_recover_clears_orphans(
-    runtime, script
-):
+async def test_cancel_while_waiting_denies_and_recover_clears_orphans(runtime, script):
     """Condition: agent cancelled while awaiting; a pending row left by a crash.
     Expected: cancelled request denied; recover() denies leftovers."""
     approvals = Approvals(runtime["db"], runtime["host"])
@@ -158,9 +156,12 @@ def screen_click(x: int, y: int) -> str:
     return "clicked"
 
 
-async def test_ask_mode_gates_screen_input_tools(runtime, script):
-    """Condition: ask mode, task_executor calls screen_click, user denies.
-    Expected: a pending approval for screen_click; the click never runs."""
+@pytest.mark.parametrize("sandboxed", [False, True])
+async def test_ask_mode_gates_screen_input_tools(runtime, script, sandboxed):
+    """Condition: ask mode, an agent (real or sandboxed) calls screen_click,
+    user denies.
+    Expected: a pending approval for screen_click; the click never runs.
+    Sandboxed agents are gated too: screen apps act outside the sandbox."""
     approvals = Approvals(runtime["db"], runtime["host"])
     host, sid = runtime["host"], runtime["session"]["id"]
     script.turns["task_executor"] = [
@@ -168,7 +169,7 @@ async def test_ask_mode_gates_screen_input_tools(runtime, script):
         {"content": "finished"},
     ]
     aid = await host.create(sid, "task_executor")
-    guard = approvals.guard(sid, sandboxed=False)
+    guard = approvals.guard(sid, sandboxed=sandboxed)
     spec = AgentSpec("task_executor", "sys", [screen_click], before_tool=guard)
     await host.start(aid, spec, [{"role": "user", "content": "go"}])
 

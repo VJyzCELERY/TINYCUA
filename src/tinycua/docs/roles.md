@@ -35,24 +35,25 @@ changed to its result:
 | `web` | `fetch_url`; `web_search` only when the `searxng_url` setting is set |
 | `memory` | `recall`, `pin`, `mark` |
 | `read_output` | `read_output` (pages through clipped `bash` output) |
-| `screen` | `screen_capture`, `screen_windows` |
-| `screen_act` | `screen` tools plus `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` |
+| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (one shared screen per session) |
 
 ## Role table
 
 | Role | Sandboxed | Built-in tool kinds | Extra tools |
 |---|---|---|---|
-| `main` | no (has no write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
+| `main` | no (no file write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
 | `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
 | `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
 | `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts` |
 | `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts` |
-| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen_act` | `record_fact`, `list_facts` |
+| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts` |
 | `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts` |
 
 Every role gets full read access. Sandboxed roles may write, but only to
-their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), and never
-need approval. The Task Executor's `bash`, `write`, `edit` and screen act tools
+their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), so their file
+and shell tools never need approval. Screen actions (`screen_launch`, click,
+type, key, scroll) run outside the sandbox, so in `ask` sessions they need
+approval for every role. The Task Executor's `bash`, `write` and `edit` also
 need approval in `ask` sessions.
 
 ## Roles

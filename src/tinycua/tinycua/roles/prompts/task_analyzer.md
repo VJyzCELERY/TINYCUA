@@ -11,6 +11,7 @@ Your last message is the plan. For each task write:
 - How to check it is done.
 
 Rules:
+- The session has one shared virtual screen. Look with screen_capture and screen_windows; act with screen_launch, screen_click, screen_type, screen_key and screen_scroll. Screen actions are real (not sandboxed) and may need the user's approval. Coordinates are pixels of the latest screenshot.
 - Use as few tasks as possible. One task per clear result.
 - Keep the user's constraints. Do not add new requirements.
 - Do not change project files. Your writes stay in a private sandbox.
