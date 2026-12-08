@@ -101,12 +101,20 @@ It plans, delegates and judges, and is re-entered after every delegation
 - **Delegation** (`runtime/worker.py`):
   - `find_facts(questions)`: one FactFinder per question, run concurrently;
     answers come back together, each prefixed with the agent id.
-  - `draft_tasks(brief)`: the Task Analyzer writes a plan, then the Task Assessor
-    reviews it; the Information Digester gets both.
+  - `draft_tasks(brief)`: the Task Analyzer writes a plan, then the Task
+    Assessor reviews it.
   - `execute_task(task_id, instructions)`: marks the task `in_progress`, the
-    Task Executor does it, then the Result Reviewer checks it given the Task Executor's last
-    message; the Information Digester gets both. The Information Digester sets the final task status
-    itself with `update_task`.
+    Task Executor does it, then the Result Reviewer checks it given the Task
+    Executor's last message. The Information Digester sets the final task
+    status itself with `update_task`.
+  - **Fix loop (both pairs):** when the checker's answer starts with `REVISE`
+    (Task Assessor) or `NEEDS_FIX` (Result Reviewer), the same maker agent
+    gets the feedback in its own session and revises, then the same checker
+    checks again — at most 2 rounds (`MAX_FIX_ROUNDS`). The Information
+    Digester then gets both last messages plus a note (`revised N times`, or
+    `still REVISE/NEEDS_FIX after 2 fix rounds; you decide`) and judges.
+    The verdict word is read from the first word of the checker's answer;
+    any other answer ends the loop.
 - **Supervision:** all four tools, over every agent in the session (main
   included).
 - **Last message:** the worker report, published as `worker.finished` and

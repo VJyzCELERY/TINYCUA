@@ -441,3 +441,86 @@ async def test_cancel_worker_marks_stopped_tree_cancelled(runtime, workers, scri
     assert [e["payload"] for e in events] == [
         {"worker_id": wid, "status": "cancelled", "summary": "cancelled"}
     ]
+
+
+async def test_revise_sends_the_plan_back_to_the_same_analyzer(
+    runtime, workers, script
+):
+    """Condition: the Task Assessor answers REVISE once, then READY.
+
+    Expected: the same Task Analyzer gets the feedback in its own session and
+    revises; the same Task Assessor re-checks; the Digester gets the revised
+    plan, the final verdict and the round count.
+    """
+    script.queue["task_analyzer"] = [[{"content": "plan v1"}], [{"content": "plan v2"}]]
+    script.queue["task_assessor"] = [
+        [{"content": "**REVISE**\n- add tests"}],
+        [{"content": "READY"}],
+    ]
+    _, wid, _ = await _start(
+        runtime, workers, script, _call("draft_tasks", brief="plan it")
+    )
+    host, sid = runtime["host"], runtime["session"]["id"]
+    (analyzer,) = await _children(host, sid, wid, "task_analyzer")
+    (assessor,) = await _children(host, sid, wid, "task_assessor")
+    analyzer_texts = [m["content"] for m in await host.messages(analyzer["id"])]
+    assert any("add tests" in str(t) for t in analyzer_texts)
+    assert "plan v2" in str(await host.messages(assessor["id"]))
+    (result,) = await _tool_results(host, wid)
+    assert "plan v2" in result
+    assert "READY" in result
+    assert "revised 1 time" in result
+
+
+async def test_needs_fix_loop_is_capped(runtime, workers, script, tmp_path):
+    """Condition: the Result Reviewer always answers NEEDS_FIX.
+
+    Expected: the same Task Executor fixes twice (cap), the Reviewer checks
+    three times, and the Digester is told the cap was reached.
+    """
+    store = WorkStore(runtime["db"])
+    script.turns["task_executor"] = [{"content": "did it"}]
+    script.turns["result_reviewer"] = [{"content": "NEEDS_FIX: wrong text"}]
+    main = await runtime["host"].create(runtime["session"]["id"], "main")
+    script.turns["information_digester"] = [{"content": "wait"}]
+    wid = await workers.start_worker(runtime["session"]["id"], GOAL, main)
+    await workers.wait(wid)
+    (task_id,) = await store.create_tasks(wid, [{"title": "t"}])
+    script.turns["information_digester"] = [
+        _call("execute_task", task_id=task_id, instructions="x"),
+        {"content": "ok"},
+    ]
+    await workers.continue_worker(wid, "go")
+    await workers.wait(wid)
+
+    host, sid = runtime["host"], runtime["session"]["id"]
+    (executor,) = await _children(host, sid, wid, "task_executor")
+    (reviewer,) = await _children(host, sid, wid, "result_reviewer")
+    executor_users = [
+        m for m in await host.messages(executor["id"]) if m["role"] == "user"
+    ]
+    reviewer_users = [
+        m for m in await host.messages(reviewer["id"]) if m["role"] == "user"
+    ]
+    assert (len(executor_users), len(reviewer_users)) == (3, 3)
+    assert "wrong text" in str(executor_users[1])
+    (result,) = await _tool_results(host, wid)
+    assert "still NEEDS_FIX after 2 fix rounds" in result
+
+
+async def test_ready_on_first_check_needs_no_revision(runtime, workers, script):
+    """Condition: the Task Assessor answers READY at once.
+
+    Expected: one Analyzer turn, one Assessor turn, no revision note.
+    """
+    script.turns["task_analyzer"] = [{"content": "plan"}]
+    script.turns["task_assessor"] = [{"content": "READY, looks good"}]
+    _, wid, _ = await _start(
+        runtime, workers, script, _call("draft_tasks", brief="plan it")
+    )
+    (result,) = await _tool_results(runtime["host"], wid)
+    assert "revised" not in result
+    host, sid = runtime["host"], runtime["session"]["id"]
+    (analyzer,) = await _children(host, sid, wid, "task_analyzer")
+    users = [m for m in await host.messages(analyzer["id"]) if m["role"] == "user"]
+    assert len(users) == 1

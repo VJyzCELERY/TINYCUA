@@ -18,7 +18,9 @@ Example:
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,39 @@ from tinycua.runtime.work import (
 from tinycua.tools.workspace import Workspace
 
 ContextFor = Callable[[str], Awaitable[RoleContext]]
+
+
+MAX_FIX_ROUNDS = 2
+_FIX = (
+    "The checker asked for changes:\n{feedback}\n\n"
+    "Fix them. Your last message is your updated result."
+)
+_RECHECK = "Check the updated result:\n{work}"
+
+
+@dataclass(frozen=True)
+class _Pair:
+    """A maker agent whose result a checker agent reviews."""
+
+    maker: str
+    brief: str
+    checker: str
+    review: Callable[[str], str]
+    fix_word: str
+
+
+def _verdict(text: str) -> str:
+    """Return the first word of a checker's answer, e.g. ``READY``."""
+    match = re.match(r"[^A-Za-z]*([A-Za-z_]+)", text)
+    return match.group(1).upper() if match else ""
+
+
+def _round_note(rounds: int, verdict: str, fix_word: str) -> str:
+    if _verdict(verdict) == fix_word:
+        return f"\n\n(still {fix_word} after {rounds} fix rounds; you decide)"
+    if rounds:
+        return f"\n\n(revised {rounds} time{'s' if rounds > 1 else ''})"
+    return ""
 
 
 def _user(text: str) -> dict[str, str]:
@@ -256,11 +291,49 @@ class Workers:
             await self.host.finish(aid, "failed", None, str(exc))
             return aid, f"error: {exc}"
         await self.host.start(aid, spec, [_user(brief_with_goal(goal, brief))])
+        return aid, await self._answer(session_id, role, aid)
+
+    async def _resume(self, session_id: str, role: str, aid: str, message: str) -> str:
+        """Continue a finished subagent in its own session with ``message``."""
+        await self.host.start(aid, await self.spec_for(aid), [_user(message)])
+        return await self._answer(session_id, role, aid)
+
+    async def _answer(self, session_id: str, role: str, aid: str) -> str:
+        """Wait for a subagent and return its last message plus files changed."""
         answer = await self.host.wait(aid)
         if not answer:
             row = await self.host.get(aid)
             answer = f"error: {role} {row['status']}: {row['error'] or 'no answer'}"
-        return aid, f"{answer}\n{await self._touched(session_id, role, aid)}"
+        return f"{answer}\n{await self._touched(session_id, role, aid)}"
+
+    async def _checked(self, session_id: str, wid: str, pair: _Pair) -> str:
+        """Run maker then checker; loop the checker's fix requests back.
+
+        While the checker's verdict asks for a fix (at most ``MAX_FIX_ROUNDS``
+        times), the same maker gets the feedback in its own session and the
+        same checker checks the new result. The Digester then judges.
+
+        Returns:
+            Both agents' last messages with their ids and a round note.
+        """
+        maker_id, work = await self._delegate(session_id, wid, pair.maker, pair.brief)
+        checker_id, verdict = await self._delegate(
+            session_id, wid, pair.checker, pair.review(work)
+        )
+        rounds = 0
+        while _verdict(verdict) == pair.fix_word and rounds < MAX_FIX_ROUNDS:
+            rounds += 1
+            work = await self._resume(
+                session_id, pair.maker, maker_id, _FIX.format(feedback=verdict)
+            )
+            verdict = await self._resume(
+                session_id, pair.checker, checker_id, _RECHECK.format(work=work)
+            )
+        note = _round_note(rounds, verdict, pair.fix_word)
+        return (
+            f"[{maker_id}] {pair.maker}:\n{work}\n\n"
+            f"[{checker_id}] {pair.checker}:\n{verdict}{note}"
+        )
 
     async def _touched(self, session_id: str, role: str, aid: str) -> str:
         """List the files an agent changed, so it need not report them itself.
@@ -326,11 +399,18 @@ class Workers:
             """
             if not (brief or "").strip():
                 return "error: brief is empty"
-            analyzer_id, draft = await run(session_id, wid, "task_analyzer", brief)
-            review = f"Review this task plan.\nRequest: {brief}\n\nPlan:\n{draft}"
-            assessor_id, verdict = await run(session_id, wid, "task_assessor", review)
-            return (
-                f"[{analyzer_id}] draft:\n{draft}\n\n[{assessor_id}] review:\n{verdict}"
+            return await self._checked(
+                session_id,
+                wid,
+                _Pair(
+                    "task_analyzer",
+                    brief,
+                    "task_assessor",
+                    lambda draft: (
+                        f"Review this task plan.\nRequest: {brief}\n\nPlan:\n{draft}"
+                    ),
+                    "REVISE",
+                ),
             )
 
         @tool(name="execute_task")
@@ -346,17 +426,20 @@ class Workers:
             except ValueError as exc:
                 return f"error: {exc}"
             task = await self._task_text(wid, task_id)
-            executor_id, report = await run(
-                session_id, wid, "task_executor", f"Task {task}\n{instructions}"
-            )
-            review = (
-                f"Review the work on task {task}.\nInstructions: {instructions}\n\n"
-                f"Task Executor's last message:\n{report}"
-            )
-            reviewer_id, verdict = await run(session_id, wid, "result_reviewer", review)
-            return (
-                f"[{executor_id}] task_executor:\n{report}\n\n"
-                f"[{reviewer_id}] result_reviewer:\n{verdict}"
+            return await self._checked(
+                session_id,
+                wid,
+                _Pair(
+                    "task_executor",
+                    f"Task {task}\n{instructions}",
+                    "result_reviewer",
+                    lambda report: (
+                        f"Review the work on task {task}.\n"
+                        f"Instructions: {instructions}\n\n"
+                        f"Task Executor's last message:\n{report}"
+                    ),
+                    "NEEDS_FIX",
+                ),
             )
 
         return [find_facts, draft_tasks, execute_task]
