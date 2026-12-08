@@ -18,6 +18,7 @@ class Script:
         self.turns = {}
         self.queue = {}
         self.clients = []
+        self.roles = []
         self.client_type = ScriptedLLMClient
 
     def factory(self, spec, model):
@@ -31,7 +32,16 @@ class Script:
         if self.client_type is not ScriptedLLMClient:
             agent._llm_client = self.client_type(agent._llm_client._turns)
         self.clients.append(agent._llm_client)
+        self.roles.append(spec.role)
         return agent
+
+    def llm_turns(self, role):
+        """LLM calls made by each start of ``role``, in start order."""
+        return [
+            len(c.calls)
+            for c, r in zip(self.clients, self.roles, strict=True)
+            if r == role
+        ]
 
 
 @pytest.fixture

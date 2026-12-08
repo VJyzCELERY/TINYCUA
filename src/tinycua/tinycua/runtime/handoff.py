@@ -1,21 +1,19 @@
-"""Handoff tools of checker agents inside a delegation chain.
+"""Verdict and handoff tools of agents inside a delegation chain.
 
-A chain agent may hand its work to the next fresh agent of the chain: the
-Task Assessor with ``revise_plan``, the Result Reviewer with ``request_fix``
-or ``request_replan``, the Task Executor with ``declare_blocker``. A handoff
-tool only records the request; the worker's chain runner reads it after the
-agent's run ends and spawns the next agents. After a handoff the stop guard
-refuses every further tool call of that run. Finishing without a handoff tool
-is the agent's approval or final word.
-
-The plan chain's Task Analyzer submits its plan with ``propose_tasks``: a list
-of ``{title, description}`` items recorded on the same record (a later valid
-call replaces it). It is not a handoff, so the stop guard does not apply.
+Every chain agent ends its run with one tool: the Task Analyzer submits its
+plan with ``propose_tasks``; the Task Assessor gives ``approve_plan`` or
+``revise_plan``; the Result Reviewer gives ``approve_result``, ``request_fix``
+or ``request_replan``; the Task Executor may call ``declare_blocker``
+(finishing normally means its work is ready for review). A valid call records
+the request on the run's ``Handoff`` and returns ``StopRun``, so the run ends
+right after the tool with the tool's text as its result. Invalid calls (blank
+text, an invalid plan, a capped ``revise_plan``/``request_fix``) return
+``error: ...`` and the run continues. The worker's chain runner reads the
+record after the run and starts the next agents.
 
 Example:
     >>> link = Handoff(capped=False)
     >>> tools = handoff_tools("task_assessor", link)
-    >>> spec.before_tool = stop_guard(link, spec.before_tool)
 """
 
 from __future__ import annotations
@@ -23,64 +21,60 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from tinycua_sdk import Tool, tool
-from tinycua_sdk.agent.run import RunContext
+from tinycua_sdk import StopRun, Tool, tool
 
-from tinycua.runtime.agents import ToolGuard
-
-HANDED_OFF = "Handed off. Stop now: reply with one short line, no tool calls."
-STOP = "error: you already handed off; stop now and reply with one short line"
 _CAPPED = {
     "revise_plan": (
         "error: the revision limit is reached; revise_plan is no longer"
-        " available. Finish with your final review of this plan."
+        " available. Call approve_plan(review) if the plan is good enough."
     ),
     "request_fix": (
         "error: the fix limit is reached; request_fix is no longer available."
-        " Approve by finishing with your review, or call request_replan(reason)."
+        " Call approve_result(review) or request_replan(reason)."
     ),
 }
 
 
 @dataclass
 class Handoff:
-    """Chain context of one agent run and the handoff it requested.
+    """Chain context of one agent run and the verdict or handoff it gave.
 
     Attributes:
         capped: The chain's round cap is reached; ``revise_plan`` and
             ``request_fix`` refuse.
-        tool: Name of the handoff tool called, or ``None``.
-        text: Its feedback, findings or reason.
-        refused: A capped handoff was attempted and refused.
-        tasks: Task Analyzer's last valid ``propose_tasks`` items, or ``None``.
+        tool: Name of the verdict/handoff tool validly called, or ``None``.
+        text: Its review, feedback, findings or reason (``propose_tasks``:
+            the plan summary).
+        tasks: Task Analyzer's valid ``propose_tasks`` items, or ``None``.
     """
 
     capped: bool = False
     tool: str | None = None
     text: str = ""
-    refused: bool = False
     tasks: list[dict[str, str]] | None = None
 
-    def propose(self, tasks: Any) -> str:
-        """Record a proposed plan and return the tool's answer for the model."""
+    def propose(self, tasks: Any) -> str | StopRun:
+        """Record a proposed plan; ``StopRun`` ends the run, else an error."""
         try:
             self.tasks = _plan_items(tasks)
         except ValueError as exc:
             return f"error: {exc}"
-        return (
-            f"Plan recorded ({len(self.tasks)} tasks). Finish with a one-line summary."
+        titles = "; ".join(t["title"] for t in self.tasks)
+        self.tool, self.text = (
+            "propose_tasks",
+            f"Proposed {len(self.tasks)} tasks: {titles}",
         )
+        return StopRun(self.text)
 
-    def request(self, name: str, text: str) -> str:
-        """Record a handoff request and return the tool's answer for the model."""
+    def request(self, name: str, text: str) -> str | StopRun:
+        """Record a verdict or handoff; ``StopRun`` ends the run, else an error."""
         if self.capped and name in _CAPPED:
-            self.refused = True
             return _CAPPED[name]
         text = (text or "").strip()
         if not text:
             return f"error: {name} needs a non-empty text"
         self.tool, self.text = name, text
-        return HANDED_OFF
+        return StopRun(text)
 
 
 MAX_DESCRIPTION = 1500
@@ -137,21 +131,22 @@ def _check_planning(n: int, description: str) -> None:
 
 
 def handoff_tools(role: str, link: Handoff) -> list[Tool]:
-    """Build the handoff tools of ``role`` for one chain agent run.
+    """Build the verdict/handoff tools of ``role`` for one chain agent run.
 
     Args:
-        role: The agent's role; roles without handoff tools get none.
-        link: Where the request is recorded.
+        role: The agent's role; roles without such tools get none.
+        link: Where the call is recorded.
 
     Returns:
-        ``propose_tasks`` (task_analyzer), ``revise_plan`` (task_assessor),
-        ``request_fix`` and ``request_replan`` (result_reviewer),
-        ``declare_blocker`` (task_executor), or ``[]``.
+        ``propose_tasks`` (task_analyzer), ``approve_plan`` and
+        ``revise_plan`` (task_assessor), ``approve_result``, ``request_fix``
+        and ``request_replan`` (result_reviewer), ``declare_blocker``
+        (task_executor), or ``[]``. Each ends the run when called validly.
     """
 
-    @tool(name="propose_tasks")
-    async def propose_tasks(tasks: list[dict[str, str]]) -> str:
-        """Submit your plan: one item per task, in order.
+    @tool(name="propose_tasks", can_end_run=True)
+    async def propose_tasks(tasks: list[dict[str, str]]) -> str | StopRun:
+        """Submit your plan: one item per task, in order. Ends your turn.
 
         Args:
             tasks: Items {"title": short title, "description": full text of
@@ -159,36 +154,54 @@ def handoff_tools(role: str, link: Handoff) -> list[Tool]:
         """
         return link.propose(tasks)
 
-    @tool(name="revise_plan")
-    async def revise_plan(feedback: str) -> str:
-        """Send the plan to a fresh Task Analyzer with your feedback, then stop.
+    @tool(name="approve_plan", can_end_run=True)
+    async def approve_plan(review: str) -> str | StopRun:
+        """Approve the plan. Ends your turn.
+
+        Args:
+            review: What you checked and why the plan is good.
+        """
+        return link.request("approve_plan", review)
+
+    @tool(name="revise_plan", can_end_run=True)
+    async def revise_plan(feedback: str) -> str | StopRun:
+        """Send the plan back to a fresh Task Analyzer. Ends your turn.
 
         Args:
             feedback: Each problem in the plan and its fix.
         """
         return link.request("revise_plan", feedback)
 
-    @tool(name="request_fix")
-    async def request_fix(findings: str) -> str:
-        """Send the task to a fresh Task Executor to fix, then stop.
+    @tool(name="approve_result", can_end_run=True)
+    async def approve_result(review: str) -> str | StopRun:
+        """Approve the work on the task. Ends your turn.
+
+        Args:
+            review: What you checked and what you saw.
+        """
+        return link.request("approve_result", review)
+
+    @tool(name="request_fix", can_end_run=True)
+    async def request_fix(findings: str) -> str | StopRun:
+        """Send the task to a fresh Task Executor to fix. Ends your turn.
 
         Args:
             findings: Each problem you found and its fix.
         """
         return link.request("request_fix", findings)
 
-    @tool(name="request_replan")
-    async def request_replan(reason: str) -> str:
-        """Stop this task and ask for a new plan for it, then stop.
+    @tool(name="request_replan", can_end_run=True)
+    async def request_replan(reason: str) -> str | StopRun:
+        """Stop this task and ask for a new plan for it. Ends your turn.
 
         Args:
             reason: Why the task cannot be finished as planned.
         """
         return link.request("request_replan", reason)
 
-    @tool(name="declare_blocker")
-    async def declare_blocker(reason: str) -> str:
-        """Say you cannot do the task as given, then stop.
+    @tool(name="declare_blocker", can_end_run=True)
+    async def declare_blocker(reason: str) -> str | StopRun:
+        """Say you cannot do the task as given. Ends your turn.
 
         Args:
             reason: What blocks you.
@@ -197,23 +210,7 @@ def handoff_tools(role: str, link: Handoff) -> list[Tool]:
 
     return {
         "task_analyzer": [propose_tasks],
-        "task_assessor": [revise_plan],
-        "result_reviewer": [request_fix, request_replan],
+        "task_assessor": [approve_plan, revise_plan],
+        "result_reviewer": [approve_result, request_fix, request_replan],
         "task_executor": [declare_blocker],
     }.get(role, [])
-
-
-def stop_guard(link: Handoff, inner: ToolGuard | None) -> ToolGuard:
-    """Refuse tool calls after a handoff; otherwise defer to ``inner``.
-
-    Args:
-        link: The agent run's handoff record.
-        inner: The spec's existing guard (approvals), if any.
-    """
-
-    async def before_tool(ctx: RunContext, call: dict[str, Any]) -> Any | None:
-        if link.tool is not None:
-            return STOP
-        return None if inner is None else await inner(ctx, call)
-
-    return before_tool

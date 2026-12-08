@@ -5,21 +5,24 @@ own id. The Information Digester plans and delegates through tools:
 ``find_facts`` (one FactFinder per question), ``draft_tasks`` (plan chain) and
 ``execute_task`` (execution chain); ``task_trace`` shows a task's chain.
 
-Chains run every round in fresh agents. Plan chain: Task Analyzer -> Task
-Assessor; the analyzer submits its tasks with ``propose_tasks`` (an analyzer
-that finishes without it gets one reminder, then the chain fails), and the
-assessor's ``revise_plan`` runs a fresh analyzer (its child) and assessor, at
-most ``MAX_ROUNDS`` times. An approved plan's tasks are created by the runner:
-top-level for ``draft_tasks``, children of the failed task for a replan.
-Execution chain: Task Executor -> Result Reviewer, briefed from the stored
-task; ``request_fix`` runs a fresh executor/reviewer pair (at most
+Chains run every round in fresh agents, and every chain agent ends its run
+with a tool (see ``handoff``): a valid call ends the run at once. Plan chain:
+Task Analyzer (``propose_tasks``) -> Task Assessor (``approve_plan`` or
+``revise_plan``); ``revise_plan`` runs a fresh analyzer (its child) and
+assessor, at most ``MAX_ROUNDS`` times. An approved plan's tasks are created
+by the runner: top-level for ``draft_tasks``, children of the failed task for
+a replan. Execution chain: Task Executor -> Result Reviewer
+(``approve_result``, ``request_fix`` or ``request_replan``), briefed from the
+stored task; ``request_fix`` runs a fresh executor/reviewer pair (at most
 ``MAX_ROUNDS`` times); ``request_replan`` or the executor's
 ``declare_blocker`` runs a plan chain on the failed task. The runner, not the
-agents, counts rounds and enforces caps; finishing without a handoff tool is
-approval. The task is marked ``done`` (approved) or ``failed`` (replan).
-A chain agent that fails (no answer and no handoff, or an analyzer without a
-plan) gets one fresh replacement; a second failure is never approval: no
-tasks are created and an executed task stays ``in_progress``.
+agents, counts rounds and enforces caps. Approval is explicit: only
+``approve_plan`` / ``approve_result`` approve. The task is marked ``done``
+(approved) or ``failed`` (replan). An analyzer, assessor or reviewer that
+finishes without its tool gets one reminder on the same run; a chain agent
+that still gave none, or failed, gets one fresh replacement; a second failure
+is never approval: no tasks are created and an executed task stays
+``in_progress``.
 
 Every subagent starts with only the worker's goal and its brief. There is no
 report tool: each agent's last message is its result, and the files it changed
@@ -44,7 +47,7 @@ from tinycua_sdk import Tool, tool
 
 from tinycua.roles import ROLES, RoleContext, RoleError, build_spec, sandbox_upper
 from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec, new_agent_id
-from tinycua.runtime.handoff import Handoff, handoff_tools, stop_guard
+from tinycua.runtime.handoff import Handoff, handoff_tools
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.work import (
     WorkStore,
@@ -65,9 +68,15 @@ _PLAN = (
     "Draft a task plan for the goal and request above and submit it with"
     " propose_tasks. Do not create or change files."
 )
-_NUDGE = (
-    "You did not submit the plan. Call propose_tasks with the tasks now, then finish."
-)
+_REMIND = {
+    "task_analyzer": "You did not submit the plan. Call propose_tasks with the"
+    " tasks now.",
+    "task_assessor": "You did not give a verdict. Call approve_plan(review) or"
+    " revise_plan(feedback).",
+    "result_reviewer": "You did not give a verdict. Call approve_result(review),"
+    " request_fix(findings) or request_replan(reason).",
+}
+"""One reminder for a chain agent that finished without its required tool."""
 _ASSESS = (
     "Review this task plan.\nRequest: {brief}\n\nTasks:\n{tasks}\n\n"
     "Analyzer summary:\n{summary}"
@@ -91,10 +100,6 @@ _REPLAN = (
     " propose_tasks."
 )
 _RUN_HINT = "Run them with execute_task(task_id)."
-_CREATE_HINT = (
-    "Create them with create_tasks (title and full description each), or call"
-    " draft_tasks again with a new brief."
-)
 _REPLAN_RUN_HINT = (
     "Run the new tasks with execute_task(task_id); skip any you reject with"
     " update_task(task_id, status='skipped')."
@@ -107,10 +112,6 @@ _REPLAN_FAILED_HINT = (
     "The replacement plan was NOT reviewed: never create tasks from it."
     " Call draft_tasks for this task again or report the failure."
 )
-_REPLAN_CREATE_HINT = (
-    "Create replacement tasks with create_tasks(tasks, parent_id={task_id})"
-    " (title and full description each), or decide otherwise."
-)
 _TRACE_WIDTH = 100
 
 
@@ -122,10 +123,11 @@ class _Step:
         aid: Agent id.
         answer: Its last message.
         files: ``files changed: ...`` line (Task Executor only, else empty).
-        link: Its handoff record.
-        error: Why it failed: it ended without an answer or a handoff (or,
-            for a Task Analyzer, without a plan); after the replacement also
-            failed, ``<role> <first id> failed twice (<reason>)``.
+        link: Its verdict/handoff record.
+        error: Why it failed: it ended without an answer, or without its
+            required tool (analyzer: ``submitted no plan``; assessor/reviewer:
+            ``gave no verdict``); after the replacement also failed,
+            ``<role> <first id> failed twice (<reason>)``.
     """
 
     aid: str
@@ -138,11 +140,6 @@ class _Step:
     def text(self) -> str:
         """The last message plus the files changed line, if any."""
         return f"{self.answer}\n{self.files}" if self.files else self.answer
-
-    @property
-    def word(self) -> str:
-        """The handoff text if it handed off, else its last message."""
-        return self.link.text if self.link.tool else self.answer
 
 
 @dataclass
@@ -167,21 +164,12 @@ class _Chain:
 
 @dataclass
 class _Plan:
-    """Outcome of a plan chain: the last proposed tasks and the final review."""
+    """Outcome of a plan chain: approved tasks and review, or an error."""
 
     tasks: list[dict[str, str]]
     review: str
     rounds: int
-    approved: bool
     error: str | None = None
-
-    def head(self) -> str:
-        """One line: approved with rounds, not approved, or the error."""
-        if self.error:
-            return self.error
-        if self.approved:
-            return f"approved (rounds: {self.rounds})"
-        return f"not approved after {self.rounds} rounds"
 
 
 def _numbered(tasks: list[dict[str, str]]) -> str:
@@ -357,8 +345,8 @@ class Workers:
     async def spec_for(self, agent_id: str) -> AgentSpec:
         """Rebuild the ``AgentSpec`` of an existing agent from its row.
 
-        While the agent runs inside a chain it also gets its role's handoff
-        tools and the stop guard (composed with the approval guard).
+        While the agent runs inside a chain it also gets its role's verdict
+        and handoff tools.
 
         Raises:
             KeyError: If the agent does not exist.
@@ -381,13 +369,9 @@ class Workers:
         elif wid:
             extra = fact_tools(self.store, wid, agent_id)
         link = self._links.get(agent_id)
-        if link is None:
-            return build_spec(ctx, role, agent_id, extra_tools=extra)
-        spec = build_spec(
-            ctx, role, agent_id, extra_tools=[*extra, *handoff_tools(role, link)]
-        )
-        spec.before_tool = stop_guard(link, spec.before_tool)
-        return spec
+        if link is not None:
+            extra = [*extra, *handoff_tools(role, link)]
+        return build_spec(ctx, role, agent_id, extra_tools=extra)
 
     async def _watch(self, wid: str) -> dict[str, Any] | None:
         """Publish the Information Digester's final message as the worker's report.
@@ -569,7 +553,11 @@ class Workers:
         request: str | None,
         replaces: str | None = None,
     ) -> _Step:
-        """Run one chain agent and read its answer, handoff request and failure."""
+        """Run one chain agent and read its answer, verdict and failure.
+
+        An analyzer, assessor or reviewer that finishes without its tool gets
+        one reminder on the same run; without it after that, it failed.
+        """
         link = Handoff(capped=capped)
         aid = await self._spawn(
             chain.session_id,
@@ -584,9 +572,9 @@ class Workers:
         )
         chain.ids.append(aid)
         row = await self.host.get(aid)
-        analyzer = role == "task_analyzer"
-        if analyzer and link.tasks is None and row["status"] == "done":
-            await self._run(aid, _NUDGE, link)
+        remind = _REMIND.get(role)
+        if remind and link.tool is None and row["status"] == "done":
+            await self._run(aid, remind, link)
             row = await self.host.get(aid)
         files = ""
         if role == "task_executor":
@@ -594,8 +582,10 @@ class Workers:
         error = None
         if link.tool is None and row["status"] != "done":
             error = f"{row['status']}: {row['error'] or 'no answer'}"
-        elif analyzer and link.tasks is None:
-            error = "submitted no plan"
+        elif link.tool is None and remind:
+            error = (
+                "submitted no plan" if role == "task_analyzer" else "gave no verdict"
+            )
         return _Step(aid, row["result"] or "", files, link, error)
 
     async def _plan_chain(
@@ -603,12 +593,12 @@ class Workers:
     ) -> _Plan:
         """Task Analyzer -> Task Assessor; ``revise_plan`` runs a fresh pair.
 
-        At most ``MAX_ROUNDS`` revisions; then ``revise_plan`` refuses and a
-        refused assessor's final word counts as not approved. With ``request``
-        (the Digester's brief) the first analyzer gets it as information and
-        ``brief`` as its task. An analyzer without a proposal (after its one
-        reminder and one replacement in ``_step``) or an assessor that failed
-        twice ends the chain with an error: the plan was not reviewed.
+        At most ``MAX_ROUNDS`` revisions; then ``revise_plan`` refuses and the
+        assessor must call ``approve_plan``. With ``request`` (the Digester's
+        brief) the first analyzer gets it as information and ``brief`` as its
+        task. An analyzer without a proposal or an assessor without a verdict
+        (each after its one reminder and one replacement in ``_step``) ends
+        the chain with an error: the plan was not approved.
         """
         analyzer_brief, rounds, asked = brief, 0, request or brief
         while True:
@@ -620,7 +610,7 @@ class Workers:
                 request=request if rounds == 0 else None,
             )
             if analyzer.error:
-                return _Plan([], "", rounds, False, analyzer.error)
+                return _Plan([], "", rounds, analyzer.error)
             tasks = analyzer.link.tasks or []
             assessor = await self._step(
                 chain,
@@ -634,10 +624,9 @@ class Workers:
                 capped=rounds >= MAX_ROUNDS,
             )
             if assessor.error:
-                return _Plan(tasks, "", rounds, False, assessor.error)
-            if assessor.link.tool is None:
-                approved = not assessor.link.refused
-                return _Plan(tasks, assessor.answer, rounds, approved)
+                return _Plan(tasks, "", rounds, assessor.error)
+            if assessor.link.tool == "approve_plan":
+                return _Plan(tasks, assessor.answer, rounds)
             rounds += 1
             parent = assessor.aid
             analyzer_brief = _REVISE.format(
@@ -645,7 +634,7 @@ class Workers:
             )
 
     async def _settle(self, wid: str, plan: _Plan, parent_id: int | None = None) -> str:
-        """Create an approved plan's tasks, else list the proposal; describe it.
+        """Create an approved plan's tasks and describe them.
 
         Args:
             wid: Worker id.
@@ -653,25 +642,22 @@ class Workers:
             parent_id: Task the new tasks are children of (replan), if any.
 
         Returns:
-            ``<head>; created tasks #a, #b`` plus one ``#id title`` line per
-            task, ``<head>; no tasks created`` plus the numbered proposal, or
-            for a failed chain ``error: <error>; the plan was NOT reviewed ...``
-            without the proposal (an unreviewed plan is never offered).
+            ``approved (rounds: N); created tasks #a, #b`` plus one
+            ``#id title`` line per task, or for a failed chain
+            ``error: <error>; the plan was NOT reviewed ...`` without the
+            proposal (an unapproved plan is never offered).
         """
         if plan.error:
             return f"error: {plan.error}; {_PLAN_FAILED}"
-        if not plan.approved:
-            return (
-                f"{plan.head()}; no tasks created.\nProposed tasks:\n"
-                f"{_numbered(plan.tasks)}"
-            )
         ids = await self.store.create_tasks(wid, plan.tasks, parent_id)
         under = f" (subtasks of #{parent_id})" if parent_id is not None else ""
         lines = "\n".join(
             f"#{i} {t['title']}" for i, t in zip(ids, plan.tasks, strict=True)
         )
         created = ", ".join(f"#{i}" for i in ids)
-        return f"{plan.head()}; created tasks {created}{under}\n{lines}"
+        return (
+            f"approved (rounds: {plan.rounds}); created tasks {created}{under}\n{lines}"
+        )
 
     async def _exec_chain(self, chain: _Chain) -> str:
         """Task Executor -> Result Reviewer, with fix rounds and one replan.
@@ -697,8 +683,8 @@ class Workers:
             )
             if reviewer.error:
                 return self._stopped(chain, reviewer.error)
-            chain.reviews.append(reviewer.word)
-            if reviewer.link.tool is None:
+            chain.reviews.append(reviewer.answer)
+            if reviewer.link.tool == "approve_result":
                 return await self._approved(chain, executor, reviewer)
             if reviewer.link.tool == "request_replan":
                 return await self._replan(chain, reviewer)
@@ -745,9 +731,7 @@ class Workers:
         outcome = await self._settle(chain.wid, plan, chain.task_id)
         await self.store.update_task(chain.wid, chain.task_id, "failed", reason)
         last = chain.reviews[-1] if chain.reviews else "none"
-        hint = _REPLAN_CREATE_HINT.format(task_id=chain.task_id)
-        if plan.approved or plan.error:
-            hint = _REPLAN_RUN_HINT if plan.approved else _REPLAN_FAILED_HINT
+        hint = _REPLAN_FAILED_HINT if plan.error else _REPLAN_RUN_HINT
         return (
             f"REPLAN task {chain.task} (fix rounds: {chain.rounds});"
             f" task marked failed.\nFailure: {point.aid}: {reason}\n\n"
@@ -835,8 +819,7 @@ class Workers:
             return (
                 f"PLAN {await self._settle(wid, plan)}\n\n"
                 f"Final review:\n{plan.review or 'none'}\n\n"
-                f"agents: {', '.join(chain.ids)}\n"
-                f"{_RUN_HINT if plan.approved else _CREATE_HINT}"
+                f"agents: {', '.join(chain.ids)}\n{_RUN_HINT}"
             )
 
         @tool(name="execute_task")
