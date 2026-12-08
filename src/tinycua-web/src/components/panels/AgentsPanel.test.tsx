@@ -22,9 +22,9 @@ function agent(id: string, role: string, sandbox: string | null, parent: string 
 }
 
 test('shows each agent sandbox copy or the session workdir', () => {
-  // Condition: main writes the workdir; a digester has a private sandbox.
-  // Expected: main shows "workdir" + session path, the digester its sandbox path.
-  const agents = [agent('m1', 'main', null), agent('d1', 'digester', '/sb/d1', 'm1')]
+  // Condition: main writes the workdir; an Information Digester has a private sandbox.
+  // Expected: main shows "workdir" + session path, the Information Digester its sandbox path.
+  const agents = [agent('m1', 'main', null), agent('d1', 'information_digester', '/sb/d1', 'm1')]
   const state = {
     ...initialSessionState(),
     agents: Object.fromEntries(agents.map((a) => [a.id, a])),

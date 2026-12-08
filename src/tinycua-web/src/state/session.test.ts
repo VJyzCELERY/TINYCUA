@@ -35,12 +35,12 @@ function apply(events: StreamEvent[], state: SessionState = initialSessionState(
 
 describe('agent tree', () => {
   test('builds the tree from agent.created and agent.status events', () => {
-    // Condition: main, a digester under it and an executor under the digester.
+    // Condition: main, an Information Digester under it and a Task Executor under the Information Digester.
     // Expected: main is recorded, nesting follows parent_id, status/hold update.
     const state = apply([
       ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
-      ev('agent.created', { ...agent('d1', 'digester', 'm1') }, 'd1'),
-      ev('agent.created', { ...agent('e1', 'executor', 'd1') }, 'e1'),
+      ev('agent.created', { ...agent('d1', 'information_digester', 'm1') }, 'd1'),
+      ev('agent.created', { ...agent('e1', 'task_executor', 'd1') }, 'e1'),
       ev('agent.status', { status: 'paused', hold: true }, 'd1'),
     ])
     expect(state.mainId).toBe('m1')
@@ -56,7 +56,7 @@ describe('agent tree', () => {
   test('a snapshot merges agents without duplicating order', () => {
     const state = sessionReducer(
       apply([ev('agent.created', { ...agent('m1', 'main') }, 'm1')]),
-      { type: 'agents', agents: [agent('m1', 'main'), agent('w1', 'digester', 'm1')] },
+      { type: 'agents', agents: [agent('m1', 'main'), agent('w1', 'information_digester', 'm1')] },
     )
     expect(state.agentOrder).toEqual(['m1', 'w1'])
   })
@@ -84,7 +84,7 @@ describe('chat stream', () => {
     // its settle counter bumps once it stops; a sync for it clears only its buffer.
     let state = apply([
       ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
-      ev('agent.created', { ...agent('w1', 'executor', 'm1') }, 'w1'),
+      ev('agent.created', { ...agent('w1', 'task_executor', 'm1') }, 'w1'),
       ev('llm.delta', { kind: 'content', delta: 'Editing' }, 'w1', null),
       ev('tool.started', { call: { id: 'c9', name: 'edit', arguments: { path: 'x' } } }, 'w1'),
       ev('tool.finished', { call: { id: 'c9', name: 'edit' }, result: 'ok' }, 'w1'),

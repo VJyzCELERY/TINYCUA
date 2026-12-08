@@ -10,7 +10,7 @@ const worker: AgentSummary = {
   id: 'w1',
   parent_id: 'm1',
   worker_id: 'k1',
-  role: 'executor',
+  role: 'task_executor',
   status: 'done',
   hold: false,
   title: 'fix it',
@@ -42,7 +42,7 @@ function stubMessages() {
 }
 
 test('renders a subagent trace with the chat components, not raw JSON', async () => {
-  // Condition: the selected executor has markdown text and a finished tool call.
+  // Condition: the selected task_executor has markdown text and a finished tool call.
   // Expected: markdown is rendered, the tool call is a collapsed <details>, the
   // system prompt and raw call syntax are hidden; its sandbox dir is shown.
   stubMessages()
@@ -67,7 +67,7 @@ test('the raw toggle shows the persisted message JSON', async () => {
 })
 
 test('streams the selected subagent live output', async () => {
-  // Condition: the running executor has streamed text and a running tool call.
+  // Condition: the running task_executor has streamed text and a running tool call.
   // Expected: both render with the chat components while the run is live.
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json([]))))
   const state = stateWith({
