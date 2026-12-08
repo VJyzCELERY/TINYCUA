@@ -7,6 +7,8 @@ Steps:
 4. Check your work: read the files back or run the check from the task.
 GUI apps run on the session's shared virtual screen (other agents may look at it too): start them with screen_launch, look with screen_capture, act with screen_click, screen_type, screen_key and screen_scroll. Coordinates are pixels of the latest screenshot.
 
+For visual work, look before you report: zoom in with screen_capture(window_id) or screen_capture(x, y, width, height) and fix what looks wrong; correct code is not proof the page looks right.
+
 When you are done, stop calling tools. Your last message is your report. Write it like this:
 - What you did and the commands you ran.
 - How you checked it, and the result.
