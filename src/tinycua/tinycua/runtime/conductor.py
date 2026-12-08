@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tinycua_sdk import Tool, tool
+from tinycua_sdk.agent.run import RunContext
 
 from tinycua.roles import build_spec
 from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec
@@ -29,6 +30,10 @@ from tinycua.runtime.worker import Workers
 
 logger = logging.getLogger(__name__)
 
+_AFTER_START = (
+    "error: a worker started; reply to the user now and end your turn "
+    "(its report arrives when it ends)"
+)
 _WORKER = "information_digester"
 _NOT_YOURS = "error: no worker {} of yours; use list_workers"
 CONTINUE_MESSAGE = "Continue where you left off."
@@ -144,14 +149,24 @@ class Conductor:
     async def _main_spec(self, session_id: str, mid: str) -> AgentSpec:
         """Build the main agent's spec with worker tools and a status summary."""
         ctx = await self.workers.contexts(session_id)
+        turn = {"started": False}
         tools = [
-            *self._worker_tools(session_id, mid),
+            *self._worker_tools(session_id, mid, turn),
             *supervision_tools(
                 self.host, session_id, scope=mid, spec_for=self.workers.spec_for
             ),
         ]
         spec = build_spec(ctx, "main", mid, extra_tools=tools)
         spec.instructions += "\n\n" + await self._status(session_id, mid)
+        inner = spec.before_tool
+
+        async def before_tool(ctx: RunContext, call: dict[str, Any]) -> Any | None:
+            # Once a worker starts, main may only start other workers this turn.
+            if turn["started"] and call["name"] != "start_worker":
+                return _AFTER_START
+            return None if inner is None else await inner(ctx, call)
+
+        spec.before_tool = before_tool
         return spec
 
     async def _workers_of(self, session_id: str, mid: str) -> list[dict[str, Any]]:
@@ -306,8 +321,13 @@ class Conductor:
             return f"error: worker {wid} has already ended"
         return f"worker {wid} cancelled"
 
-    def _worker_tools(self, session_id: str, mid: str) -> list[Tool]:
-        """Tools the main agent uses to start and control its workers."""
+    def _worker_tools(
+        self, session_id: str, mid: str, turn: dict[str, bool]
+    ) -> list[Tool]:
+        """Tools the main agent uses to start and control its workers.
+
+        ``turn["started"]`` is set once ``start_worker`` succeeds in this turn.
+        """
 
         @tool(name="start_worker")
         async def start_worker(goal: str) -> str:
@@ -316,7 +336,9 @@ class Conductor:
             Args:
                 goal: One clear objective with the user's constraints.
             """
-            return await self._start(session_id, mid, goal)
+            result = await self._start(session_id, mid, goal)
+            turn["started"] = turn["started"] or result.startswith("started worker")
+            return result
 
         @tool(name="list_workers")
         async def list_workers() -> str:

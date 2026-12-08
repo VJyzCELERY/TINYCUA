@@ -78,7 +78,8 @@ It uses the LLM gate's priority lane.
   that has not ended, running or not, also after a restart). They only act
   on workers this main agent started.
 - **Guards:** `start_worker` tells main to end its turn and wait for the
-  report, and refuses a goal that one of main's active workers already has
+  report; after one succeeds, every other tool call in that turn is refused
+  (only `start_worker` for a different goal still works). It also refuses a goal that one of main's active workers already has
   (whitespace and case ignored). `resume_worker` refuses a worker that is
   running and not held (use `steer_worker`); an interrupt-paused worker
   during main's turn can still be resumed.

@@ -6,6 +6,7 @@ from tinycua.roles import RoleContext
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.conductor import Conductor
 from tinycua.runtime.control import SessionControl
+from tinycua.runtime.gate import LLMGate
 from tinycua.runtime.work import WorkStore
 from tinycua.runtime.worker import Workers
 
@@ -471,26 +472,67 @@ async def test_start_worker_refuses_duplicate_goal_and_says_to_wait(
 async def test_resume_worker_refuses_a_running_worker(
     runtime, script, conductor, monkeypatch
 ):
-    """Condition: in the turn that starts a worker, main calls resume_worker on it.
+    """Condition: worker A's report turn calls resume_worker on running worker B.
 
-    Expected: an error pointing to steer_worker; the worker keeps running and ends.
+    Expected: an error pointing to steer_worker; B keeps running and ends done.
     """
     import tinycua.runtime.worker as worker_module
 
-    wid = "information_digester-fixed"
-    monkeypatch.setattr(worker_module, "new_agent_id", lambda _role: wid)
+    runtime["host"].gate = LLMGate(2)  # B streams while main's report turn runs
+    ids = iter(["information_digester-a", "information_digester-b"])
+    monkeypatch.setattr(worker_module, "new_agent_id", lambda _role: next(ids))
     sid = runtime["session"]["id"]
     script.queue["main"] = [
         [
             _call("start_worker", goal=GOAL),
-            _call("resume_worker", worker_id=wid, message="go on"),
+            _call("start_worker", goal="Create bye.txt"),
             {"content": "started"},
-        ]
+        ],
+        [
+            _call("resume_worker", worker_id="information_digester-b"),
+            {"content": "a reported"},
+        ],
+    ]
+    script.queue["information_digester"] = [
+        [{"content": "done"}],
+        [{"content": "word " * 300, "chunk_delay": 0.02}],
+    ]
+    await conductor.send(sid, "go")
+    await runtime["host"].wait_status("information_digester-a", "done")
+    await conductor.drain()
+    main = await conductor.main_id(sid)
+    refused = [
+        r for r in await _tool_results(runtime["host"], main) if "steer" in str(r)
+    ]
+    assert len(refused) == 1
+    assert str(refused[0]).startswith("error:")
+    assert (await runtime["host"].get("information_digester-b"))["status"] == "done"
+
+
+async def test_main_turn_stops_after_starting_a_worker(runtime, script, conductor):
+    """Condition: after start_worker succeeds, main calls other tools in that turn.
+
+    Expected: those calls are refused with "end your turn"; a start_worker with a
+    different goal still works; the next turn's tools are not blocked.
+    """
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [
+        [
+            _call("start_worker", goal=GOAL),
+            _call("list_workers"),
+            _call("start_worker", goal="Create bye.txt"),
+            {"content": "started"},
+        ],
+        [_call("list_workers"), {"content": "listed"}],
     ]
     script.turns["information_digester"] = [SLOW]
     await conductor.send(sid, "go")
-    result = (await _tool_results(runtime["host"], await conductor.main_id(sid)))[-1]
-    assert str(result).startswith("error:")
-    assert "steer_worker" in str(result)
+    main = await conductor.main_id(sid)
+    _, listed, second = await _tool_results(runtime["host"], main)
+    assert "end your turn" in str(listed)
+    assert str(second).startswith("started worker")
+    assert len(await _workers(runtime)) == 2
+
+    await conductor.send(sid, "status?")
+    assert str((await _tool_results(runtime["host"], main))[-1]).startswith("Workers:")
     await conductor.drain()
-    assert (await runtime["host"].get(wid))["status"] == "done"
