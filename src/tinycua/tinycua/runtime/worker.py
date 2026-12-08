@@ -1,13 +1,13 @@
-"""Workers: a Digester loop plus the subagents it delegates to.
+"""Workers: an Information Digester loop plus the subagents it delegates to.
 
-A worker is one ``digester`` agent row whose ``worker_id`` is its own id. The
-Digester plans, delegates and judges through tools: ``find_facts`` (one
-FactFinder per question), ``draft_tasks`` (Drafter then Assessor) and
-``execute_task`` (Executor then Reviewer). Every subagent starts with only the
-worker's goal and its brief. There is no report tool: each agent's last
-message is its result, and the files it changed are appended automatically.
-When the Digester's loop ends, its last message is published as the worker's
-report in a ``worker.finished`` event.
+A worker is one ``information_digester`` agent row whose ``worker_id`` is its
+own id. The Information Digester plans, delegates and judges through tools:
+``find_facts`` (one FactFinder per question), ``draft_tasks`` (Task Analyzer
+then Task Assessor) and ``execute_task`` (Task Executor then Result Reviewer).
+Every subagent starts with only the worker's goal and its brief. There is no
+report tool: each agent's last message is its result, and the files it changed
+are appended automatically. When the Information Digester's loop ends, its last
+message is published as the worker's report in a ``worker.finished`` event.
 
 Example:
     >>> workers = Workers(host, contexts, WorkStore(db))
@@ -44,7 +44,7 @@ def _user(text: str) -> dict[str, str]:
 
 
 class Workers:
-    """Start Digester workers and build specs for every agent of a worker."""
+    """Start Information Digester workers and build specs for their agents."""
 
     def __init__(self, host: AgentHost, contexts: ContextFor, store: WorkStore) -> None:
         """Bind the workers to their runtime pieces.
@@ -58,7 +58,7 @@ class Workers:
         self._watchers: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
 
     async def start_worker(self, session_id: str, goal: str, parent_id: str) -> str:
-        """Create a Digester, store goal v1 and start it with the goal.
+        """Create an Information Digester, store goal v1 and start it with the goal.
 
         Args:
             session_id: Session the worker runs in.
@@ -66,20 +66,20 @@ class Workers:
             parent_id: Agent that started the worker (the main agent).
 
         Returns:
-            The worker id (the Digester's agent run id).
+            The worker id (the Information Digester's agent run id).
 
         Raises:
             ValueError: If ``goal`` is blank.
-            RoleError: If the Digester cannot be built (sandbox unavailable).
+            RoleError: If the Information Digester cannot be built (no sandbox).
         """
         if not (goal or "").strip():
             msg = "goal is empty"
             raise ValueError(msg)
         title = goal.strip().splitlines()[0][:60]
-        wid = new_agent_id("digester")
+        wid = new_agent_id("information_digester")
         await self._create(
             session_id,
-            "digester",
+            "information_digester",
             wid,
             parent_id=parent_id,
             worker_id=wid,
@@ -95,10 +95,10 @@ class Workers:
         return wid
 
     async def continue_worker(self, worker_id: str, message: str) -> None:
-        """Run a stopped Digester again with a new user message (e.g. an answer).
+        """Run a stopped Information Digester again with a new user message.
 
         Raises:
-            RuntimeError: If the Digester is still running.
+            RuntimeError: If the Information Digester is still running.
         """
         spec = await self.spec_for(worker_id)
         await self._cancel_orphans(worker_id)
@@ -120,7 +120,8 @@ class Workers:
         """Cancel subagents a restart left interrupted under this worker.
 
         Their delegating tool call died with the old process, so nothing can
-        resume them; the Digester delegates again if it still needs the work.
+        resume them; the Information Digester delegates again if it still needs
+        the work.
         """
         row = await self.host.get(worker_id)
         for agent in await self.host.list(row["session_id"]):
@@ -129,7 +130,7 @@ class Workers:
                 await self.host.finish(agent["id"], "cancelled", None, None)
 
     async def wait(self, worker_id: str) -> dict[str, Any] | None:
-        """Wait for the current Digester run and return its published outcome.
+        """Wait for the current Information Digester run and return its outcome.
 
         Returns:
             ``{worker_id, status, summary}``, or ``None`` when no run was
@@ -141,9 +142,9 @@ class Workers:
     async def cancel_worker(self, worker_id: str) -> bool:
         """Cancel a worker's whole tree, live or not.
 
-        The Digester is cancelled and waited for first, so it cannot react to
-        its subagents' cancellation or start new ones; then every subagent
-        that has not ended. A Digester that was not running in this process
+        The Information Digester is cancelled and waited for first, so it cannot
+        react to its subagents' cancellation or start new ones; then every subagent
+        that has not ended. An Information Digester that was not running in this process
         gets its ``worker.finished`` (``cancelled``) event here; a running one
         gets it from its watcher.
 
@@ -194,7 +195,7 @@ class Workers:
         ctx = await self.contexts(row["session_id"])
         role, wid = row["role"], row["worker_id"]
         extra: list[Tool] = []
-        if role == "digester":
+        if role == "information_digester":
             extra = [
                 *goal_tools(self.store, wid),
                 *fact_tools(self.store, wid, agent_id),
@@ -209,7 +210,7 @@ class Workers:
         return build_spec(ctx, role, agent_id, extra_tools=extra)
 
     async def _watch(self, wid: str) -> dict[str, Any] | None:
-        """Publish the Digester's final message as the worker's report.
+        """Publish the Information Digester's final message as the worker's report.
 
         There is no report tool: the last assistant message is the summary
         (a question in it is for the user, relayed by the main agent).
@@ -218,7 +219,7 @@ class Workers:
         return await self._publish(wid)
 
     async def _publish(self, wid: str) -> dict[str, Any]:
-        """Publish the ended Digester's ``worker.finished`` event.
+        """Publish the ended Information Digester's ``worker.finished`` event.
 
         Returns:
             ``{worker_id, status, summary}``; status is ``done``,
@@ -295,7 +296,7 @@ class Workers:
         return f"{text} - {task['description']}" if task["description"] else text
 
     def _delegation_tools(self, session_id: str, wid: str) -> list[Tool]:
-        """Build the Digester's delegation tools for one worker."""
+        """Build the Information Digester's delegation tools for one worker."""
         run = self._delegate
 
         @tool(name="find_facts")
@@ -318,21 +319,23 @@ class Workers:
 
         @tool(name="draft_tasks")
         async def draft_tasks(brief: str) -> str:
-            """Get a task plan from the Drafter, reviewed by the Assessor.
+            """Get a task plan from the Task Analyzer, reviewed by the Task Assessor.
 
             Args:
                 brief: What the plan must cover and anything to fix.
             """
             if not (brief or "").strip():
                 return "error: brief is empty"
-            drafter, draft = await run(session_id, wid, "drafter", brief)
+            analyzer_id, draft = await run(session_id, wid, "task_analyzer", brief)
             review = f"Review this task plan.\nRequest: {brief}\n\nPlan:\n{draft}"
-            assessor, verdict = await run(session_id, wid, "assessor", review)
-            return f"[{drafter}] draft:\n{draft}\n\n[{assessor}] review:\n{verdict}"
+            assessor_id, verdict = await run(session_id, wid, "task_assessor", review)
+            return (
+                f"[{analyzer_id}] draft:\n{draft}\n\n[{assessor_id}] review:\n{verdict}"
+            )
 
         @tool(name="execute_task")
         async def execute_task(task_id: int, instructions: str) -> str:
-            """Do one task with the Executor, then have the Reviewer check it.
+            """Do one task with the Task Executor; the Result Reviewer checks it.
 
             Args:
                 task_id: Task number from the plan.
@@ -343,16 +346,17 @@ class Workers:
             except ValueError as exc:
                 return f"error: {exc}"
             task = await self._task_text(wid, task_id)
-            executor, report = await run(
-                session_id, wid, "executor", f"Task {task}\n{instructions}"
+            executor_id, report = await run(
+                session_id, wid, "task_executor", f"Task {task}\n{instructions}"
             )
             review = (
                 f"Review the work on task {task}.\nInstructions: {instructions}\n\n"
-                f"Executor's last message:\n{report}"
+                f"Task Executor's last message:\n{report}"
             )
-            reviewer, verdict = await run(session_id, wid, "reviewer", review)
+            reviewer_id, verdict = await run(session_id, wid, "result_reviewer", review)
             return (
-                f"[{executor}] executor:\n{report}\n\n[{reviewer}] reviewer:\n{verdict}"
+                f"[{executor_id}] task_executor:\n{report}\n\n"
+                f"[{reviewer_id}] result_reviewer:\n{verdict}"
             )
 
         return [find_facts, draft_tasks, execute_task]

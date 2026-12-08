@@ -102,7 +102,7 @@ def test_cli_profile_flags_and_session_profile(live_url, capsys, tmp_path):
 def test_cli_send_wait_prints_reply_and_tree(live_url, capsys, script, session_id):
     """Condition: ``send --wait`` with a worker.
 
-    Expected: the reply, then a tree with main and its indented digester.
+    Expected: the reply, then a tree with main and its indented Information Digester.
     """
     script.queue["main"] = [
         [call("start_worker", goal="g"), {"content": "Working."}],
@@ -115,9 +115,12 @@ def test_cli_send_wait_prints_reply_and_tree(live_url, capsys, script, session_i
     assert lines[0] == "All done."
     assert "status: settled" in out
     assert any(line.startswith("- main main-") for line in lines)
-    assert any(line.startswith("  - digester digester-") for line in lines)
+    assert any(
+        line.startswith("  - information_digester information_digester-")
+        for line in lines
+    )
     code, out, _ = run(live_url, capsys, "agents", session_id)
-    assert [a["role"] for a in json.loads(out)] == ["main", "digester"]
+    assert [a["role"] for a in json.loads(out)] == ["main", "information_digester"]
 
 
 def test_cli_send_stream_prints_deltas_and_tools(live_url, capsys, script, session_id):

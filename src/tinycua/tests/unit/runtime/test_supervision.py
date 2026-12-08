@@ -50,9 +50,9 @@ async def test_safety_stop_ends_failed_with_last_message(
     Expected: status failed, last assistant message as result, reason as error.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
-    script.turns["executor"] = turns
-    aid = await host.create(sid, "executor")
-    spec = AgentSpec("executor", "sys", [echo], max_iterations=max_iterations)
+    script.turns["task_executor"] = turns
+    aid = await host.create(sid, "task_executor")
+    spec = AgentSpec("task_executor", "sys", [echo], max_iterations=max_iterations)
     assert await _run(host, aid, spec, "go") == "looking"
     row = await host.get(aid)
     assert (row["status"], row["error"]) == ("failed", reason)
@@ -64,42 +64,50 @@ async def test_natural_end_stores_final_message_as_done(runtime, script):
     Expected: status done, final message as result.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
-    script.turns["executor"] = [{"content": "all set"}]
-    aid = await host.create(sid, "executor")
-    assert await _run(host, aid, AgentSpec("executor", "sys"), "go") == "all set"
+    script.turns["task_executor"] = [{"content": "all set"}]
+    aid = await host.create(sid, "task_executor")
+    assert await _run(host, aid, AgentSpec("task_executor", "sys"), "go") == "all set"
     row = await host.get(aid)
     assert (row["status"], row["result"], row["error"]) == ("done", "all set", None)
 
 
 @pytest.fixture
 async def tree(runtime, script):
-    """Main → digester worker → executor, plus an unrelated stray agent."""
+    """Main → Information Digester worker → Task Executor, plus a stray agent."""
     host, sid = runtime["host"], runtime["session"]["id"]
     main = await host.create(sid, "main", title="Main")
-    worker = await host.create(sid, "digester", parent_id=main, title="Worker")
-    executor = await host.create(
-        sid, "executor", parent_id=worker, worker_id=worker, title="Build"
+    worker = await host.create(
+        sid, "information_digester", parent_id=main, title="Worker"
     )
-    stray = await host.create(sid, "digester", title="Stray")
+    task_executor = await host.create(
+        sid, "task_executor", parent_id=worker, worker_id=worker, title="Build"
+    )
+    stray = await host.create(sid, "information_digester", title="Stray")
     script.turns["main"] = [{"content": "main done"}]
-    script.turns["digester"] = [{"content": "worker done"}]
-    script.turns["executor"] = [{"content": "wrote parser.py with TOML support"}]
+    script.turns["information_digester"] = [{"content": "worker done"}]
+    script.turns["task_executor"] = [{"content": "wrote parser.py with TOML support"}]
     await _run(host, main, AgentSpec("main", "sys"), "hello main")
-    await _run(host, worker, AgentSpec("digester", "sys"), "plan the parser")
-    await _run(host, executor, AgentSpec("executor", "sys"), "write the TOML parser")
-    await _run(host, stray, AgentSpec("digester", "sys"), "secret TOML plans")
+    await _run(
+        host, worker, AgentSpec("information_digester", "sys"), "plan the parser"
+    )
+    await _run(
+        host, task_executor, AgentSpec("task_executor", "sys"), "write the TOML parser"
+    )
+    await _run(
+        host, stray, AgentSpec("information_digester", "sys"), "secret TOML plans"
+    )
     specs = []
 
     def spec_for(agent_id):
         specs.append(agent_id)
-        return AgentSpec("executor", "sys")
+        return AgentSpec("task_executor", "sys")
 
     return {
         "host": host,
         "sid": sid,
         "main": main,
         "worker": worker,
-        "executor": executor,
+        "task_executor": task_executor,
         "stray": stray,
         "specs": specs,
         "spec_for": spec_for,
@@ -114,7 +122,7 @@ def _tools(tree, scope, spec_for=None):
 
 
 async def test_list_agents_session_scope_includes_every_agent(tree):
-    """Condition: Digester scope (whole session).
+    """Condition: Information Digester scope (whole session).
 
     Expected: every agent incl. main, with role, status, title, parent, result.
     """
@@ -122,8 +130,8 @@ async def test_list_agents_session_scope_includes_every_agent(tree):
     lines = out.splitlines()
     assert len(lines) == 4
     assert any(
-        tree["executor"] in line
-        and "executor" in line
+        tree["task_executor"] in line
+        and "task_executor" in line
         and "done" in line
         and "Build" in line
         and f"parent={tree['worker']}" in line
@@ -140,7 +148,7 @@ async def test_list_agents_agent_scope_shows_only_descendants(tree):
     """
     out = await _tools(tree, tree["main"])["list_agents"].invoke()
     assert tree["worker"] in out
-    assert tree["executor"] in out
+    assert tree["task_executor"] in out
     assert tree["main"] not in out.replace(f"parent={tree['main']}", "")
     assert tree["stray"] not in out
 
@@ -151,12 +159,12 @@ async def test_read_transcript_returns_numbered_lines_in_range(tree):
     Expected: '#N role: text' lines; range respected.
     """
     read = _tools(tree, tree["main"])["read_transcript"]
-    out = await read.invoke(agent_id=tree["executor"])
+    out = await read.invoke(agent_id=tree["task_executor"])
     assert out.splitlines() == [
         "#0 user: write the TOML parser",
         "#1 assistant: wrote parser.py with TOML support",
     ]
-    assert await read.invoke(agent_id=tree["executor"], from_seq=1, to_seq=1) == (
+    assert await read.invoke(agent_id=tree["task_executor"], from_seq=1, to_seq=1) == (
         "#1 assistant: wrote parser.py with TOML support"
     )
 
@@ -167,7 +175,7 @@ async def test_read_transcript_out_of_scope_is_refused(tree, who):
 
     Expected: an error text without transcript data.
     """
-    agent_id = tree.get(who, "executor-nothere")
+    agent_id = tree.get(who, "task_executor-nothere")
     out = await _tools(tree, tree["main"])["read_transcript"].invoke(agent_id=agent_id)
     assert out.startswith("error:")
     assert "#0" not in out
@@ -181,7 +189,7 @@ async def test_search_transcripts_ranks_hits_within_scope(tree):
     search = _tools(tree, tree["main"])["search_transcripts"]
     out = await search.invoke(query="TOML")
     assert tree["stray"] not in out
-    assert out.splitlines()[0].startswith(f"{tree['executor']} #")
+    assert out.splitlines()[0].startswith(f"{tree['task_executor']} #")
     assert "secret" not in out
 
 
@@ -201,16 +209,16 @@ async def test_search_transcripts_filters_agent_ids_and_refuses_others(tree):
 
 
 async def test_ask_agent_resumes_finished_agent_and_returns_answer(tree, script):
-    """Condition: ask a finished executor a question (sync spec_for).
+    """Condition: ask a finished task_executor a question (sync spec_for).
 
     Expected: its answer; the question is appended to its own transcript.
     """
-    script.turns["executor"] = [{"content": "I used tomllib"}]
+    script.turns["task_executor"] = [{"content": "I used tomllib"}]
     ask = _tools(tree, tree["main"])["ask_agent"]
-    out = await ask.invoke(agent_id=tree["executor"], question="Which library?")
+    out = await ask.invoke(agent_id=tree["task_executor"], question="Which library?")
     assert out == "I used tomllib"
-    assert tree["specs"] == [tree["executor"]]
-    msgs = await tree["host"].messages(tree["executor"])
+    assert tree["specs"] == [tree["task_executor"]]
+    msgs = await tree["host"].messages(tree["task_executor"])
     assert [m["content"] for m in msgs[-2:]] == ["Which library?", "I used tomllib"]
 
 
@@ -219,10 +227,10 @@ async def test_ask_agent_accepts_async_spec_for(tree, script):
 
     Expected: the agent still answers.
     """
-    script.turns["digester"] = [{"content": "plan is ready"}]
+    script.turns["information_digester"] = [{"content": "plan is ready"}]
 
     async def spec_for(_agent_id):
-        return AgentSpec("digester", "sys")
+        return AgentSpec("information_digester", "sys")
 
     ask = _tools(tree, None, spec_for)["ask_agent"]
     assert await ask.invoke(agent_id=tree["stray"], question="?") == "plan is ready"
@@ -234,13 +242,15 @@ async def test_ask_agent_refuses_live_and_out_of_scope_agents(tree, script):
     Expected: error texts; the running agent is not restarted.
     """
     host = tree["host"]
-    script.turns["executor"] = [{"content": "slow", "chunk_delay": 0.05}]
-    await host.start(tree["executor"], AgentSpec("executor", "sys"), [_user("go")])
+    script.turns["task_executor"] = [{"content": "slow", "chunk_delay": 0.05}]
+    await host.start(
+        tree["task_executor"], AgentSpec("task_executor", "sys"), [_user("go")]
+    )
     ask = _tools(tree, tree["main"])["ask_agent"]
-    out = await ask.invoke(agent_id=tree["executor"], question="status?")
+    out = await ask.invoke(agent_id=tree["task_executor"], question="status?")
     assert out.startswith("error:")
     assert "read_transcript" in out
-    await host.wait(tree["executor"])
+    await host.wait(tree["task_executor"])
     out = await ask.invoke(agent_id=tree["stray"], question="?")
     assert out.startswith("error:")
     assert tree["specs"] == []

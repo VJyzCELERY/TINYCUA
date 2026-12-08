@@ -17,12 +17,12 @@ runtime stops besides a normal end are the SDK safety stops (`no_progress`,
 `max_iterations`, default 50 turns per start), which mark the agent
 `failed`.
 
-When the Digester delegates, the runtime appends the files each subagent
+When the Information Digester delegates, the runtime appends the files each subagent
 changed to its result:
 
 - Sandboxed roles: `files changed (sandbox only): a, b` (plus `deleted: ...`),
   read from the sandbox upper layer.
-- Executor: `files changed: a, b` from its recorded `file_changes` rows.
+- Task Executor: `files changed: a, b` from its recorded `file_changes` rows.
 - `files changed: none` when nothing changed.
 
 ## Tool kinds
@@ -31,7 +31,7 @@ changed to its result:
 |---|---|
 | `read_files` | `read`, `ls`, `grep`, `find` |
 | `files` | `read`, `write`, `edit`, `ls`, `find`, `grep` (`write`/`edit` results include a unified diff) |
-| `bash` | `bash` (sandboxed under bwrap, or real with change recording for the executor) |
+| `bash` | `bash` (sandboxed under bwrap, or real with change recording for the Task Executor) |
 | `web` | `fetch_url`; `web_search` only when the `searxng_url` setting is set |
 | `memory` | `recall`, `pin`, `mark` |
 | `read_output` | `read_output` (pages through clipped `bash` output) |
@@ -43,16 +43,16 @@ changed to its result:
 | Role | Sandboxed | Built-in tool kinds | Extra tools |
 |---|---|---|---|
 | `main` | no (has no write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
-| `digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
-| `fact_finder` | yes | same as digester | `record_fact`, `list_facts` |
-| `drafter` | yes | same as digester | `record_fact`, `list_facts` |
-| `assessor` | yes | same as digester | `record_fact`, `list_facts` |
-| `executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen_act` | `record_fact`, `list_facts` |
-| `reviewer` | yes | same as digester | `record_fact`, `list_facts` |
+| `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
+| `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
+| `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts` |
+| `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts` |
+| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen_act` | `record_fact`, `list_facts` |
+| `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts` |
 
 Every role gets full read access. Sandboxed roles may write, but only to
 their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), and never
-need approval. The executor's `bash`, `write`, `edit` and screen act tools
+need approval. The Task Executor's `bash`, `write`, `edit` and screen act tools
 need approval in `ask` sessions.
 
 ## Roles
@@ -82,13 +82,13 @@ It uses the LLM gate's priority lane.
   any is marked, a last line asks main to ask the user and then
   `resume_worker` or `cancel_worker`. Nothing is cleaned up automatically.
 - **Last message:** the chat reply. After a worker ends (except when main
-  cancelled it itself), main gets a report turn with `[worker <id> finished: <status>]` and the Digester's last
+  cancelled it itself), main gets a report turn with `[worker <id> finished: <status>]` and the Information Digester's last
   message; its reply should state the result in plain words or ask the
   user the worker's question.
 
-### digester
+### information_digester (Information Digester)
 
-The worker itself: one Digester per worker; its `worker_id` is its own id.
+The worker itself: one Information Digester per worker; its `worker_id` is its own id.
 It plans, delegates and judges, and is re-entered after every delegation
 (it is the worker's loop).
 
@@ -101,11 +101,11 @@ It plans, delegates and judges, and is re-entered after every delegation
 - **Delegation** (`runtime/worker.py`):
   - `find_facts(questions)`: one FactFinder per question, run concurrently;
     answers come back together, each prefixed with the agent id.
-  - `draft_tasks(brief)`: the Drafter writes a plan, then the Assessor
-    reviews it; the Digester gets both.
+  - `draft_tasks(brief)`: the Task Analyzer writes a plan, then the Task Assessor
+    reviews it; the Information Digester gets both.
   - `execute_task(task_id, instructions)`: marks the task `in_progress`, the
-    Executor does it, then the Reviewer checks it given the Executor's last
-    message; the Digester gets both. The Digester sets the final task status
+    Task Executor does it, then the Result Reviewer checks it given the Task Executor's last
+    message; the Information Digester gets both. The Information Digester sets the final task status
     itself with `update_task`.
 - **Supervision:** all four tools, over every agent in the session (main
   included).
@@ -114,10 +114,10 @@ It plans, delegates and judges, and is re-entered after every delegation
   `NEEDS_INPUT`; what changed and how it was checked; for `NEEDS_INPUT`, one
   question for the user.
 
-The Digester's own `write`, `edit` and `bash` only touch its sandbox. Real
+The Information Digester's own `write`, `edit` and `bash` only touch its sandbox. Real
 changes happen only through `execute_task`.
 
-### fact_finder
+### fact_finder (Fact Finder)
 
 - **Purpose:** answer one question with facts, using files, commands and the
   web.
@@ -125,20 +125,20 @@ changes happen only through `execute_task`.
   URL), and what could not be found. Facts should also be saved with
   `record_fact` as they are found.
 
-### drafter
+### task_analyzer (Task Analyzer)
 
 - **Purpose:** write a task plan for the goal; it does not do the tasks.
 - **Last message (guidance):** the plan; per task a short title, what to do
   with exact paths, and how to check it.
 
-### assessor
+### task_assessor (Task Assessor)
 
-- **Purpose:** review the Drafter's plan (given in its brief) against the
+- **Purpose:** review the Task Analyzer's plan (given in its brief) against the
   goal.
 - **Last message (guidance):** first line `READY` or `REVISE`; for
   `REVISE`, each problem and its fix.
 
-### executor
+### task_executor (Task Executor)
 
 - **Purpose:** do one task in the real session directory; the only role
   whose writes, commands and GUI actions are real. It also explores.
@@ -146,10 +146,11 @@ changes happen only through `execute_task`.
   checked the result, and anything it could not do. It need not list
   changed files; the runtime appends them.
 
-### reviewer
+### result_reviewer (Result Reviewer)
 
-- **Purpose:** check the Executor's work on one task by reading files and
-  running checks itself; it does not fix anything.
+- **Purpose:** check the Task Executor's work on one task by reading files and
+  running a few targeted checks itself (no testing beyond the task); it
+  does not fix anything.
 - **Last message (guidance):** first line `APPROVED` or `NEEDS_FIX`; what it
   checked and saw; for `NEEDS_FIX`, each problem and its fix.
 
@@ -161,17 +162,17 @@ it inspects or questions the agent instead of forcing a retry. The tools
 
 | Supervisor | Scope |
 |---|---|
-| `digester` | Every agent in the session, including the main agent and other workers |
+| `information_digester` | Every agent in the session, including the main agent and other workers |
 | `main` | Agents descending from it through `parent_id` or `worker_id`: its workers and their subagents (not itself) |
 
-Subagents other than the Digester have no supervision tools.
+Subagents other than the Information Digester have no supervision tools.
 
 | Tool | Behavior |
 |---|---|
 | `list_agents()` | One line per agent in scope: id, role, status, title, parent, first 120 characters of the result. |
 | `read_transcript(agent_id, from_seq=0, to_seq=None)` | Numbered `#N role: text` lines; at most 200 lines per call. |
 | `search_transcripts(query, agent_ids=None)` | FTS5 keyword search (BM25 order) over in-scope transcripts, at most 30 hits. |
-| `ask_agent(agent_id, question)` | Resumes a finished (`done`, `failed` or `cancelled`) agent with the question as a new user message in its own transcript, waits, and returns its answer. A running, paused or interrupted agent returns an error suggesting `read_transcript`. The main agent is never asked (resuming it would rebuild it without its worker tools and write into the user's chat); the Digester gets an error pointing to `read_transcript` and `search_transcripts`. |
+| `ask_agent(agent_id, question)` | Resumes a finished (`done`, `failed` or `cancelled`) agent with the question as a new user message in its own transcript, waits, and returns its answer. A running, paused or interrupted agent returns an error suggesting `read_transcript`. The main agent is never asked (resuming it would rebuild it without its worker tools and write into the user's chat); the Information Digester gets an error pointing to `read_transcript` and `search_transcripts`. |
 
 Out-of-scope ids return `error: no agent <id> in your scope`.
 

@@ -1,10 +1,10 @@
 """Worker goal, facts and task list, plus the tools that edit them.
 
-The Digester distills what it learns into the worker's **goal** (free text:
+The Information Digester distills what it learns into the worker's **goal** (free text:
 objective, constraints, acceptance notes, key facts). Every goal write is a new
 version; the latest is current and is injected into each subagent brief.
 Facts are short statements agents record with their source; tasks are the
-Digester-owned plan. Tool outputs stay short for small models, and invalid
+Information Digester-owned plan. Tool outputs stay short for small models, and invalid
 input comes back as ``error: ...`` text instead of an exception.
 """
 
@@ -225,7 +225,7 @@ def brief_with_goal(goal: str | None, brief: str) -> str:
 
 
 def goal_tools(store: WorkStore, worker_id: str) -> list[Tool]:
-    """Build the Digester's ``set_goal`` and ``update_goal`` tools.
+    """Build the Information Digester's ``set_goal`` and ``update_goal`` tools.
 
     Args:
         store: Work store.

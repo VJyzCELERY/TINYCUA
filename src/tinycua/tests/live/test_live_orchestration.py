@@ -79,7 +79,7 @@ async def test_live_greeting_is_answered_directly(live_runtime):
 async def test_live_file_request_runs_through_worker(live_runtime):
     """Condition: the user asks for a file in the session dir.
 
-    Expected: main starts a worker, an executor runs, and the file exists.
+    Expected: main starts a worker, a Task Executor runs, and the file exists.
     """
     conductor, sid = live_runtime["conductor"], live_runtime["session"]["id"]
 
@@ -90,6 +90,6 @@ async def test_live_file_request_runs_through_worker(live_runtime):
 
     tree = await _tree(live_runtime["host"], sid)
     roles = [role for role, _ in tree]
-    assert "digester" in roles, tree
-    assert "executor" in roles, tree
+    assert "information_digester" in roles, tree
+    assert "task_executor" in roles, tree
     assert (live_runtime["workdir"] / "hello.txt").is_file(), tree

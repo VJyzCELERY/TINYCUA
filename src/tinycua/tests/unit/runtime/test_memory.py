@@ -28,7 +28,7 @@ HISTORY = [
 
 @pytest.fixture
 async def agent(runtime):
-    aid = await runtime["host"].create(runtime["session"]["id"], "executor")
+    aid = await runtime["host"].create(runtime["session"]["id"], "task_executor")
     for seq, message in enumerate(HISTORY):
         await runtime["host"].append_message(aid, seq, message)
     tools = {t.name: t for t in memory_tools(runtime["db"], aid)}
@@ -75,7 +75,7 @@ async def test_recall_range_lists_lines_and_reports_missing_ref(agent):
 
 async def test_recall_is_scoped_to_the_calling_agent(agent):
     """Condition: another agent recalls the same keyword. Expected: no matches."""
-    other = await agent["host"].create(agent["session"]["id"], "drafter")
+    other = await agent["host"].create(agent["session"]["id"], "task_analyzer")
     tools = {t.name: t for t in memory_tools(agent["db"], other)}
     assert await tools["recall"].invoke(query="TOML") == "no matches"
 

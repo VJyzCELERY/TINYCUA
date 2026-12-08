@@ -3,7 +3,7 @@
 A user message interrupt-pauses the session's workers, runs one main-agent
 turn, then auto-resumes them. The main agent controls the workers it started
 through tools. When a worker finishes, a follow-up main turn receives its
-report (its Digester's last message) so the main agent can answer the user,
+report (its Information Digester's last message) so the main agent can answer the user,
 or ask the user a question the worker ended with.
 
 Example:
@@ -29,7 +29,7 @@ from tinycua.runtime.worker import Workers
 
 logger = logging.getLogger(__name__)
 
-_WORKER = "digester"
+_WORKER = "information_digester"
 _NOT_YOURS = "error: no worker {} of yours; use list_workers"
 CONTINUE_MESSAGE = "Continue where you left off."
 _STALE_HINT = (
@@ -100,16 +100,16 @@ class Conductor:
     async def continue_worker(
         self, session_id: str, worker_id: str, message: str | None = None
     ) -> None:
-        """Run a stopped worker's Digester again and report when it ends.
+        """Run a stopped worker's Information Digester again and report when it ends.
 
         Args:
             session_id: Session of the worker.
-            worker_id: Worker (Digester) that is not running.
+            worker_id: Worker (Information Digester) that is not running.
             message: New user message; defaults to ``CONTINUE_MESSAGE``.
 
         Raises:
-            RuntimeError: If the Digester is still running.
-            RoleError: If the Digester cannot be built (sandbox unavailable).
+            RuntimeError: If the Information Digester is still running.
+            RoleError: If the Information Digester cannot be built (no sandbox).
         """
         await self.workers.continue_worker(worker_id, message or CONTINUE_MESSAGE)
         self._watch(session_id, worker_id)
@@ -207,7 +207,7 @@ class Conductor:
             logger.exception("worker report turn failed worker_id=%s", wid)
 
     async def _live_tree(self, session_id: str, wid: str) -> list[str]:
-        """Live agents of a worker, subagents first, the Digester last."""
+        """Live agents of a worker, subagents first, the Information Digester last."""
         rows = await self.host.list(session_id)
         ids = [
             r["id"]

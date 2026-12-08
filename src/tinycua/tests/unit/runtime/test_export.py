@@ -11,8 +11,8 @@ async def test_export_session_json_and_jsonl(runtime, script):
     """
     host, sid = runtime["host"], runtime["session"]["id"]
     main = await host.create(sid, "main")
-    child = await host.create(sid, "executor", parent_id=main)
-    for aid, role in ((main, "main"), (child, "executor")):
+    child = await host.create(sid, "task_executor", parent_id=main)
+    for aid, role in ((main, "main"), (child, "task_executor")):
         await host.start(
             aid, AgentSpec(role, "s", []), [{"role": "user", "content": role}]
         )
@@ -20,7 +20,7 @@ async def test_export_session_json_and_jsonl(runtime, script):
     tree = json.loads(await export_session(runtime["db"], sid, "json"))
     assert tree["session"]["id"] == sid
     assert tree["agents"][0]["role"] == "main"
-    assert tree["agents"][0]["children"][0]["role"] == "executor"
+    assert tree["agents"][0]["children"][0]["role"] == "task_executor"
     assert tree["agents"][0]["messages"][0]["content"] == "main"
     lines = [
         json.loads(x)
@@ -28,5 +28,5 @@ async def test_export_session_json_and_jsonl(runtime, script):
     ]
     assert {(x["role"], x["agent_role"]) for x in lines} >= {
         ("user", "main"),
-        ("user", "executor"),
+        ("user", "task_executor"),
     }

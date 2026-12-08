@@ -2,12 +2,12 @@
 
 Each role is a prompt file (``prompts/<role>.md``), a list of tool kinds and
 a sandbox flag. Sandboxed roles write to a copy-on-write overlay under
-``<data>/sandboxes/<agent_run_id>``; the executor writes the real session
+``<data>/sandboxes/<agent_run_id>``; the Task Executor writes the real session
 directory and every change is recorded in the change log.
 
 Example:
     >>> ctx = RoleContext(db, session, data_dir, approvals, changes)
-    >>> spec = build_spec(ctx, "drafter", aid, extra_tools=delegation_tools)
+    >>> spec = build_spec(ctx, "task_analyzer", aid, extra_tools=delegation_tools)
     >>> await host.start(aid, spec, [brief])
 """
 
@@ -87,12 +87,12 @@ ROLES: dict[str, Role] = {
     r.name: r
     for r in (
         _role("main", ("read_files", "web", "memory", "screen"), False, priority=True),
-        _role("digester", _SUBAGENT_KINDS, True),
+        _role("information_digester", _SUBAGENT_KINDS, True),
         _role("fact_finder", _SUBAGENT_KINDS, True),
-        _role("drafter", _SUBAGENT_KINDS, True),
-        _role("assessor", _SUBAGENT_KINDS, True),
-        _role("executor", (*_WORKER_KINDS, "screen_act"), False),
-        _role("reviewer", _SUBAGENT_KINDS, True),
+        _role("task_analyzer", _SUBAGENT_KINDS, True),
+        _role("task_assessor", _SUBAGENT_KINDS, True),
+        _role("task_executor", (*_WORKER_KINDS, "screen_act"), False),
+        _role("result_reviewer", _SUBAGENT_KINDS, True),
     )
 }
 
@@ -106,7 +106,7 @@ class RoleContext:
         session: Session row (``id``, ``workdir``; approval mode is read per call).
         data_dir: Data directory holding ``sandboxes/`` and ``outputs/``.
         approvals: Source of ``before_tool`` approval guards.
-        changes: Change log recording the executor's real writes.
+        changes: Change log recording the Task Executor's real writes.
         searxng_url: SearXNG base URL; ``web_search`` only when set.
         allow_private: Let ``fetch_url`` reach non-public addresses.
         sandbox_unavailable: ``probe_sandbox`` result; when set, sandboxed

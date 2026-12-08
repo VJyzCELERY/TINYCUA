@@ -35,17 +35,17 @@ def _clear_ran():
 
 
 async def _start(runtime, script, approvals, *, sandboxed=False, mode="ask"):
-    """Start an executor that calls ls, then bash, then answers."""
+    """Start a Task Executor that calls ls, then bash, then answers."""
     host, sid = runtime["host"], runtime["session"]["id"]
     await runtime["sessions"].update(sid, approval_mode=mode)
-    script.turns["executor"] = [
+    script.turns["task_executor"] = [
         {"tool_calls": [{"name": "ls", "arguments": {}}]},
         {"tool_calls": [{"name": "bash", "arguments": {"command": "make"}}]},
         {"content": "finished"},
     ]
-    aid = await host.create(sid, "executor")
+    aid = await host.create(sid, "task_executor")
     guard = approvals.guard(sid, sandboxed=sandboxed)
-    spec = AgentSpec("executor", "sys", [ls, bash], before_tool=guard)
+    spec = AgentSpec("task_executor", "sys", [ls, bash], before_tool=guard)
     await host.start(aid, spec, [{"role": "user", "content": "go"}])
     return aid
 
@@ -159,17 +159,17 @@ def screen_click(x: int, y: int) -> str:
 
 
 async def test_ask_mode_gates_screen_input_tools(runtime, script):
-    """Condition: ask mode, executor calls screen_click, user denies.
+    """Condition: ask mode, task_executor calls screen_click, user denies.
     Expected: a pending approval for screen_click; the click never runs."""
     approvals = Approvals(runtime["db"], runtime["host"])
     host, sid = runtime["host"], runtime["session"]["id"]
-    script.turns["executor"] = [
+    script.turns["task_executor"] = [
         {"tool_calls": [{"name": "screen_click", "arguments": {"x": 1, "y": 2}}]},
         {"content": "finished"},
     ]
-    aid = await host.create(sid, "executor")
+    aid = await host.create(sid, "task_executor")
     guard = approvals.guard(sid, sandboxed=False)
-    spec = AgentSpec("executor", "sys", [screen_click], before_tool=guard)
+    spec = AgentSpec("task_executor", "sys", [screen_click], before_tool=guard)
     await host.start(aid, spec, [{"role": "user", "content": "go"}])
 
     pending = await _pending(approvals, sid)

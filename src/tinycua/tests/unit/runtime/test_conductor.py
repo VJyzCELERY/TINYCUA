@@ -53,7 +53,7 @@ async def _tool_results(host, aid):
 
 async def _workers(runtime):
     rows = await runtime["host"].list(runtime["session"]["id"])
-    return [r for r in rows if r["role"] == "digester"]
+    return [r for r in rows if r["role"] == "information_digester"]
 
 
 async def test_send_greeting_answers_directly(runtime, script, conductor):
@@ -85,7 +85,7 @@ async def test_worker_finish_triggers_main_report_turn(runtime, script, conducto
         [_call("start_worker", goal=GOAL), {"content": "Working on it."}],
         [{"content": "hello.txt was created."}],
     ]
-    script.turns["digester"] = [{"content": "created hello.txt"}]
+    script.turns["information_digester"] = [{"content": "created hello.txt"}]
     sid = runtime["session"]["id"]
 
     reply = await conductor.send(sid, "make hello.txt")
@@ -106,9 +106,9 @@ async def test_needs_input_answer_continues_worker(runtime, script, conductor):
     """Condition: a worker ends by asking a question; the answer is passed back.
 
     Expected: the report carries the question, and resume_worker on the
-    ended worker re-runs its digester with the answer.
+    ended worker re-runs its Information Digester with the answer.
     """
-    script.queue["digester"] = [
+    script.queue["information_digester"] = [
         [{"content": "Which name should the file use? Name?"}],
         [{"content": "named it"}],
     ]
@@ -133,8 +133,8 @@ async def test_needs_input_answer_continues_worker(runtime, script, conductor):
     await conductor.send(sid, "bob")
     await conductor.drain()
 
-    digester_texts = str(await runtime["host"].messages(worker["id"]))
-    assert "bob" in digester_texts
+    worker_texts = str(await runtime["host"].messages(worker["id"]))
+    assert "bob" in worker_texts
     assert (await runtime["host"].get(main))["result"] == "Done: named it."
 
 
@@ -149,7 +149,9 @@ async def test_user_message_interrupts_and_auto_resumes_worker(
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
     # Long enough to still be streaming when the user message arrives.
-    script.turns["digester"] = [{"content": "word " * 150, "chunk_delay": 0.02}]
+    script.turns["information_digester"] = [
+        {"content": "word " * 150, "chunk_delay": 0.02}
+    ]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
     control, seen = conductor.control, {}
@@ -201,7 +203,7 @@ async def test_pause_holds_and_resume_releases_worker(runtime, script, conductor
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
-    script.turns["digester"] = [SLOW]
+    script.turns["information_digester"] = [SLOW]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
     wid = worker["id"]
@@ -232,13 +234,15 @@ async def test_pause_holds_and_resume_releases_worker(runtime, script, conductor
 async def test_steer_and_cancel_worker(runtime, script, conductor):
     """Condition: main steers a running worker, then cancels it.
 
-    Expected: the steer reaches the digester; cancel ends it as cancelled,
+    Expected: the steer reaches the Information Digester; cancel ends it as cancelled,
     publishes worker.finished cancelled once, and no report turn follows.
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
     # Long enough that the cancel always lands first.
-    script.turns["digester"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    script.turns["information_digester"] = [
+        {"content": "word " * 300, "chunk_delay": 0.02}
+    ]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
     wid = worker["id"]
@@ -274,7 +278,7 @@ async def _restarted_worker(runtime, script, conductor):
     await conductor.drain()
     [worker] = await _workers(runtime)
     wid = worker["id"]
-    orphan = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    orphan = await host.create(sid, "task_executor", parent_id=wid, worker_id=wid)
     for aid in (wid, orphan):
         await host.set_status(aid, "interrupted")
         await host.pause(aid, hold=True)
@@ -294,11 +298,11 @@ async def _main_text(runtime, conductor, sid):
 async def test_resume_worker_continues_interrupted_worker(runtime, script, conductor):
     """Condition: main resumes a worker a restart left interrupted, no message.
 
-    Expected: the Digester runs again with the default message, its orphaned
+    Expected: the Information Digester runs again with the default message, its orphaned
     subagent is cancelled, and a report turn follows.
     """
     sid, wid, orphan = await _restarted_worker(runtime, script, conductor)
-    script.turns["digester"] = [{"content": "finished after restart"}]
+    script.turns["information_digester"] = [{"content": "finished after restart"}]
     script.queue["main"] = [
         [_call("resume_worker", worker_id=wid), {"content": "resuming"}],
         [{"content": "it is done"}],
@@ -318,10 +322,10 @@ async def test_resume_worker_continues_interrupted_worker(runtime, script, condu
 async def test_continue_worker_watches_for_the_report_turn(runtime, script, conductor):
     """Condition: an interrupted worker is continued from outside main (API/UI).
 
-    Expected: the Digester gets the message and main receives its report.
+    Expected: the Information Digester gets the message and main receives its report.
     """
     sid, wid, _ = await _restarted_worker(runtime, script, conductor)
-    script.turns["digester"] = [{"content": "picked up again"}]
+    script.turns["information_digester"] = [{"content": "picked up again"}]
     script.queue["main"] = [[{"content": "relayed"}]]
 
     await conductor.continue_worker(sid, wid, "keep going")
@@ -363,7 +367,9 @@ async def test_user_cancel_of_running_worker_gets_report_turn(
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
-    script.turns["digester"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    script.turns["information_digester"] = [
+        {"content": "word " * 300, "chunk_delay": 0.02}
+    ]
     await conductor.send(sid, "go")
     [worker] = await _workers(runtime)
     script.queue["main"] = [[{"content": "the worker was cancelled"}]]

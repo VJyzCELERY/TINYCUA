@@ -1,6 +1,6 @@
 """Host SDK ``AgentRun``s with persisted transcripts, status and events.
 
-Every agent (main, digester, subagents) is one ``agent_runs`` row. Starting
+Every agent (main, information_digester, subagents) is one ``agent_runs`` row. Starting
 an agent loads its stored history, appends new messages, and runs it with
 hooks that persist each turn, publish events, and take an LLM gate slot.
 
@@ -43,7 +43,7 @@ class AgentSpec:
     """What to run: role, system instructions, tools and policies.
 
     Attributes:
-        role: Role name (``main``, ``digester``, ``executor``...).
+        role: Role name (``main``, ``information_digester``, ``task_executor``...).
         instructions: System prompt.
         tools: Tools available to the agent.
         priority: Use the LLM gate's priority lane (main agent).
@@ -151,7 +151,7 @@ def _event_body(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def new_agent_id(role: str) -> str:
-    """Return a fresh agent run id such as ``executor-1a2b3c4d``."""
+    """Return a fresh agent run id such as ``task_executor-1a2b3c4d``."""
     return f"{role}-{uuid.uuid4().hex[:8]}"
 
 

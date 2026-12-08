@@ -8,7 +8,7 @@ SYSTEM = {"role": "system", "content": "sys"}
 
 
 async def _agent(runtime):
-    return await runtime["host"].create(runtime["session"]["id"], "executor")
+    return await runtime["host"].create(runtime["session"]["id"], "task_executor")
 
 
 def _history(turns: int, size: int = 400) -> list[dict]:

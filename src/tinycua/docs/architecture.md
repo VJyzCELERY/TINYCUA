@@ -2,7 +2,7 @@
 
 TinyCUA decomposes *context exposure*: every model call sees only what one
 role needs. A persistent **main agent** talks to the user and controls
-long-running **workers**. Each worker is a **Digester** loop that plans,
+long-running **workers**. Each worker is an **Information Digester** loop that plans,
 delegates to short-lived subagents, and judges their results. See
 [roles.md](roles.md) for the roles and their tools.
 
@@ -26,7 +26,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. |
 | `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a `Workers:` status block (stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
 | `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
-| `Workers` | `runtime/worker.py` | Starts, continues and cancels Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and appends the files each subagent changed to its result. |
+| `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and appends the files each subagent changed to its result. |
 | `WorkStore` | `runtime/work.py` | Worker goal versions, facts and tasks, plus the tools that edit them. |
 | Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
 | Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
@@ -39,11 +39,11 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
 | `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
 | `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
-| Screen tools | `cua/tools.py`, `cua/screen.py` | `screen_capture` and `screen_windows` for every role; `screen_launch` and XTEST input (click, type, key, scroll) for the executor only. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. |
+| Screen tools | `cua/tools.py`, `cua/screen.py` | `screen_capture` and `screen_windows` for every role; `screen_launch` and XTEST input (click, type, key, scroll) for the Task Executor only. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. |
 
 ### Sandbox
 
-Every role except the main agent and the executor is sandboxed. A sandboxed
+Every role except the main agent and the Task Executor is sandboxed. A sandboxed
 agent sees the session directory, but its writes land in
 `<data>/sandboxes/<agent_run_id>/upper`:
 
@@ -64,7 +64,7 @@ worker can start.
 
 ### Real writes and the change log
 
-The executor writes the real session directory. Its file tools record each
+The Task Executor writes the real session directory. Its file tools record each
 write through `Workspace.on_change`; its `bash` snapshots the tree before and
 after the command and records every changed file (`files_changed` in the
 result). Snapshots skip `.git`, `node_modules`, `.venv`, `__pycache__`,
@@ -100,7 +100,7 @@ label ranges with `mark`.
 
 1. **Interrupt.** `POST /api/sessions/{id}/messages` calls
    `Conductor.send`. Under the session lock, `SessionControl.interrupt_session`
-   pauses every live, running, unheld non-main agent (Digesters and their
+   pauses every live, running, unheld non-main agent (Information Digesters and their
    subagents). Each pauses at its next checkpoint, so an in-flight tool call
    finishes first.
 2. **Main turn.** The main agent (created on first use) starts with its
@@ -108,21 +108,21 @@ label ranges with `mark`.
    `Workers:` list (id, status, held, title). It answers directly with its
    read-only tools or calls `start_worker(goal)`, `steer_worker`,
    `pause_worker`, `resume_worker`, `cancel_worker`.
-3. **Worker.** `start_worker` creates a `digester` row whose `worker_id` is
-   its own id, stores goal version 1, and starts the Digester with the goal.
+3. **Worker.** `start_worker` creates an `information_digester` row whose `worker_id` is
+   its own id, stores goal version 1, and starts the Information Digester with the goal.
    The tool returns at once; the main turn continues.
-4. **Subagents.** The Digester calls `find_facts` (one FactFinder per
+4. **Subagents.** The Information Digester calls `find_facts` (one FactFinder per
    question, run concurrently and gated by `LLMGate`), `draft_tasks`
-   (Drafter, then Assessor on the draft) and `execute_task` (Executor, then
-   Reviewer on the Executor's last message). Each subagent's first message is
+   (Task Analyzer, then Task Assessor on the draft) and `execute_task` (Task Executor, then
+   Result Reviewer on the Task Executor's last message). Each subagent's first message is
    the worker's current goal plus its brief. When it ends, its last message is
-   returned to the Digester with `files changed: ...` appended (sandbox
+   returned to the Information Digester with `files changed: ...` appended (sandbox
    upper-layer files for sandboxed roles, `file_changes` rows for the
-   executor).
+   Task Executor).
 5. **Auto-resume.** When the main turn ends, the reply is returned to the
    caller and every agent paused in step 1 resumes unless it was held in the
    meantime (by `pause_worker` or a UI/API pause).
-6. **Report turn.** When the Digester's loop ends, its last message is
+6. **Report turn.** When the Information Digester's loop ends, its last message is
    published as `worker.finished` (`done`, `cancelled`, or `failed` for any
    other end state). The Conductor then runs a main turn whose input is
    `[worker <id> finished: <status>]` plus that message, so the main agent
@@ -131,13 +131,13 @@ label ranges with `mark`.
    gets no report turn; one cancelled through the API/UI does, if it was
    running in this process.
 7. **Cancel.** Cancelling a worker (main's `cancel_worker`, or API `cancel`
-   on a Digester) cancels the Digester first, so it cannot react or start new
+   on an Information Digester) cancels the Information Digester first, so it cannot react or start new
    subagents, then every subagent of it that has not ended, live or stored,
    and waits for them. A stored worker gets its `worker.finished` event at
    that point. Nothing of the worker is left running, paused or
    `interrupted`.
 8. **Answer.** The user's answer reaches the worker through main's
-   `resume_worker(worker_id, message)`, which continues an ended Digester with
+   `resume_worker(worker_id, message)`, which continues an ended Information Digester with
    the message in its own transcript.
 
 Agents in a worker only see the goal and their brief. Supervisors get more
@@ -148,13 +148,16 @@ detail through the supervision tools rather than through forced reports.
 SQLite (WAL, foreign keys on) at `<data>/tinycua.db`. Migrations are the
 numbered files in `tinycua/store/schema/` applied at startup through
 `PRAGMA user_version`; opening a database from a newer schema fails.
+`003_role_names.sql` renames the early beta role names (`digester`,
+`drafter`, `assessor`, `executor`, `reviewer`) in `agent_runs.role` to the
+current ones; agent ids keep their old prefix.
 
 | Table | Key columns | Notes |
 |---|---|---|
 | `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`. |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
-| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `ended_at` | Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, executor). |
+| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `ended_at` | Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
 | `messages` | `agent_run_id`, `seq`, `role`, `content_json`, `text` | Full LLM-bound history per agent, unique per `(agent_run_id, seq)`. |
 | `messages_fts` | `text` | FTS5 index kept in sync by triggers; used by `recall` and `search_transcripts`. |
 | `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only; SSE replay source. |
@@ -205,7 +208,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `run.steered` | `{"content"}` | a steer message was added to the run |
 | `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
-| `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Digester loop ended, or a stored worker was cancelled |
+| `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Information Digester loop ended, or a stored worker was cancelled |
 | `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is `null` | each stored capture |
 
 ## Restart recovery
@@ -219,12 +222,12 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
   stored history.
 - An interrupted worker is continued by the main agent's
   `resume_worker(worker_id, message?)` or an API/UI `resume` on the
-  Digester (`Conductor.continue_worker`): there is no live run to release,
-  so the Digester is started again with the message (default "Continue
+  Information Digester (`Conductor.continue_worker`): there is no live run to release,
+  so the Information Digester is started again with the message (default "Continue
   where you left off.") on top of its stored transcript, and its report
   turn follows when it ends. Its subagents left `interrupted` are first
   marked `cancelled` (their delegating tool call died with the old
-  process); the Digester delegates again if it still needs the work.
+  process); the Information Digester delegates again if it still needs the work.
 - An API/UI `resume` on an interrupted subagent returns `409 conflict`: it
   cannot run on its own; resuming its worker delegates again. On an
   interrupted main agent it only clears the hold; main starts again on the

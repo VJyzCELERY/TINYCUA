@@ -1,4 +1,4 @@
-"""Tests for the Digester worker loop and its delegation tools (runtime/worker.py)."""
+"""Tests for the Information Digester worker loop and its delegation tools."""
 
 import asyncio
 
@@ -44,7 +44,7 @@ def _call(name, **arguments):
 
 
 async def _start(runtime, workers, script, *turns):
-    script.turns["digester"] = [*turns, {"content": "all done"}]
+    script.turns["information_digester"] = [*turns, {"content": "all done"}]
     main = await runtime["host"].create(runtime["session"]["id"], "main")
     wid = await workers.start_worker(runtime["session"]["id"], GOAL, main)
     outcome = await workers.wait(wid)
@@ -67,22 +67,28 @@ async def _finished_events(runtime):
     return [e for e in events if e["type"] == "worker.finished"]
 
 
-async def test_start_worker_stores_goal_and_digester_row(runtime, workers, script):
+async def test_start_worker_stores_goal_and_information_digester_row(
+    runtime, workers, script
+):
     """Condition: start a worker under a main agent.
 
-    Expected: digester row is its own worker, child of main; goal v1 stored and
-    sent as the first user message.
+    Expected: Information Digester row is its own worker, child of main; goal v1
+    stored and sent as the first user message.
     """
     main, wid, _ = await _start(runtime, workers, script)
     host = runtime["host"]
     row = await host.get(wid)
-    assert (row["role"], row["worker_id"], row["parent_id"]) == ("digester", wid, main)
+    assert (row["role"], row["worker_id"], row["parent_id"]) == (
+        "information_digester",
+        wid,
+        main,
+    )
     assert await WorkStore(runtime["db"]).current_goal(wid) == GOAL
     assert (await host.messages(wid))[0] == {"role": "user", "content": GOAL}
 
 
 async def test_find_facts_runs_one_fact_finder_per_question(runtime, workers, script):
-    """Condition: digester asks two questions.
+    """Condition: information_digester asks two questions.
 
     Expected: two fact finders under the worker, briefs hold goal + question,
     the tool result lists both ids and answers.
@@ -103,64 +109,77 @@ async def test_find_facts_runs_one_fact_finder_per_question(runtime, workers, sc
     assert result.count("uses tomllib") == 2
 
 
-async def test_draft_tasks_chains_drafter_then_assessor(runtime, workers, script):
-    """Condition: digester asks for a draft.
+async def test_draft_tasks_chains_task_analyzer_then_task_assessor(
+    runtime, workers, script
+):
+    """Condition: information_digester asks for a draft.
 
-    Expected: assessor brief holds the goal and the draft; result has both
+    Expected: task_assessor brief holds the goal and the draft; result has both
     answers and both ids.
     """
-    script.turns["drafter"] = [{"content": "1. parse toml 2. test it"}]
-    script.turns["assessor"] = [{"content": "READY looks complete"}]
+    script.turns["task_analyzer"] = [{"content": "1. parse toml 2. test it"}]
+    script.turns["task_assessor"] = [{"content": "READY looks complete"}]
     _, wid, _ = await _start(
         runtime, workers, script, _call("draft_tasks", brief="plan the loader")
     )
     host, sid = runtime["host"], runtime["session"]["id"]
-    (drafter,) = await _children(host, sid, wid, "drafter")
-    (assessor,) = await _children(host, sid, wid, "assessor")
-    review_brief = (await host.messages(assessor["id"]))[0]["content"]
+    (task_analyzer,) = await _children(host, sid, wid, "task_analyzer")
+    (task_assessor,) = await _children(host, sid, wid, "task_assessor")
+    review_brief = (await host.messages(task_assessor["id"]))[0]["content"]
     assert GOAL in review_brief
     assert "1. parse toml 2. test it" in review_brief
     (result,) = await _tool_results(host, wid)
-    for text in (drafter["id"], assessor["id"], "parse toml", "READY looks complete"):
+    for text in (
+        task_analyzer["id"],
+        task_assessor["id"],
+        "parse toml",
+        "READY looks complete",
+    ):
         assert text in result
 
 
-async def test_execute_task_chains_executor_then_reviewer(
+async def test_execute_task_chains_task_executor_then_result_reviewer(
     runtime, workers, script, tmp_path
 ):
-    """Condition: digester executes an existing task; executor writes a file.
+    """Condition: Information Digester executes a task; Task Executor writes a file.
 
-    Expected: task in_progress, reviewer brief holds goal, task, executor report
-    and the automatically listed changed file; result has both answers and ids.
+    Expected: task in_progress, Result Reviewer brief holds goal, task, Task
+    Executor report and the automatically listed changed file; result has both
+    answers and ids.
     """
     store = WorkStore(runtime["db"])
-    script.turns["executor"] = [
+    script.turns["task_executor"] = [
         _call("write", path="loader.py", content="import tomllib\n"),
         {"content": "wrote loader.py"},
     ]
-    script.turns["reviewer"] = [{"content": "APPROVED"}]
+    script.turns["result_reviewer"] = [{"content": "APPROVED"}]
     main = await runtime["host"].create(runtime["session"]["id"], "main")
-    script.turns["digester"] = [{"content": "wait"}]
+    script.turns["information_digester"] = [{"content": "wait"}]
     wid = await workers.start_worker(runtime["session"]["id"], GOAL, main)
     await workers.wait(wid)
     (task_id,) = await store.create_tasks(wid, [{"title": "Write loader"}])
-    script.turns["digester"] = [
+    script.turns["information_digester"] = [
         _call("execute_task", task_id=task_id, instructions="use tomllib"),
         {"content": "ok"},
     ]
     await workers.continue_worker(wid, "go on")
     await workers.wait(wid)
     host, sid = runtime["host"], runtime["session"]["id"]
-    (executor,) = await _children(host, sid, wid, "executor")
-    (reviewer,) = await _children(host, sid, wid, "reviewer")
+    (task_executor,) = await _children(host, sid, wid, "task_executor")
+    (result_reviewer,) = await _children(host, sid, wid, "result_reviewer")
     assert (tmp_path / "loader.py").read_text() == "import tomllib\n"
-    brief = (await host.messages(reviewer["id"]))[0]["content"]
+    brief = (await host.messages(result_reviewer["id"]))[0]["content"]
     for text in (GOAL, "Write loader", "wrote loader.py", "loader.py"):
         assert text in brief
     (task,) = await store.list_tasks(wid)
     assert task["status"] == "in_progress"
     (result,) = await _tool_results(host, wid)
-    for text in (executor["id"], reviewer["id"], "wrote loader.py", "APPROVED"):
+    for text in (
+        task_executor["id"],
+        result_reviewer["id"],
+        "wrote loader.py",
+        "APPROVED",
+    ):
         assert text in result
     assert "files changed: loader.py" in brief
     assert "files changed: loader.py" in result
@@ -189,7 +208,7 @@ async def test_sandboxed_subagent_result_lists_sandbox_files(
 async def test_execute_task_unknown_task_returns_error(runtime, workers, script):
     """Condition: task id not owned by the worker.
 
-    Expected: error text and no executor started.
+    Expected: error text and no task_executor started.
     """
     _, wid, _ = await _start(
         runtime, workers, script, _call("execute_task", task_id=99, instructions="x")
@@ -197,11 +216,11 @@ async def test_execute_task_unknown_task_returns_error(runtime, workers, script)
     host = runtime["host"]
     (result,) = await _tool_results(host, wid)
     assert result.startswith("error:")
-    assert await _children(host, runtime["session"]["id"], wid, "executor") == []
+    assert await _children(host, runtime["session"]["id"], wid, "task_executor") == []
 
 
 async def test_final_message_is_the_worker_report(runtime, workers, script):
-    """Condition: the digester's loop ends with a plain answer (no report tool).
+    """Condition: the Information Digester's loop ends with a plain answer.
 
     Expected: worker.finished done with its final message as summary.
     """
@@ -215,12 +234,12 @@ async def test_final_message_is_the_worker_report(runtime, workers, script):
     assert outcome == event["payload"]
 
 
-async def test_digester_failure_publishes_failed(runtime, workers, script):
-    """Condition: the digester's LLM call fails.
+async def test_information_digester_failure_publishes_failed(runtime, workers, script):
+    """Condition: the Information Digester's LLM call fails.
 
     Expected: worker.finished failed with the error as summary.
     """
-    script.turns["digester"] = [{"fail": "model down"}]
+    script.turns["information_digester"] = [{"fail": "model down"}]
     main = await runtime["host"].create(runtime["session"]["id"], "main")
     wid = await workers.start_worker(runtime["session"]["id"], GOAL, main)
     outcome = await workers.wait(wid)
@@ -229,7 +248,7 @@ async def test_digester_failure_publishes_failed(runtime, workers, script):
 
 
 ROLE_TOOLS = {
-    "digester": {
+    "information_digester": {
         "set_goal",
         "update_goal",
         "record_fact",
@@ -246,10 +265,10 @@ ROLE_TOOLS = {
         "execute_task",
     },
     "fact_finder": {"record_fact", "list_facts"},
-    "executor": {"record_fact", "list_facts"},
-    "drafter": {"record_fact", "list_facts"},
-    "assessor": {"record_fact", "list_facts"},
-    "reviewer": {"record_fact", "list_facts"},
+    "task_executor": {"record_fact", "list_facts"},
+    "task_analyzer": {"record_fact", "list_facts"},
+    "task_assessor": {"record_fact", "list_facts"},
+    "result_reviewer": {"record_fact", "list_facts"},
 }
 EXTRA = set().union(*ROLE_TOOLS.values())
 
@@ -262,19 +281,20 @@ async def test_spec_for_rebuilds_role_spec_with_worker_tools(runtime, workers, r
     and no report tool.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
-    aid = await host.create(sid, role, worker_id="digester-w1")
+    aid = await host.create(sid, role, worker_id="information_digester-w1")
     spec = await workers.spec_for(aid)
     assert spec.role == role
     assert {t.name for t in spec.tools} & EXTRA == ROLE_TOOLS[role]
     assert "finish" not in {t.name for t in spec.tools}
 
 
-async def test_start_worker_rejects_blank_goal_and_unbuildable_digester(
+async def test_start_worker_rejects_blank_goal_and_unbuildable_information_digester(
     runtime, workers
 ):
     """Condition: blank goal; then the sandbox is unavailable.
 
-    Expected: ValueError without a row; RoleError with the digester row failed.
+    Expected: ValueError without a row; RoleError with the Information Digester
+    row failed.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
     with pytest.raises(ValueError, match="goal is empty"):
@@ -310,9 +330,9 @@ async def test_continue_worker_cancels_orphaned_subagents(runtime, workers, scri
     """
     _, wid, _ = await _start(runtime, workers, script)
     host, sid = runtime["host"], runtime["session"]["id"]
-    orphan = await host.create(sid, "reviewer", parent_id=wid, worker_id=wid)
+    orphan = await host.create(sid, "result_reviewer", parent_id=wid, worker_id=wid)
     await host.set_status(orphan, "interrupted")
-    done = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    done = await host.create(sid, "task_executor", parent_id=wid, worker_id=wid)
     await host.set_status(done, "done")
 
     await workers.continue_worker(wid, "go on")
@@ -325,16 +345,17 @@ async def test_continue_worker_cancels_orphaned_subagents(runtime, workers, scri
 async def test_agent_rows_record_their_sandbox_dir(runtime, workers, script, tmp_path):
     """Condition: a worker delegates to a sandboxed and a real-workdir agent.
 
-    Expected: sandboxed rows (digester, fact finder) store their sandbox upper
-    directory, also in their agent.created event; the executor stores none.
+    Expected: sandboxed rows (Information Digester, fact finder) store their
+    sandbox upper directory, also in their agent.created event; the Task
+    Executor stores none.
     """
     store = WorkStore(runtime["db"])
-    script.turns["digester"] = [{"content": "wait"}]
+    script.turns["information_digester"] = [{"content": "wait"}]
     main = await runtime["host"].create(runtime["session"]["id"], "main")
     wid = await workers.start_worker(runtime["session"]["id"], GOAL, main)
     await workers.wait(wid)
     (task_id,) = await store.create_tasks(wid, [{"title": "t"}])
-    script.turns["digester"] = [
+    script.turns["information_digester"] = [
         _call("find_facts", questions=["Q?"]),
         _call("execute_task", task_id=task_id, instructions="x"),
         {"content": "ok"},
@@ -345,10 +366,10 @@ async def test_agent_rows_record_their_sandbox_dir(runtime, workers, script, tmp
     host, sid = runtime["host"], runtime["session"]["id"]
     sandboxes = tmp_path / "data" / "sandboxes"
     (finder,) = await _children(host, sid, wid, "fact_finder")
-    (executor,) = await _children(host, sid, wid, "executor")
+    (task_executor,) = await _children(host, sid, wid, "task_executor")
     assert (await host.get(wid))["sandbox_dir"] == str(sandboxes / wid / "upper")
     assert finder["sandbox_dir"] == str(sandboxes / finder["id"] / "upper")
-    assert executor["sandbox_dir"] is None
+    assert task_executor["sandbox_dir"] is None
     events = await runtime["bus"].replay(sid)
     created = next(
         e
@@ -368,18 +389,18 @@ async def _open_agents(host, sid):
     ]
 
 
-async def test_cancel_worker_cancels_live_subagent_and_digester(
+async def test_cancel_worker_cancels_live_subagent_and_information_digester(
     runtime, workers, script
 ):
     """Condition: the worker is waiting on a slow FactFinder when it is cancelled.
 
-    Expected: the FactFinder and the Digester both end ``cancelled``, nothing
-    of the session stays live or open, and one ``worker.finished`` event says
-    ``cancelled``.
+    Expected: the FactFinder and the Information Digester both end
+    ``cancelled``, nothing of the session stays live or open, and one
+    ``worker.finished`` event says ``cancelled``.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
     script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
-    script.turns["digester"] = [_call("find_facts", questions=["q?"])]
+    script.turns["information_digester"] = [_call("find_facts", questions=["q?"])]
     main = await host.create(sid, "main")
     wid = await workers.start_worker(sid, GOAL, main)
     while not await _children(host, sid, wid, "fact_finder"):
@@ -404,8 +425,8 @@ async def test_cancel_worker_marks_stopped_tree_cancelled(runtime, workers, scri
     """
     _, wid, _ = await _start(runtime, workers, script)
     host, sid = runtime["host"], runtime["session"]["id"]
-    orphan = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
-    done = await host.create(sid, "reviewer", parent_id=wid, worker_id=wid)
+    orphan = await host.create(sid, "task_executor", parent_id=wid, worker_id=wid)
+    done = await host.create(sid, "result_reviewer", parent_id=wid, worker_id=wid)
     await host.set_status(done, "done")
     for aid in (wid, orphan):
         await host.set_status(aid, "interrupted")

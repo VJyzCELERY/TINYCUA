@@ -291,7 +291,7 @@ async def delete_session(session_id: str, request: Request) -> Response:
     rt = _rt(request)
     await _session(rt, session_id)
     for row in await rt.host.list(session_id):
-        if row["role"] == "digester" and rt.host.live(row["id"]):
+        if row["role"] == "information_digester" and rt.host.live(row["id"]):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(rt.conductor.cancel_worker(row["id"]), 10)
     live = [r["id"] for r in await rt.host.list(session_id) if rt.host.live(r["id"])]
@@ -396,7 +396,7 @@ async def control_agent(
         await rt.control.hold(agent_id)
     elif body.action == "resume":
         await _resume(rt, row, body.message)
-    elif row["role"] == "digester":
+    elif row["role"] == "information_digester":
         await rt.conductor.cancel_worker(agent_id, report=True)
     else:
         await rt.host.cancel(agent_id)
@@ -414,7 +414,7 @@ async def _resume(rt: Runtime, row: dict[str, Any], message: str | None) -> None
     stopped = row["status"] in _STOPPED and rt.host.live(aid) is None
     if not stopped or row["role"] == "main":
         await rt.control.release(aid, message)
-    elif row["role"] != "digester":
+    elif row["role"] != "information_digester":
         raise ApiError(
             409,
             "conflict",

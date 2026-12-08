@@ -87,18 +87,18 @@ async def _call(spec, name, **kwargs):
 
 def test_registry_lists_all_roles_with_prompts():
     """Condition: every registered role. Expected: seven roles, non-empty prompts,
-    only executor and main are unsandboxed, only main has priority."""
+    only Task Executor and main are unsandboxed, only main has priority."""
     assert set(ROLES) == {
         "main",
-        "digester",
+        "information_digester",
         "fact_finder",
-        "drafter",
-        "assessor",
-        "executor",
-        "reviewer",
+        "task_analyzer",
+        "task_assessor",
+        "task_executor",
+        "result_reviewer",
     }
     assert all(len(role.instructions().strip()) > 50 for role in ROLES.values())
-    assert {n for n, r in ROLES.items() if not r.sandboxed} == {"main", "executor"}
+    assert {n for n, r in ROLES.items() if not r.sandboxed} == {"main", "task_executor"}
     assert {n for n, r in ROLES.items() if r.priority} == {"main"}
 
 
@@ -106,12 +106,12 @@ def test_registry_lists_all_roles_with_prompts():
     ("role", "expected"),
     [
         ("main", {"read", "ls", "find", "grep", "fetch_url", "recall", "pin", "mark"}),
-        ("digester", SUBAGENT_TOOLS),
+        ("information_digester", SUBAGENT_TOOLS),
         ("fact_finder", SUBAGENT_TOOLS),
-        ("drafter", SUBAGENT_TOOLS),
-        ("assessor", SUBAGENT_TOOLS),
-        ("reviewer", SUBAGENT_TOOLS),
-        ("executor", SUBAGENT_TOOLS),
+        ("task_analyzer", SUBAGENT_TOOLS),
+        ("task_assessor", SUBAGENT_TOOLS),
+        ("result_reviewer", SUBAGENT_TOOLS),
+        ("task_executor", SUBAGENT_TOOLS),
     ],
 )
 def test_build_spec_gives_role_tool_set(make_ctx, role, expected):
@@ -125,14 +125,16 @@ def test_build_spec_gives_role_tool_set(make_ctx, role, expected):
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
-def test_screen_tools_view_for_all_roles_act_for_executor(make_ctx, tmp_path, role):
+def test_screen_tools_view_for_all_roles_act_for_task_executor(
+    make_ctx, tmp_path, role
+):
     """Condition: a display manager and frame store in the context.
-    Expected: every role gets the view tools; only the executor gets the
+    Expected: every role gets the view tools; only the Task Executor gets the
     launch and input tools."""
     data = tmp_path / "data"
     ctx = make_ctx(displays=DisplayManager(data), frames=FrameStore(data))
     screen = {n for n in _names(build_spec(ctx, role, f"{role}-1")) if "screen" in n}
-    assert screen == (VIEW_TOOLS | ACT_TOOLS if role == "executor" else VIEW_TOOLS)
+    assert screen == (VIEW_TOOLS | ACT_TOOLS if role == "task_executor" else VIEW_TOOLS)
 
 
 def test_build_spec_adds_web_search_and_extra_tools(make_ctx):
@@ -145,18 +147,20 @@ def test_build_spec_adds_web_search_and_extra_tools(make_ctx):
 
 
 def test_build_spec_requests_guard_by_sandbox_flag(make_ctx, session):
-    """Condition: drafter then executor. Expected: guard asked as sandboxed
-    for the drafter and as real for the executor."""
+    """Condition: task_analyzer then task_executor. Expected: guard asked as sandboxed
+    for the Task Analyzer and as real for the Task Executor."""
     ctx = make_ctx()
-    build_spec(ctx, "drafter", "drafter-1")
-    build_spec(ctx, "executor", "executor-1")
+    build_spec(ctx, "task_analyzer", "task_analyzer-1")
+    build_spec(ctx, "task_executor", "task_executor-1")
     assert ctx.approvals.calls == [(session["id"], True), (session["id"], False)]
 
 
 async def test_sandboxed_role_bypasses_approval_in_ask_mode(make_ctx, db):
-    """Condition: real Approvals, ask-mode session, sandboxed reviewer calls
+    """Condition: real Approvals, ask-mode session, sandboxed result_reviewer calls
     bash. Expected: guard lets the call through without a request."""
-    spec = build_spec(make_ctx(approvals=Approvals(db, None)), "reviewer", "rev-1")
+    spec = build_spec(
+        make_ctx(approvals=Approvals(db, None)), "result_reviewer", "rev-1"
+    )
     ctx = RunContext(run_id="r", agent_id="rev-1", agent=None)
     assert await spec.before_tool(ctx, {"name": "bash", "arguments": {}}) is None
 
@@ -173,13 +177,13 @@ async def test_sandboxed_role_writes_only_to_overlay(make_ctx, session, tmp_path
     assert await ctx.changes.list(session["id"]) == []
 
 
-async def test_executor_writes_real_files_and_records_changes(
+async def test_task_executor_writes_real_files_and_records_changes(
     make_ctx, session, tmp_path
 ):
-    """Condition: executor writes a file. Expected: real workdir file and one
-    recorded change attributed to the executor."""
+    """Condition: task_executor writes a file. Expected: real workdir file and one
+    recorded change attributed to the Task Executor."""
     ctx = make_ctx()
-    spec = build_spec(ctx, "executor", "exec-1")
+    spec = build_spec(ctx, "task_executor", "exec-1")
     await _call(spec, "write", path="out.txt", content="done\n")
     assert (tmp_path / "work" / "out.txt").read_text() == "done\n"
     rows = await ctx.changes.list(session["id"])
@@ -187,11 +191,11 @@ async def test_executor_writes_real_files_and_records_changes(
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
-async def test_executor_bash_records_snapshot_diff(make_ctx, session, tmp_path):
-    """Condition: executor bash creates a file. Expected: command output plus
+async def test_task_executor_bash_records_snapshot_diff(make_ctx, session, tmp_path):
+    """Condition: task_executor bash creates a file. Expected: command output plus
     the file change recorded in the change log."""
     ctx = make_ctx()
-    spec = build_spec(ctx, "executor", "exec-2")
+    spec = build_spec(ctx, "task_executor", "exec-2")
     result = await _call(spec, "bash", command="echo made > made.txt && echo ok")
     assert result["exit_code"] == 0
     assert "ok" in result["output"]
@@ -202,17 +206,17 @@ async def test_executor_bash_records_snapshot_diff(make_ctx, session, tmp_path):
 
 def test_sandboxed_role_unavailable_when_probe_failed(make_ctx):
     """Condition: sandbox probe reported a reason. Expected: sandboxed roles
-    raise RoleError with it; main and executor still build."""
+    raise RoleError with it; main and Task Executor still build."""
     ctx = make_ctx(sandbox_unavailable="bwrap is not installed")
     with pytest.raises(RoleError, match="bwrap is not installed"):
-        build_spec(ctx, "digester", "dig-1")
-    assert build_spec(ctx, "executor", "exec-1").role == "executor"
+        build_spec(ctx, "information_digester", "dig-1")
+    assert build_spec(ctx, "task_executor", "exec-1").role == "task_executor"
     assert build_spec(ctx, "main", "main-1").role == "main"
 
 
 @pytest.mark.parametrize(
     ("role", "agent_run_id"),
-    [("planner", "planner-1"), ("drafter", "../escape"), ("drafter", "")],
+    [("planner", "planner-1"), ("task_analyzer", "../escape"), ("task_analyzer", "")],
 )
 def test_build_spec_rejects_unknown_role_or_unsafe_id(make_ctx, role, agent_run_id):
     """Condition: unknown role or a path-like agent id. Expected: RoleError."""

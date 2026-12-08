@@ -4,7 +4,7 @@ A subagent simply ends; its final assistant message is its result. When a
 supervisor needs more than that result it lists agents, reads or searches
 their stored transcripts, or asks a finished agent a follow-up question in
 that agent's own session. Every tool only sees agents inside its scope:
-the Digester sees the whole session (main agent included), the main agent
+the Information Digester sees the whole session (main agent included), the main agent
 sees only the workers it started and their subagents.
 """
 
@@ -142,8 +142,8 @@ def supervision_tools(
     Args:
         host: Agent host holding the session's agents and transcripts.
         session_id: Session whose agents may be visible.
-        scope: ``None`` for every agent in the session (Digester); an agent id
-            for the agents descending from it via ``parent_id`` or
+        scope: ``None`` for every agent in the session (Information Digester);
+            an agent id for the agents descending from it via ``parent_id`` or
             ``worker_id``, excluding itself (main agent over its workers).
         spec_for: Returns (or resolves to) the ``AgentSpec`` used to resume an
             agent for ``ask_agent``.

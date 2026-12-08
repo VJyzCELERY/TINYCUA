@@ -119,8 +119,8 @@ async def test_lifespan_sweeps_expired_agent_dirs(data_dir, tmp_path):
 
     Expected: the retention task removes it; a fresh outputs dir stays.
     """
-    old = data_dir / "sandboxes" / "executor-old"
-    fresh = data_dir / "outputs" / "executor-new"
+    old = data_dir / "sandboxes" / "task_executor-old"
+    fresh = data_dir / "outputs" / "task_executor-new"
     old.mkdir(parents=True)
     fresh.mkdir(parents=True)
     os.utime(old, (time.time() - 30 * 86400,) * 2)

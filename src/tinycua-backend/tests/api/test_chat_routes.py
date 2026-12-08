@@ -42,17 +42,17 @@ async def test_send_message_moves_session_to_top_of_list(client, session, tmp_pa
 
 
 async def test_send_wait_returns_settled_tree_after_worker(client, session, script):
-    """Condition: main starts a worker; its digester just answers.
+    """Condition: main starts a worker; its Information Digester just answers.
 
     Expected: ``wait=true`` returns the report-turn reply, status settled and
-    the agent tree (main + digester, both done) with each agent's sandbox dir
-    (none for main, which works in the session dir).
+    the agent tree (main + Information Digester, both done) with each agent's
+    sandbox dir (none for main, which works in the session dir).
     """
     script.queue["main"] = [
         [call("start_worker", goal="make hello.txt"), {"content": "Working."}],
         [{"content": "All done."}],
     ]
-    script.turns["digester"] = [{"content": "created hello.txt"}]
+    script.turns["information_digester"] = [{"content": "created hello.txt"}]
 
     response = await client.post(
         f"/api/sessions/{session['id']}/messages",
@@ -63,13 +63,13 @@ async def test_send_wait_returns_settled_tree_after_worker(client, session, scri
     body = response.json()
     assert (body["status"], body["reply"]) == ("settled", "All done.")
     roles = {a["role"]: a for a in body["agents"]}
-    assert set(roles) == {"main", "digester"}
-    assert roles["digester"]["parent_id"] == body["main_id"]
+    assert set(roles) == {"main", "information_digester"}
+    assert roles["information_digester"]["parent_id"] == body["main_id"]
     assert all(a["status"] == "done" for a in body["agents"])
     assert isinstance(roles["main"]["hold"], bool)
     assert roles["main"]["sandbox_dir"] is None
-    assert roles["digester"]["sandbox_dir"].endswith(
-        f"/sandboxes/{roles['digester']['id']}/upper"
+    assert roles["information_digester"]["sandbox_dir"].endswith(
+        f"/sandboxes/{roles['information_digester']['id']}/upper"
     )
     listed = (await client.get(f"/api/sessions/{session['id']}/agents")).json()
     assert [a["id"] for a in listed] == [a["id"] for a in body["agents"]]
@@ -123,7 +123,7 @@ async def test_agent_control_pause_resume_cancel(client, session, app):
     Expected: pause holds, resume releases, cancel ends it; a second cancel
     of the ended agent is 409 ``conflict``; bad action is 422.
     """
-    aid = await app.state.runtime.host.create(session["id"], "digester")
+    aid = await app.state.runtime.host.create(session["id"], "information_digester")
     url = f"/api/agents/{aid}/control"
 
     paused = (await client.post(url, json={"action": "pause"})).json()
@@ -154,8 +154,10 @@ async def _restarted_worker(client, session, script, app):
         f"/api/sessions/{sid}/messages", params={"wait": "true"}, json={"text": "go"}
     )
     host = app.state.runtime.host
-    [wid] = [a["id"] for a in await host.list(sid) if a["role"] == "digester"]
-    sub = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    [wid] = [
+        a["id"] for a in await host.list(sid) if a["role"] == "information_digester"
+    ]
+    sub = await host.create(sid, "task_executor", parent_id=wid, worker_id=wid)
     for aid in (wid, sub):
         await host.set_status(aid, "interrupted")
         await host.pause(aid, hold=True)
@@ -172,11 +174,11 @@ async def _settled_agents(client, app, sid):
 async def test_resume_interrupted_worker_continues_it(client, session, script, app):
     """Condition: API resume of a worker a restart left interrupted.
 
-    Expected: the Digester runs again with the default message, its orphaned
+    Expected: the Information Digester runs again with the default message, its orphaned
     subagent is cancelled, and main gets a report turn.
     """
     wid, sub = await _restarted_worker(client, session, script, app)
-    script.turns["digester"] = [{"content": "finished again"}]
+    script.turns["information_digester"] = [{"content": "finished again"}]
     script.queue["main"] = [[{"content": "Reported."}]]
 
     response = await client.post(
@@ -250,10 +252,10 @@ async def test_cancel_interrupted_worker_cancels_its_tree(client, session, scrip
     assert finished[-1]["status"] == "cancelled"
 
 
-async def test_cancel_running_worker_cancels_executor_and_reports(
+async def test_cancel_running_worker_cancels_task_executor_and_reports(
     client, session, script, app
 ):
-    """Condition: API cancel of a worker whose executor is mid-run.
+    """Condition: API cancel of a worker whose task_executor is mid-run.
 
     Expected: both end cancelled, nothing stays live, and main gets a report
     turn about the cancelled worker.
@@ -265,17 +267,19 @@ async def test_cancel_running_worker_cancels_executor_and_reports(
         [{"content": "Worker was cancelled."}],
     ]
     script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
-    script.turns["digester"] = [call("find_facts", questions=["q?"])]
+    script.turns["information_digester"] = [call("find_facts", questions=["q?"])]
     await client.post(f"/api/sessions/{sid}/messages", json={"text": "go"})
     while not any(a["role"] == "fact_finder" for a in await rt.host.list(sid)):
         await asyncio.sleep(0.01)
-    [wid] = [a["id"] for a in await rt.host.list(sid) if a["role"] == "digester"]
+    [wid] = [
+        a["id"] for a in await rt.host.list(sid) if a["role"] == "information_digester"
+    ]
 
     await client.post(f"/api/agents/{wid}/control", json={"action": "cancel"})
 
     agents = await _settled_agents(client, app, sid)
     by_role = {a["role"]: a for a in agents.values()}
-    assert by_role["digester"]["status"] == "cancelled"
+    assert by_role["information_digester"]["status"] == "cancelled"
     assert by_role["fact_finder"]["status"] == "cancelled"
     assert not any(rt.host.live(aid) for aid in agents)
     assert by_role["main"]["result"] == "Worker was cancelled."
@@ -346,7 +350,7 @@ async def test_approvals_list_and_decide(client, session, app):
     """
     rt = app.state.runtime
     sid = session["id"]
-    aid = await rt.host.create(sid, "executor")
+    aid = await rt.host.create(sid, "task_executor")
     guard = rt.approvals.guard(sid, sandboxed=False)
     call_ = {"name": "bash", "arguments": {"command": "ls"}}
     waiting = asyncio.create_task(guard(SimpleNamespace(agent_id=aid), call_))
@@ -383,7 +387,7 @@ async def test_delete_session_with_running_worker_ends_cleanly(
     rt = app.state.runtime
     script.queue["main"] = [[call("start_worker", goal="build"), {"content": "W"}]]
     script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
-    script.turns["digester"] = [call("find_facts", questions=["q?"])]
+    script.turns["information_digester"] = [call("find_facts", questions=["q?"])]
     await client.post(f"/api/sessions/{sid}/messages", json={"text": "go"})
     while not any(a["role"] == "fact_finder" for a in await rt.host.list(sid)):
         await asyncio.sleep(0.01)

@@ -1,7 +1,7 @@
 """Agent tools for a session's virtual display.
 
 View tools (``screen_capture``, ``screen_windows``) are for every role; act
-tools (``screen_launch`` and XTEST input) are for the executor and need
+tools (``screen_launch`` and XTEST input) are for the Task Executor and need
 approval in ``ask`` sessions. Captures are at most 1280 pixels wide and all
 coordinates the model sends are pixels of that image. Every full-screen
 capture, including the one returned after each input action, is stored as a

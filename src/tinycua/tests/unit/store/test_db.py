@@ -60,3 +60,38 @@ async def test_open_rejects_newer_schema(tmp_path):
     await database.close()
     with pytest.raises(RuntimeError, match="newer"):
         await Database.open(path)
+
+
+async def test_open_renames_old_role_names(tmp_path):
+    """Condition: a version-2 DB holds rows with the old beta role names.
+
+    Expected: reopening renames each role to its canonical name and keeps ids.
+    """
+    path = tmp_path / "t.db"
+    database = await Database.open(path)
+    await database.execute(
+        "INSERT INTO sessions(id, title, workdir, approval_mode, created_at,"
+        " updated_at) VALUES ('s', 't', '/w', 'ask', 0, 0)"
+    )
+    old = ["main", "digester", "fact_finder", "drafter", "assessor", "executor"]
+    old.append("reviewer")
+    for role in old:
+        await database.execute(
+            "INSERT INTO agent_runs(id, session_id, role, status, created_at,"
+            " updated_at) VALUES (?, 's', ?, 'done', 0, 0)",
+            (f"{role}-1", role),
+        )
+    await database.execute("PRAGMA user_version = 2")
+    await database.close()
+    migrated = await Database.open(path)
+    rows = await migrated.fetch_all("SELECT id, role FROM agent_runs ORDER BY id")
+    assert {r["id"]: r["role"] for r in rows} == {
+        "main-1": "main",
+        "digester-1": "information_digester",
+        "fact_finder-1": "fact_finder",
+        "drafter-1": "task_analyzer",
+        "assessor-1": "task_assessor",
+        "executor-1": "task_executor",
+        "reviewer-1": "result_reviewer",
+    }
+    await migrated.close()

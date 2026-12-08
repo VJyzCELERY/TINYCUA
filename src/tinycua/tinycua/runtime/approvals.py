@@ -7,7 +7,7 @@ until the user decides. Approved calls run; denied calls return an error the
 model can read. ``yolo`` sessions and sandboxed agents are not gated.
 
 Example:
-    >>> spec = AgentSpec("executor", prompt, tools,
+    >>> spec = AgentSpec("task_executor", prompt, tools,
     ...                  before_tool=approvals.guard(session_id, sandboxed=False))
 """
 
