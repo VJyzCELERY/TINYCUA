@@ -140,7 +140,7 @@ directory is created under `<data>/workspaces/<id>`. Without
 - `control`: `pause` holds the agent (it stays paused across auto-resume),
   `resume` clears the hold and resumes a live run (steering it with
   `message` first), `cancel` cancels it. An ended agent returns `409`.
-  `cancel` on a worker (Digester) cancels the worker and every subagent of
+  `cancel` on a worker (Information Digester) cancels the worker and every subagent of
   it that has not ended, also after a restart, and publishes
   `worker.finished` with `status: "cancelled"`; if the worker was running,
   the main agent gets a report turn. On a worker left `interrupted` by a

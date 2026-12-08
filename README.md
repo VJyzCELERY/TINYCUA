@@ -2,9 +2,9 @@
 
 TinyCUA is a local, web-based agent harness built for small language models.
 It decomposes *context exposure*: a persistent **main agent** talks to you and
-controls long-running **workers**; inside each worker a **Digester** plans and
-judges while focused subagents (fact finders, drafter, assessor, executor,
-reviewer) each see only the goal and their own brief.
+controls long-running **workers**; inside each worker an **Information Digester** plans and
+judges while focused subagents (Fact Finders, Task Analyzer, Task Assessor,
+Task Executor, Result Reviewer) each see only the goal and their own brief.
 
 > Status: beta. Loopback only, no authentication.
 
