@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import signal
+from collections.abc import Sequence
 from pathlib import Path
 
 from tinycua_sdk import Tool, tool
@@ -37,8 +38,14 @@ _BLOCKED = [
 ]
 
 
-def sandbox_argv(ws: Workspace, command: str) -> list[str]:
+def sandbox_argv(ws: Workspace, command: str, extra: Sequence[str] = ()) -> list[str]:
     """Build the bubblewrap argv that runs ``command`` over the overlay.
+
+    Args:
+        ws: Sandboxed workspace (its ``upper`` receives every write).
+        command: Shell command for ``/bin/bash -c``.
+        extra: More bwrap mount options, applied after the private ``/tmp``
+            (for example the read-only X display socket).
 
     Raises:
         RuntimeError: If bubblewrap is not installed.
@@ -61,6 +68,7 @@ def sandbox_argv(ws: Workspace, command: str) -> list[str]:
         "/proc",
         "--tmpfs",
         "/tmp",  # noqa: S108 - private tmpfs inside the sandbox
+        *extra,
         "--overlay-src",
         root,
         "--overlay",

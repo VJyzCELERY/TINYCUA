@@ -13,6 +13,9 @@ from tinycua.cua.tools import screen_tools
 CLIENT = Path(__file__).with_name("x_client.py")
 
 needs_xvfb = pytest.mark.skipif(shutil.which("Xvfb") is None, reason="needs Xvfb")
+needs_bwrap = pytest.mark.skipif(
+    shutil.which("bwrap") is None, reason="needs bubblewrap"
+)
 
 
 class RecordingBus:
@@ -25,8 +28,12 @@ class RecordingBus:
         self.events.append((session_id, type_, payload))
 
 
-def make_tools(manager, frames, workdir, *, can_act=True, session_id="s1"):
-    tools = screen_tools(manager, session_id, workdir, frames, can_act=can_act)
+def make_tools(
+    manager, frames, workdir, *, can_act=True, session_id="s1", sandbox=None
+):
+    tools = screen_tools(
+        manager, session_id, workdir, frames, can_act=can_act, sandbox=sandbox
+    )
     return {t.name: t for t in tools}
 
 

@@ -1,5 +1,6 @@
 """Tests for the role registry and agent spec builder (tinycua/roles)."""
 
+import asyncio
 import shutil
 
 import pytest
@@ -133,6 +134,40 @@ def test_every_role_can_view_and_act_on_the_shared_screen(make_ctx, tmp_path, ro
     ctx = make_ctx(displays=DisplayManager(data), frames=FrameStore(data))
     screen = {n for n in _names(build_spec(ctx, role, f"{role}-1")) if "screen" in n}
     assert screen == VIEW_TOOLS | ACT_TOOLS
+
+
+@pytest.mark.skipif(
+    shutil.which("Xvfb") is None or shutil.which("bwrap") is None,
+    reason="needs Xvfb and bubblewrap",
+)
+@pytest.mark.parametrize(
+    ("role", "sandboxed"), [("task_assessor", True), ("task_executor", False)]
+)
+async def test_screen_launch_follows_the_role_sandbox(
+    make_ctx, session, tmp_path, role, sandboxed
+):
+    """Condition: a role's screen_launch runs a command writing ``marker``.
+    Expected: a sandboxed role's write lands only in its sandbox upper dir;
+    the Task Executor's write lands in the real session directory."""
+    data = tmp_path / "data"
+    displays = DisplayManager(data)
+    ctx = make_ctx(displays=displays, frames=FrameStore(data))
+    aid = f"{role}-1"
+    try:
+        await _call(
+            build_spec(ctx, role, aid), "screen_launch", command="echo hi > marker"
+        )
+        real = tmp_path / "work" / "marker"
+        upper = data / "sandboxes" / aid / "upper" / "marker"
+        expected = upper if sandboxed else real
+        for _ in range(200):
+            if expected.exists():
+                break
+            await asyncio.sleep(0.05)
+        assert expected.read_text() == "hi\n"
+        assert real.exists() is not sandboxed
+    finally:
+        displays.stop_all()
 
 
 def test_build_spec_adds_web_search_and_extra_tools(make_ctx):

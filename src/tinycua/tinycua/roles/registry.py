@@ -39,8 +39,9 @@ READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _WORKER_KINDS = ("files", "bash", "web", "memory", "read_output")
 _SUBAGENT_KINDS = (*_WORKER_KINDS, "screen")
-# Every role may view and act on the session's one shared screen. Screen
-# actions run outside the sandbox, so approvals gate them for every role.
+# Every role may view and act on the session's one shared screen. Input acts
+# outside the sandbox, so approvals gate the act tools for every role; a
+# sandboxed agent's screen_launch runs the app inside its own sandbox.
 
 
 class RoleError(ValueError):
@@ -149,7 +150,8 @@ def _screen(p: _Parts) -> list[Tool]:
     if displays is None or frames is None:
         return []
     sid = p.ctx.session["id"]
-    return screen_tools(displays, sid, p.ws.root, frames, can_act=True)
+    sandbox = p.ws if p.ws.sandboxed else None
+    return screen_tools(displays, sid, p.ws.root, frames, can_act=True, sandbox=sandbox)
 
 
 _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {

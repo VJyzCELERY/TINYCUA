@@ -1,8 +1,9 @@
 """Agent tools for a session's virtual display.
 
-View tools (``screen_capture``, ``screen_windows``) are for every role; act
-tools (``screen_launch`` and XTEST input) are for the Task Executor and need
-approval in ``ask`` sessions. Captures are at most 1280 pixels wide and all
+View tools (``screen_capture``, ``screen_windows``) and act tools
+(``screen_launch`` and XTEST input) are for every role; act tools need
+approval in ``ask`` sessions. A sandboxed agent's ``screen_launch`` runs the
+app inside that agent's bwrap sandbox. Captures are at most 1280 pixels wide and all
 coordinates the model sends are pixels of that image. Every full-screen
 capture, including the one returned after each input action, is stored as a
 frame.
@@ -27,6 +28,7 @@ from Xlib import error as xerror
 from tinycua.cua import screen
 from tinycua.cua.display import DisplayError, DisplayManager
 from tinycua.cua.frames import FrameStore
+from tinycua.tools.workspace import Workspace
 
 VIEW_TOOLS = frozenset({"screen_capture", "screen_windows"})
 ACT_TOOLS = frozenset(
@@ -36,6 +38,11 @@ _SETTLE = 0.3
 _MAX_TEXT = 2000
 _MAX_SCROLL = 50
 _MAX_ZOOM = 4
+_SANDBOX_NOTE = (
+    "The app runs inside your sandbox: it sees your sandbox view of the files,"
+    " its writes stay in your sandbox (the user's files did not change) and"
+    " /tmp is private."
+)
 
 
 @dataclass
@@ -46,6 +53,7 @@ class _Screen:
     session_id: str
     workdir: Path
     frames: FrameStore
+    sandbox: Workspace | None = None
 
     async def run(self, work: Awaitable[dict]) -> dict:
         """Await a tool body, turning expected failures into error results."""
@@ -96,7 +104,11 @@ class _Screen:
         if not command.strip():
             raise ValueError("command is empty")
         disp = await self.manager.ensure(self.session_id)
-        return {"pid": disp.launch(command, self.workdir), "display": disp.name}
+        pid = disp.launch(command, self.workdir, self.sandbox)
+        result: dict[str, Any] = {"pid": pid, "display": disp.name}
+        if self.sandbox is not None:
+            result["sandbox"] = _SANDBOX_NOTE
+        return result
 
     async def point(self, x: int, y: int) -> tuple[Any, int, int]:
         """Return the connection and screen pixels of image pixel ``(x, y)``."""
@@ -225,6 +237,7 @@ def screen_tools(
     frames: FrameStore,
     *,
     can_act: bool,
+    sandbox: Workspace | None = None,
 ) -> list[Tool]:
     """Return the screen tools of one session.
 
@@ -234,11 +247,13 @@ def screen_tools(
         workdir: Working directory of launched apps.
         frames: Store for captured frames.
         can_act: Include ``screen_launch`` and the input tools.
+        sandbox: The agent's sandboxed workspace; ``screen_launch`` then runs
+            apps inside that sandbox instead of on the host.
 
     Returns:
         ``screen_capture`` and ``screen_windows``, plus the act tools.
     """
-    s = _Screen(manager, session_id, Path(workdir), frames)
+    s = _Screen(manager, session_id, Path(workdir), frames, sandbox)
     view = _view_tools(s)
     return [*view, *_act_tools(s)] if can_act else view
 
@@ -286,6 +301,9 @@ def _act_tools(s: _Screen) -> list[Tool]:
     @tool(name="screen_launch")
     async def screen_launch(command: str) -> dict:
         """Start a GUI app on the virtual display (detached, in the session dir).
+
+        If you are sandboxed, the app runs inside your sandbox and sees your
+        sandbox view of the files.
 
         Args:
             command: Shell command line, e.g. ``gedit notes.txt``.

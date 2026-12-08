@@ -29,6 +29,9 @@ from typing import IO
 from Xlib import display as xdisplay
 from Xlib import error as xerror
 
+from tinycua.tools.shell import sandbox_argv
+from tinycua.tools.workspace import Workspace
+
 log = logging.getLogger(__name__)
 
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
@@ -74,18 +77,28 @@ class Display:
         env["DISPLAY"] = self.name
         return env
 
-    def launch(self, command: str, cwd: Path) -> int:
-        """Start ``command`` via ``/bin/sh`` detached on this display.
+    def launch(self, command: str, cwd: Path, sandbox: Workspace | None = None) -> int:
+        """Start ``command`` detached on this display.
+
+        Without ``sandbox`` it runs on the host via ``/bin/sh``. With one it
+        runs inside that agent's bwrap sandbox (same overlay view as its file
+        and ``bash`` tools); only this display's X socket is bound in,
+        read-only, so the app can still draw on the virtual screen.
 
         Args:
             command: Shell command line.
             cwd: Working directory.
+            sandbox: The launching agent's sandboxed workspace, if any.
 
         Returns:
             The app's pid (also its process group id).
         """
+        argv = ["/bin/sh", "-c", command]
+        if sandbox is not None:
+            sock = str(_X11_DIR / f"X{self.number}")
+            argv = sandbox_argv(sandbox, command, ("--ro-bind", sock, sock))
         proc = subprocess.Popen(  # noqa: S603 - approval-gated agent command
-            ["/bin/sh", "-c", command],
+            argv,
             cwd=cwd,
             env=self.env(),
             stdin=subprocess.DEVNULL,
