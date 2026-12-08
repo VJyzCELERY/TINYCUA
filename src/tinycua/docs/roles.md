@@ -76,7 +76,8 @@ It uses the LLM gate's priority lane.
 - **Purpose:** answer directly when read-only tools suffice; start a worker
   when files must change, commands must run, or the work has many steps;
   relay worker results and questions to the user.
-- **Worker tools** (`runtime/conductor.py`): `start_worker(goal)`,
+- **Worker tools** (`runtime/conductor.py`): `start_worker(goals)` (one
+  goal per independent worker; a plain string is one goal),
   `list_workers()`, `pause_worker(worker_id)` (hold),
   `resume_worker(worker_id, message?)` (release a held worker, continue
   one a restart left `interrupted` (default message "Continue where you
@@ -85,10 +86,18 @@ It uses the LLM gate's priority lane.
   worker), `cancel_worker(worker_id)` (the worker and every subagent of it
   that has not ended, running or not, also after a restart). They only act
   on workers this main agent started.
-- **Guards:** `start_worker` tells main to end its turn and wait for the
-  report; after one succeeds, every other tool call in that turn is refused
-  (only `start_worker` for a different goal still works). It also refuses a goal that one of main's active workers already has
-  (whitespace and case ignored). `resume_worker` refuses a worker that is
+- **Guards:** a successful `start_worker` starts every goal and ends main's
+  turn right after the tool (no further LLM turn; later calls of that model
+  turn are not run). The reply shown to the user is generated: `Started N
+  worker(s):` with one numbered goal first line each (cut to 80 characters)
+  and "I'll report back when they finish."; the tool result holds the worker
+  ids. So main starts workers at most once per turn. All goals are checked
+  before any starts; an error starts nothing and the turn goes on: a blank
+  goal, two equal goals, a goal one of main's active workers already has
+  (whitespace and case ignored), or more workers than the cap. The cap is
+  the `max_parallel_llm` setting (the LLM gate's limit): main's active
+  (not ended) workers plus the new goals may not exceed it, and the tool's
+  description states it ("Start up to N worker(s) at once"). `resume_worker` refuses a worker that is
   running and not held (use `steer_worker`); an interrupt-paused worker
   during main's turn can still be resumed.
 - **Context:** its system prompt ends with `Working folder: <session

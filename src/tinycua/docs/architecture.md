@@ -115,11 +115,15 @@ label ranges with `mark`.
    stored history plus the user message. Its system prompt ends with
    `Working folder: <session workdir>` (main gives workers paths relative to
    it) and a `Workers:` list (id, status, held, title). It answers directly with its
-   read-only tools or calls `start_worker(goal)`, `steer_worker`,
+   read-only tools or calls `start_worker(goals)`, `steer_worker`,
    `pause_worker`, `resume_worker`, `cancel_worker`.
 3. **Worker.** `start_worker` creates an `information_digester` row whose `worker_id` is
    its own id, stores goal version 1, and starts the Information Digester with the goal.
-   The tool returns at once; the main turn continues.
+   One worker starts per goal (at most `max_parallel_llm` active workers of
+   main). A successful call ends main's turn right after the tool (SDK
+   `StopRun`), with the generated reply "Started N worker(s): ... I'll
+   report back when they finish."; invalid goals or a full cap return an
+   error and the turn continues.
 4. **Subagents.** The Information Digester calls `find_facts` (one FactFinder per
    question, run concurrently and gated by `LLMGate`), `draft_tasks` (a
    plan chain) and `execute_task` (an execution chain); see
