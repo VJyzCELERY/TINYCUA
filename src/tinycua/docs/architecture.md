@@ -28,7 +28,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a status block (`Working folder: <session workdir>`, then `Workers:` with stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
 | `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
 | `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and delegation chains (rounds, caps, task status), appends the files each subagent changed to its result, and answers `task_trace`. |
-| Handoff tools | `runtime/handoff.py` | `propose_tasks` (plan submission, no stop), `revise_plan`, `request_fix`, `request_replan`, `declare_blocker` for agents inside a chain; they record a request or plan that the chain runner reads after the run. `stop_guard` refuses tool calls after a handoff and otherwise defers to the approval guard. |
+| Verdict and handoff tools | `runtime/handoff.py` | `propose_tasks`, `approve_plan`, `revise_plan`, `approve_result`, `request_fix`, `request_replan`, `declare_blocker` for agents inside a chain; a valid call records the verdict or plan that the chain runner reads after the run and returns the SDK's `StopRun`, which ends the run right after the tool. |
 | `WorkStore` | `runtime/work.py` | Worker goal versions, facts and tasks, plus the tools that edit them. |
 | Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
 | Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
@@ -156,34 +156,30 @@ detail through the supervision tools rather than through forced reports.
 
 The Information Digester never decides "iterate again": it gets an approved
 result or a replan proposal. Every round runs in a **fresh** agent (new
-context); a checker hands the work on with a handoff tool, and the worker
+context); every chain agent ends with a verdict or handoff tool (see Governance
+below), and the worker
 code (`Workers` in `runtime/worker.py`) spawns the next agents, counts rounds
 and enforces the caps. Agents cannot spawn agents or exceed a cap.
 
 **Plan chain** (`draft_tasks(brief)`): Task Analyzer (child of the Information Digester) ->
 Task Assessor (child of that analyzer). The analyzer submits its plan with
-`propose_tasks([{title, description}])`; its last message is a one-line
-summary. An analyzer that finishes without a valid proposal gets exactly one
-follow-up user message in the same run ("You did not submit the plan. Call
-propose_tasks with the tasks now, then finish."); still none counts as a
-failed analyzer (see [Failure is never approval](#failure-is-never-approval)). The
-assessor's brief has the request, the proposal as numbered tasks
-(`1. <title>` then its description) and the "Analyzer summary". If the
-assessor calls `revise_plan(feedback)`, a fresh Task Analyzer (child of that
-assessor; brief: original brief, previous numbered tasks, feedback; it must
-call `propose_tasks` again) and a fresh Task Assessor (child of that
+`propose_tasks([{title, description}])`, which ends its run with the result
+`Proposed N tasks: <title>; ...`. The assessor's brief has the request, the
+proposal as numbered tasks (`1. <title>` then its description) and that
+"Analyzer summary". The assessor ends with `approve_plan(review)` or
+`revise_plan(feedback)`. On `revise_plan`, a fresh Task Analyzer (child of
+that assessor; brief: original brief, previous numbered tasks, feedback; it
+must call `propose_tasks` again) and a fresh Task Assessor (child of that
 analyzer) run. At most 3 revision rounds; after that `revise_plan` refuses
-and the assessor must finish with its final review.
+and the assessor must call `approve_plan`.
 
-Approved: the runner creates the proposed tasks through `WorkStore`
-(top-level, in order, title and full description) and returns
+Approved (`approve_plan`): the runner creates the proposed tasks through
+`WorkStore` (top-level, in order, title and full description) and returns
 `PLAN approved (rounds: N); created tasks #a, #b`, one `#id title` line per
 task, the final review, the agent ids and "Run them with
-execute_task(task_id)." Not approved (the last assessor reviewed it but
-tried to revise past the cap): nothing is created; the result is `PLAN not
-approved after 3 rounds; no tasks created` with the last proposal listed
-with descriptions and a hint to create the tasks with `create_tasks` or
-re-brief. A chain agent that failed twice: `PLAN error: <role> <id> failed
+execute_task(task_id)." There is no "reviewed but not approved" outcome: a
+plan is approved or the chain fails. A chain agent that failed twice
+(including an assessor that gave no verdict): `PLAN error: <role> <id> failed
 twice (<reason>); the plan was NOT reviewed and no tasks were created. Call
 draft_tasks again or report the failure.` plus the agent ids; the proposal
 is not shown and there is no `create_tasks` hint.
@@ -194,7 +190,7 @@ that executor). Every brief of the chain uses the stored task:
 `Task #N <title>`, its description and, when `notes` is given,
 "Notes from the Information Digester:" plus the notes.
 
-- The reviewer finishes without a handoff tool: **APPROVED**. The task is
+- `approve_result(review)`: **APPROVED**. The task is
   set `done` (result: the executor's last message). The Information Digester gets the final
   executor message, the files changed by all executors of the chain, the
   final review, the fix-round count and the agent ids.
@@ -202,7 +198,7 @@ that executor). Every brief of the chain uses the stored task:
   brief: stored task and notes, findings, previous executor message with its
   files changed) and a fresh Result Reviewer (child of it). At most 3 fix
   rounds (4 executions); after that `request_fix` refuses and the reviewer
-  must approve or call `request_replan`.
+  must call `approve_result` or `request_replan`.
 - `request_replan(reason)` (reviewer) or `declare_blocker(reason)`
   (executor; no reviewer runs): a fresh Task Analyzer (child of the
   requesting agent) gets the stored task and notes, last executor message,
@@ -212,8 +208,7 @@ that executor). Every brief of the chain uses the stored task:
   (result: the reason) and the Information Digester gets **REPLAN**: the
   failure point (agent id and reason), the last review, the fix-round count,
   the replan outcome (`approved (rounds: N); created tasks #a, #b (subtasks
-  of #N)` with `#id title` lines, `not approved ...; no tasks created`
-  with the proposal and its descriptions, or `error: <role> <id> failed
+  of #N)` with `#id title` lines, or `error: <role> <id> failed
   twice (...); the plan was NOT reviewed and no tasks were created` without
   the proposal and with a hint never to create tasks from it), the
   assessor's final word and the agent ids. It may skip rejected child tasks with `update_task`. There is
@@ -226,42 +221,48 @@ that executor). Every brief of the chain uses the stored task:
   (never `done`).
 
 **Failure is never approval.** A chain agent fails when it ends without a
-handoff and not `done` (model error, `max_iterations` or another safety
-stop, cancellation), or, for a Task Analyzer, ends without a valid
-`propose_tasks` after its one reminder. The runner then starts **one** fresh
+verdict or handoff and not `done` (model error, `max_iterations` or another
+safety stop, cancellation), or when a Task Analyzer, Task Assessor or Result
+Reviewer finishes without its tool even after its one reminder. The reminder
+is one follow-up user message on the same run: "You did not submit the
+plan. Call propose_tasks with the tasks now." (analyzer), "You did not give
+a verdict. Call approve_plan(review) or revise_plan(feedback)." (assessor),
+"You did not give a verdict. Call approve_result(review),
+request_fix(findings) or request_replan(reason)." (reviewer). The runner
+then starts **one** fresh
 replacement of the same role with the same brief and the same parent; it is
 not a revision or fix round and its row title is `replaces <id>`. If the
 replacement succeeds the chain goes on normally. If it fails too, the chain
 ends unreviewed as described above: no tasks are created and an executed
-task stays `in_progress`. A handoff recorded before a failure still counts
-(no replacement). The Information Digester's prompt says a failed or
+task stays `in_progress`. The Information Digester's prompt says a failed or
 unreviewed plan or result is never approved and tasks are never created
 from an unreviewed proposal.
 
 **Governance.**
 
-| Role | Handoff tools (only inside a chain) |
+| Role | Verdict and handoff tools (only inside a chain) |
 |---|---|
-| `task_analyzer` | `propose_tasks(tasks)` (plan chains; not a handoff) |
-| `task_assessor` | `revise_plan(feedback)` |
-| `result_reviewer` | `request_fix(findings)`, `request_replan(reason)` |
-| `task_executor` | `declare_blocker(reason)` |
+| `task_analyzer` | `propose_tasks(tasks)` (plan chains) |
+| `task_assessor` | `approve_plan(review)`, `revise_plan(feedback)` |
+| `result_reviewer` | `approve_result(review)`, `request_fix(findings)`, `request_replan(reason)` |
+| `task_executor` | `declare_blocker(reason)` (finishing normally = ready for review) |
 
-- `spec_for` adds the handoff tools only while the agent runs inside a chain
+- `spec_for` adds these tools only while the agent runs inside a chain
   (the chain context is kept in memory for that run). Other roles, agents
   outside chains, and a chain agent rebuilt later (for example by
   `ask_agent`) have none.
-- A handoff tool records the request and answers `Handed off. Stop now:
-  reply with one short line, no tool calls.` Blank text is refused. From
-  then on the stop guard refuses every tool call of that run (`error: you
-  already handed off; stop ...`); otherwise it defers to the approval guard,
-  so approvals still apply to chain agents.
-- `propose_tasks` only records the plan (a later valid call replaces it); it
-  is not a handoff, so the stop guard does not apply.
-- No forced retries beyond the analyzer's one reminder and the one
-  replacement of a failed agent: finishing without a handoff tool is the
-  agent's approval or final word. A handoff is honored even if the run later ends
-  by a safety stop.
+- **Terminating:** a valid call records the verdict and returns the SDK's
+  `StopRun(text)`; the tools are built with `can_end_run=True`. The run
+  ends right after the tool, with no further LLM turn: status `done`, result
+  the tool's text (review, feedback, findings, reason, or the plan summary),
+  which is also stored as its last assistant message. Tool calls after it
+  in the same model turn are not run (each gets `error: not run: ...`).
+- Invalid calls return `error: ...` and the run goes on: blank text, an
+  invalid plan, or a capped `revise_plan`/`request_fix` (the error names the
+  tools still allowed). The approval guard still applies to chain agents.
+- No forced retries beyond the one reminder and the one replacement of a
+  failed agent. Approval is explicit: only `approve_plan` and
+  `approve_result` approve.
 
 **Inspection.** Every agent of an `execute_task` chain (including its replan
 plan chain) has `agent_runs.task_id`; `draft_tasks` agents have none. The

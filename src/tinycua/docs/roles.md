@@ -8,13 +8,14 @@ tool kinds and a sandbox flag, defined in `tinycua/roles/registry.py`.
 
 ## Results: the last message
 
-There is no report or finish tool and no forced final call. An agent ends
-when it replies without calling tools; that last message is its result
-(`agent_runs.result`). The report formats in the prompts (for example
-`DONE`/`FAILED`/`NEEDS_INPUT`, `READY`, `APPROVED`) are guidance for the
-model, not enforced or parsed by the runtime. Inside delegation chains,
-checkers decide by calling a handoff tool or not (see below), never by a
-verdict word. The only
+There is no report tool. An agent ends when it replies without calling
+tools; that last message is its result (`agent_runs.result`). The report
+formats in the prompts (for example `DONE`/`FAILED`/`NEEDS_INPUT`) are
+guidance for the model, not enforced or parsed by the runtime. Inside
+delegation chains every agent ends with a verdict or handoff tool (see
+below), never by a verdict word: a valid call ends its run at once, with the
+tool's text as its result. Approval is explicit (`approve_plan`,
+`approve_result`); finishing without a verdict is never approval. The only
 runtime stops besides a normal end are the SDK safety stops (`no_progress`,
 and `max_iterations`: LLM turns per start, the global `max_iterations`
 setting, default 50, `0` = no limit), which mark the agent `failed`. A
@@ -50,9 +51,9 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
 | `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
 | `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts`; in a plan chain `propose_tasks` |
-| `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `revise_plan` |
+| `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `approve_plan`, `revise_plan` |
 | `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
-| `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `request_fix`, `request_replan` |
+| `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `approve_result`, `request_fix`, `request_replan` |
 
 Every role gets full read access. Sandboxed roles may write, but only to
 their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), so their file
@@ -123,14 +124,13 @@ result or a replan proposal.
   - `find_facts(questions)`: one FactFinder per question, run concurrently;
     answers come back together, each prefixed with the agent id.
   - `draft_tasks(brief)`: a plan chain (Task Analyzer -> Task Assessor,
-    fresh pairs on `revise_plan`, at most 3 rounds). When approved, the
-    proposed tasks are created (top-level, in order, title and full
-    description) and the result is `PLAN approved (rounds: N); created tasks
-    #a, #b`, one `#id title` line per task, the final review, the agent ids
-    and "Run them with execute_task(task_id)." Reviewed but not approved:
-    nothing is created; the result lists the last proposed tasks with their
-    descriptions and says to create them with `create_tasks` or re-brief.
-    A chain agent that failed twice: `PLAN error: ... the plan was NOT
+    fresh pairs on `revise_plan`, at most 3 rounds). When the assessor calls
+    `approve_plan`, the proposed tasks are created (top-level, in order,
+    title and full description) and the result is `PLAN approved (rounds:
+    N); created tasks #a, #b`, one `#id title` line per task, the final
+    review, the agent ids and "Run them with execute_task(task_id)."
+    A chain agent that failed twice (including an assessor that gave no
+    verdict, also at the cap): `PLAN error: ... the plan was NOT
     reviewed and no tasks were created. Call draft_tasks again or report
     the failure.`, without the proposal or a `create_tasks` hint.
     The first Task Analyzer's message is `Goal:`, then `Request:` (the
@@ -152,7 +152,7 @@ result or a replan proposal.
     indented by depth (role, status, round, first result line, id); use
     `read_transcript` for details. Only the worker's own tasks.
   - See [architecture.md](architecture.md#delegation-chains) for the chain
-    rules (parents, briefs, caps, stop guard).
+    rules (parents, briefs, caps, verdicts).
 - **Supervision:** all four tools, over every agent in the session (main
   included).
 - **Last message:** the worker report, published as `worker.finished` and
@@ -181,49 +181,55 @@ changes happen only through `execute_task`.
 - **Plan submission:** inside a plan chain it submits the plan with
   `propose_tasks(tasks)`: items `{title, description}`, the description
   holding what to do (exact paths) and how to check it is done. A valid call
-  answers `Plan recorded (N tasks). Finish with a one-line summary.`; a
-  later valid call replaces the plan. Invalid input (empty list, blank title
-  or description, a description over 1500 characters, or a fenced code
-  block over 10 lines) returns `error: ...`; the limits keep the analyzer
-  from writing the deliverable into the plan.
-- **Last message:** a one-line summary, shown to the assessor as "Analyzer
-  summary". An analyzer still without a plan after its one reminder is a
-  failed analyzer: one fresh replacement analyzer runs before the chain
+  ends its run; its result is `Proposed N tasks: <title>; <title>`, shown
+  to the assessor as "Analyzer summary". Invalid input (empty list, blank
+  title or description, a description over 1500 characters, or a fenced
+  code block over 10 lines) returns `error: ...` and the run goes on; the
+  limits keep the analyzer from writing the deliverable into the plan.
+  An analyzer that finishes without a plan gets one reminder; still none is
+  a failed analyzer: one fresh replacement analyzer runs before the chain
   errors.
 
 ### task_assessor (Task Assessor)
 
 - **Purpose:** review the Task Analyzer's plan (numbered tasks with title and
   description, plus the analyzer's summary, given in its brief) against the
-  goal.
-- **Handoff:** if the plan needs changes it calls `revise_plan(feedback)`
-  and stops; a fresh Task Analyzer revises. Finishing without it approves.
-  At the cap `revise_plan` refuses and it gives its final review.
-- **Last message (guidance):** its review (first line `READY`; at the cap,
-  `READY` or `REVISE` plus remaining problems).
+  goal: every goal requirement covered by a task, every task with a
+  concrete check, no wrong formulas or assumptions.
+- **Verdict:** exactly one of `approve_plan(review)` or
+  `revise_plan(feedback)` (a fresh Task Analyzer revises); either ends its
+  run. Finishing without a verdict gets one reminder ("You did not give a
+  verdict. Call approve_plan(review) or revise_plan(feedback).") and then
+  counts as a failed assessor. At the cap `revise_plan` refuses with an
+  error naming `approve_plan` and the run goes on.
 
 ### task_executor (Task Executor)
 
 - **Purpose:** do one task in the real session directory; the only role
   whose writes, commands and GUI actions are real. It also explores.
-- **Handoff:** if it cannot do the task as given it calls
-  `declare_blocker(reason)` and stops; no reviewer runs and the task is
-  re-planned.
+- **Handoff:** finishing with a short report means the work is ready for
+  review. If it cannot do the task as given it calls
+  `declare_blocker(reason)`, which ends its run; no reviewer runs and the
+  task is re-planned.
 - **Last message (guidance):** what it did and the commands it ran, how it
   checked the result, and anything it could not do. It need not list
   changed files; the runtime appends them.
 
 ### result_reviewer (Result Reviewer)
 
-- **Purpose:** check the Task Executor's work on one task by reading files and
-  running a few targeted checks itself (no testing beyond the task); it
-  does not fix anything.
-- **Handoff:** finishing approves; `request_fix(findings)` sends fixable
-  problems to a fresh Task Executor; `request_replan(reason)` when the task
-  is too big or wrong. It stops after handing off. At the fix cap
-  `request_fix` refuses; it can still approve or `request_replan`.
-- **Last message (guidance):** its review: first line `APPROVED`, what it
-  checked and saw.
+- **Purpose:** check the Task Executor's work on one task itself; it does
+  not fix anything. The prompt makes it a gap-hunter: the executor's report
+  is claims to verify, every requirement of the goal and task is checked
+  one by one, it keeps looking for gaps after the first checks pass, and
+  for visual results it states what the zoomed screenshot shows against the
+  expected value. It approves only after actively looking for problems;
+  when in doubt it requests a fix.
+- **Verdict:** exactly one of `approve_result(review)`,
+  `request_fix(findings)` (a fresh Task Executor fixes) or
+  `request_replan(reason)` (the task is too big or wrong); each ends its
+  run. Finishing without a verdict gets one reminder and then counts as a
+  failed reviewer. At the fix cap `request_fix` refuses with an error
+  naming `approve_result` and `request_replan`, and the run goes on.
 
 ## Supervision
 
