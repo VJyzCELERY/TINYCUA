@@ -23,7 +23,7 @@ function Workspace({ session, panelOpen, header }: { session: Session; panelOpen
         </main>
         {panelOpen && (
           <div className="w-[28rem] max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800">
-            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} />
+            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} workdir={session.workdir} />
           </div>
         )}
       </div>

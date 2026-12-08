@@ -12,10 +12,12 @@ interface Props {
   sessionId: string
   state: SessionState
   dispatch: Dispatch<SessionAction>
+  /** Session workdir: where agents without a sandbox write. */
+  workdir: string
 }
 
 /** Tabbed side panel: agents, trace, changes and screen. */
-export function RightPanel({ sessionId, state, dispatch }: Props) {
+export function RightPanel({ sessionId, state, dispatch, workdir }: Props) {
   const [tab, setTab] = useState<Tab>('Agents')
   const [selected, setSelected] = useState<string | null>(null)
   const agentId = selected ?? state.mainId
@@ -52,13 +54,14 @@ export function RightPanel({ sessionId, state, dispatch }: Props) {
             state={state}
             dispatch={dispatch}
             selectedId={agentId}
+            workdir={workdir}
             onSelect={(id) => {
               setSelected(id)
               setTab('Trace')
             }}
           />
         )}
-        {tab === 'Trace' && <TracePanel sessionId={sessionId} state={state} agentId={agentId} />}
+        {tab === 'Trace' && <TracePanel sessionId={sessionId} state={state} agentId={agentId} workdir={workdir} />}
         {tab === 'Changes' && <ChangesPanel sessionId={sessionId} version={state.changesVersion} />}
         {tab === 'Screen' && <ScreenPanel sessionId={sessionId} frameId={state.frameId} />}
       </div>

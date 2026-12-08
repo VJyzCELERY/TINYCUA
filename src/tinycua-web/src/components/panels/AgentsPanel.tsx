@@ -1,7 +1,8 @@
 import { useState, type Dispatch } from 'react'
 import { api, errorMessage } from '../../api/client'
 import type { AgentSummary } from '../../api/types'
-import { agentTree, isActive, type AgentNode, type SessionAction, type SessionState } from '../../state/session'
+import { agentLocation, agentTree, isActive, type AgentNode, type SessionAction, type SessionState } from '../../state/session'
+import { PathLabel } from '../PathLabel'
 import { StatusBadge } from '../StatusBadge'
 
 interface Props {
@@ -9,12 +10,14 @@ interface Props {
   dispatch: Dispatch<SessionAction>
   selectedId: string | null
   onSelect: (id: string) => void
+  /** Session workdir: where agents without a sandbox write. */
+  workdir: string
 }
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
 /** Live agent tree with status, hold indicator and pause/resume/cancel. */
-export function AgentsPanel({ state, dispatch, selectedId, onSelect }: Props) {
+export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: Props) {
   const [error, setError] = useState<string | null>(null)
   const tree = agentTree(state.agentOrder.map((id) => state.agents[id]))
 
@@ -30,38 +33,40 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect }: Props) {
     const { agent } = node
     const ended = TERMINAL.has(agent.status)
     const canResume = agent.hold || agent.status === 'paused' || agent.status === 'interrupted'
+    const location = agentLocation(agent, workdir)
     return (
       <li key={agent.id}>
-        <div
-          className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${selectedId === agent.id ? 'bg-neutral-200 dark:bg-neutral-800' : ''}`}
-        >
-          <button
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-            onClick={() => onSelect(agent.id)}
-            aria-current={selectedId === agent.id}
-            title="Show trace"
-          >
-            <span className="font-medium">{agent.role}</span>
-            <span className="truncate text-xs text-neutral-500">{agent.title}</span>
-          </button>
-          {agent.hold && <span className="text-xs text-amber-600 dark:text-amber-400">held</span>}
-          <StatusBadge status={agent.status} />
-          {agent.role !== 'main' && !ended && (
-            <span className="flex gap-1">
-              {canResume ? (
-                <button className="btn btn-xs" onClick={() => control(agent, 'resume')} aria-label={`Resume ${agent.role}`}>
-                  Resume
+        <div className={`rounded-lg px-2 py-1.5 ${selectedId === agent.id ? 'bg-neutral-200 dark:bg-neutral-800' : ''}`}>
+          <div className="flex items-center gap-2">
+            <button
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              onClick={() => onSelect(agent.id)}
+              aria-current={selectedId === agent.id}
+              title="Show trace"
+            >
+              <span className="font-medium">{agent.role}</span>
+              <span className="truncate text-xs text-neutral-500">{agent.title}</span>
+            </button>
+            {agent.hold && <span className="text-xs text-amber-600 dark:text-amber-400">held</span>}
+            <StatusBadge status={agent.status} />
+            {agent.role !== 'main' && !ended && (
+              <span className="flex gap-1">
+                {canResume ? (
+                  <button className="btn btn-xs" onClick={() => control(agent, 'resume')} aria-label={`Resume ${agent.role}`}>
+                    Resume
+                  </button>
+                ) : (
+                  <button className="btn btn-xs" onClick={() => control(agent, 'pause')} aria-label={`Pause ${agent.role}`} disabled={!isActive(agent.status)}>
+                    Pause
+                  </button>
+                )}
+                <button className="btn btn-xs btn-danger" onClick={() => control(agent, 'cancel')} aria-label={`Cancel ${agent.role}`}>
+                  Cancel
                 </button>
-              ) : (
-                <button className="btn btn-xs" onClick={() => control(agent, 'pause')} aria-label={`Pause ${agent.role}`} disabled={!isActive(agent.status)}>
-                  Pause
-                </button>
-              )}
-              <button className="btn btn-xs btn-danger" onClick={() => control(agent, 'cancel')} aria-label={`Cancel ${agent.role}`}>
-                Cancel
-              </button>
-            </span>
-          )}
+              </span>
+            )}
+          </div>
+          <PathLabel {...location} />
         </div>
         {node.children.length > 0 && (
           <ul className="ml-4 border-l border-neutral-300 pl-2 dark:border-neutral-700">{node.children.map(renderNode)}</ul>

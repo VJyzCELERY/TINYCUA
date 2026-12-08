@@ -233,6 +233,11 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
   }
 }
 
+/** Where an agent's file writes land: its private sandbox copy or the workdir. */
+export function agentLocation(agent: AgentSummary, workdir: string): { label: string; path: string } {
+  return agent.sandbox_dir ? { label: 'sandbox', path: agent.sandbox_dir } : { label: 'workdir', path: workdir }
+}
+
 export interface AgentNode {
   agent: AgentSummary
   children: AgentNode[]

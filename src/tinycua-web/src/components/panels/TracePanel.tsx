@@ -2,13 +2,16 @@ import { useEffect, useState } from 'react'
 import { api, errorMessage, urls } from '../../api/client'
 import type { TraceMessage } from '../../api/types'
 import { textOf } from '../../state/chat'
-import type { SessionState } from '../../state/session'
+import { agentLocation, type SessionState } from '../../state/session'
 import { JsonBlock } from '../DiffView'
+import { PathLabel } from '../PathLabel'
 
 interface Props {
   sessionId: string
   state: SessionState
   agentId: string | null
+  /** Session workdir: where agents without a sandbox write. */
+  workdir: string
 }
 
 const ROLE_STYLE: Record<string, string> = {
@@ -23,7 +26,7 @@ function tokenCount(messages: TraceMessage[], key: string): number {
 }
 
 /** Message timeline of the selected agent with usage and export links. */
-export function TracePanel({ sessionId, state, agentId }: Props) {
+export function TracePanel({ sessionId, state, agentId, workdir }: Props) {
   const [messages, setMessages] = useState<TraceMessage[]>([])
   const [error, setError] = useState<string | null>(null)
   const version = agentId ? state.agentVersion[agentId] : 0
@@ -61,6 +64,7 @@ export function TracePanel({ sessionId, state, agentId }: Props) {
           </a>
         </span>
       </div>
+      {agent && <PathLabel {...agentLocation(agent, workdir)} />}
       {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
       <ol className="space-y-2">
         {messages.map((m) => (

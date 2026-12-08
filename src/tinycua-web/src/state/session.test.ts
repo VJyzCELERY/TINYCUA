@@ -25,6 +25,7 @@ function agent(id: string, role: string, parent: string | null = null): AgentSum
     error: null,
     created_at: 0,
     ended_at: null,
+    sandbox_dir: null,
   }
 }
 

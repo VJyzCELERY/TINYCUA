@@ -1,5 +1,6 @@
 import type { ModelProfile, Session, SessionInput } from '../api/types'
 import type { StreamStatus } from '../api/useEventStream'
+import { PathLabel } from './PathLabel'
 
 interface Props {
   session: Session | null
@@ -20,7 +21,10 @@ export function TopBar(props: Props) {
       <button className="btn btn-ghost btn-xs" onClick={props.onToggleSidebar} aria-label="Toggle sidebar">
         ☰
       </button>
-      <h1 className="min-w-0 flex-1 truncate font-semibold">{session ? session.title || 'Untitled' : 'TinyCUA'}</h1>
+      <div className="min-w-0 flex-1">
+        <h1 className="truncate font-semibold">{session ? session.title || 'Untitled' : 'TinyCUA'}</h1>
+        {session && <PathLabel label="workdir" path={session.workdir} className="max-w-xl" />}
+      </div>
       {stream && stream !== 'open' && (
         <span role="status" className="text-xs text-amber-600 dark:text-amber-400">
           {stream === 'connecting' ? 'connecting…' : 'reconnecting…'}

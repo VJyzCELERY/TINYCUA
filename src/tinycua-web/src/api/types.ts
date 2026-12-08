@@ -69,6 +69,8 @@ export interface AgentSummary {
   error: string | null
   created_at: string | number
   ended_at: string | number | null
+  /** Where a sandboxed agent's writes go; null = it writes the session workdir. */
+  sandbox_dir: string | null
 }
 
 export interface ToolCall {
