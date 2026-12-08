@@ -11,7 +11,8 @@ Example:
 
 A tool declared with ``can_end_run=True`` may return ``StopRun(reply)`` to end
 the run right after it: no further LLM turn, ``reply`` is the run's result and
-its last assistant message, and later calls of the same turn are not run.
+its last assistant message (unless ``append=False``), and later calls of the
+same turn are not run.
 """
 
 # ruff: noqa: ARG002 - LoopHooks defaults intentionally ignore their arguments.
@@ -142,10 +143,13 @@ class StopRun:
     Attributes:
         reply: The run's result, appended as its last assistant message.
         result: The tool result recorded in the history; ``None`` uses ``reply``.
+        append: Whether ``reply`` is appended as the last assistant message;
+            ``False`` ends the history with the tool result.
     """
 
     reply: str
     result: Any = None
+    append: bool = True
 
 
 NOT_RUN = {"error": "not run: an earlier tool call of this turn ended the run"}
@@ -307,7 +311,7 @@ class AgentRun:
             previous = signature
             if turn.tool_calls:
                 await self._run_tools(turn)
-            if self._stop is not None:
+            if self._stop is not None and self._stop.append:
                 self.messages.append({"role": "assistant", "content": self._stop.reply})
             await self.hooks.on_turn_end(self._ctx, self.messages)
             if self._stop is not None:

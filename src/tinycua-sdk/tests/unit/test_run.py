@@ -360,3 +360,34 @@ async def test_calls_after_a_stop_run_in_the_same_turn_are_not_run():
     assert ran == ["note:a", "finish:x"]
     skipped = [m["content"] for m in run.messages if m["role"] == "tool_result"][-1]
     assert "not run" in str(skipped)
+
+
+async def test_stop_run_without_append_ends_on_the_tool_result():
+    """Condition: a can_end_run tool returns ``StopRun(reply, append=False)``.
+
+    Expected: the run result is still the reply, but no assistant message is
+    appended: the history ends with the tool result.
+    """
+
+    @tool(can_end_run=True)
+    async def verdict(text: str) -> object:
+        """Record a verdict.
+
+        Args:
+            text: Verdict text.
+        """
+        return StopRun(text, result="recorded", append=False)
+
+    agent = scripted_agent(
+        [{"tool_calls": [{"name": "verdict", "arguments": {"text": "long review"}}]}],
+        tools=[verdict],
+    )
+    run = AgentRun(agent, USER)
+    assert await run.start().wait() == "long review"
+    assert run.result == "long review"
+    assert run.messages[-1]["role"] == "tool_result"
+    assert run.messages[-1]["content"] == "recorded"
+    assert not any(
+        m["role"] == "assistant" and m.get("content") == "long review"
+        for m in run.messages
+    )
