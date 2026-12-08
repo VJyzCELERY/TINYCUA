@@ -1,18 +1,25 @@
 # TINYCUA
 
-TINYCUA is a modular repository for agent-related subprojects.
+TinyCUA is a local, web-based agent harness built for small language models.
+It decomposes *context exposure*: a persistent **main agent** talks to you and
+controls long-running **workers**; inside each worker a **Digester** plans and
+judges while focused subagents (fact finders, drafter, assessor, executor,
+reviewer) each see only their own brief.
 
-The repository documentation and legacy implementation modules are being reset so
-the project can rebuild its docs and application layers from a clean baseline.
+> Status: beta in progress on the `beta` branch.
 
 ## Subprojects
 
-- `src/tinycua-sdk` — developer SDK
-- `src/tinycua` — CLI/TUI application skeleton
-- `src/tinycua-backend` — backend application skeleton
-- `src/tinycua-finetune` — fine-tuning project and retained finetune specs
+- `src/tinycua-sdk` — agent loop SDK (OpenAI-compatible providers, tools, run control)
+- `src/tinycua` — runtime: main agent, workers, tools, sandbox, store, CUA display
+- `src/tinycua-backend` — HTTP API (REST + SSE) and `tinycua` CLI client
+- `src/tinycua-web` — React web UI
+- `src/tinycua-finetune` — fine-tuning project
 
-## Current documentation state
+## Development
 
-Historical docs have been removed. New cookbook-style documentation will be
-added per project in future work.
+```bash
+make install
+make lint
+make test
+```

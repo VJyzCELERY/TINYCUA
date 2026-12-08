@@ -1,78 +1,61 @@
 [project]
 name = "tinycua-backend"
-version = "0.1.0"
-description = "TINYCUA Backend - Server for agent deployment and management"
+version = "0.2.0b0"
+description = "TinyCUA HTTP API (REST + SSE) and CLI client"
+readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "tinycua-sdk @ file:../tinycua-sdk",
-    "fastapi>=0.109.0",
-    "uvicorn>=0.27.0",
-    "sqlalchemy>=2.0.0",
-    "pyyaml>=6.0.0",
-    "pydantic>=2.6.0",
-    "pydantic-settings>=2.0.0",
-    "python-jose[cryptography]>=3.3.0",
-    "passlib[bcrypt]>=1.7.4",
-    "bcrypt>=4.0.0,<5.0.0",
+    "tinycua>=0.2.0b0",
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
     "httpx>=0.27.0",
-    "python-dotenv>=1.0.0",
-    "email-validator>=2.0.0",
 ]
 
-[project.optional-dependencies]
-dev = [
-    "pytest>=8.0.0",
-    "pytest-cov>=4.1.0",
-    "pytest-asyncio>=0.23.0",
-    "ruff>=0.3.0",
-    "mypy>=1.8.0",
-]
+[project.scripts]
+tinycua-server = "tinycua_backend.server:main"
+tinycua = "tinycua_backend.cli:main"
+
+[tool.uv.sources]
+tinycua = { path = "../tinycua", editable = true }
+tinycua-sdk = { path = "../tinycua-sdk", editable = true }
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
-[tool.hatch.metadata]
-allow-direct-references = true
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-cov>=4.1.0",
+    "pytest-asyncio>=0.23.0",
+    "ruff>=0.6.0",
+]
 
 [tool.ruff]
 line-length = 88
+target-version = "py312"
 
 [tool.ruff.lint]
-select = ["E", "W", "F", "D", "C901", "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107"]
-ignore = [
-    "D105",  # Missing docstring in magic method
-    "D107",  # Missing docstring in __init__
-    "E501",  # Line too long
-    "D401",  # First line not imperative mood
-]
-fixable = ["ALL"]
+select = ["E", "F", "I", "N", "W", "D", "UP", "B", "SIM", "ARG", "LOG", "PT", "S", "PTH", "RUF", "C901"]
+ignore = ["D105", "D107"]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 15
+max-complexity = 10
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["D"]
-"examples/**" = ["D"]
-
-[tool.ruff.lint.pydocstyle]
-convention = "google"
+"tests/**" = ["D", "S101", "ARG"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--strict-markers --disable-warnings --maxfail=2 --cov=tinycua_backend --cov-report=html"
-
-[tool.mypy]
-python_version = "3.12"
-warn_return_any = true
-warn_unused_configs = true
-disallow_untyped_defs = true
-disallow_incomplete_defs = true
-check_untyped_defs = true
-ignore_missing_imports = true
-show_error_codes = true
-strict = true
-exclude = ["migrations/"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--strict-markers --basetemp=../../tmp/pytest-backend -p no:cacheprovider"
+markers = [
+    "live_llm: requires a running OpenAI-compatible model (TINYCUA_LIVE_LLM=1)",
+]

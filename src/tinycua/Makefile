@@ -1,22 +1,20 @@
-# Makefile for tinycua
-
-SRC ?= tinycua
+# Makefile for tinycua (runtime)
 
 .PHONY: install lint lint-fix test clean
 
 install:
-	uv pip install -e ".[dev]"
+	uv sync
 
 lint:
-	uv run ruff check $(SRC)/
-	uv run ruff format --check $(SRC)/
+	uv run ruff check tinycua tests
+	uv run ruff format --check tinycua tests
 
 lint-fix:
-	uv run ruff check $(SRC)/ --fix
-	uv run ruff format $(SRC)/
+	uv run ruff check tinycua tests --fix
+	uv run ruff format tinycua tests
 
 test:
-	@echo "tinycua is a skeleton; no tests are defined yet."
+	uv run pytest
 
 clean:
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml dist build *.egg-info htmlcov/

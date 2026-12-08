@@ -1,12 +1,17 @@
 # tinycua
 
-CLI/TUI project skeleton for TINYCUA.
+TinyCUA runtime library: the main agent, worker (Digester) orchestration,
+role subagents, tools, copy-on-write sandbox, change snapshots, CUA virtual
+display, and the SQLite store. The HTTP API lives in `../tinycua-backend` and
+the web UI in `../tinycua-web`.
 
-Legacy application modules have been removed so the app can be rebuilt from a
-clean baseline.
+## Development
 
-## Documentation
+```bash
+uv sync
+uv run pytest
+make lint
+```
 
-- [Architecture](docs/architecture/README.md) — Agent orchestration, data flow, component responsibilities
-- [Architecture Spec](specs/tinycua-architecture/spec.md) — Formal requirements and acceptance criteria
-- [Architecture Design](specs/tinycua-architecture/design.md) — Directory structure, naming conventions, and doc templates
+Live-model tests are opt-in: copy `.env.test.example` to `.env.test`, start an
+OpenAI-compatible server, and run `TINYCUA_LIVE_LLM=1 uv run pytest -m live_llm`.
