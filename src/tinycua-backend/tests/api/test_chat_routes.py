@@ -68,6 +68,7 @@ async def test_send_wait_returns_settled_tree_after_worker(client, session, scri
     assert all(a["status"] == "done" for a in body["agents"])
     assert isinstance(roles["main"]["hold"], bool)
     assert roles["main"]["sandbox_dir"] is None
+    assert roles["information_digester"]["task_id"] is None
     assert roles["information_digester"]["sandbox_dir"].endswith(
         f"/sandboxes/{roles['information_digester']['id']}/upper"
     )

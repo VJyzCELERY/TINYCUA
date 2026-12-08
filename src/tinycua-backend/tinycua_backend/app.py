@@ -59,6 +59,7 @@ _AGENT_KEYS = (
     "created_at",
     "ended_at",
     "sandbox_dir",
+    "task_id",
 )
 _CHANGE_KEYS = ("id", "agent_run_id", "path", "diff", "created_at", "reverted_at")
 _PROFILES_SQL = (

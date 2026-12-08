@@ -150,9 +150,10 @@ directory is created under `<data>/workspaces/<id>`. Without
   on an interrupted main agent it only clears the hold.
 
 AgentSummary: `{"id", "parent_id", "worker_id", "role", "status", "hold":
-bool, "title", "result", "error", "created_at", "ended_at", "sandbox_dir"}`.
+bool, "title", "result", "error", "created_at", "ended_at", "sandbox_dir", "task_id"}`.
 `sandbox_dir` is where a sandboxed agent's writes go; `null` means the agent
-writes the session workdir. Build the tree from `parent_id`.
+writes the session workdir. `task_id` is the task whose `execute_task`
+delegation chain the agent belongs to (`null` otherwise). Build the tree from `parent_id`.
 
 ### Trace, changes and approvals
 
