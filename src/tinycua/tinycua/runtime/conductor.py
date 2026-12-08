@@ -1,0 +1,288 @@
+"""Session conductor: main-agent turns, worker control and worker reports.
+
+A user message interrupt-pauses the session's workers, runs one main-agent
+turn, then auto-resumes them. The main agent controls the workers it started
+through tools. When a worker finishes, a follow-up main turn receives its
+report so the main agent can answer the user (or ask the worker's question).
+
+Example:
+    >>> conductor = Conductor(host, workers, SessionControl(host))
+    >>> reply = await conductor.send(session_id, "Create hello.txt")
+    >>> await conductor.drain()  # wait for workers and their report turns
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from tinycua_sdk import Tool, tool
+
+from tinycua.roles import build_spec
+from tinycua.runtime.agents import AgentHost, AgentSpec
+from tinycua.runtime.control import SessionControl
+from tinycua.runtime.supervision import supervision_tools
+from tinycua.runtime.worker import Workers
+
+logger = logging.getLogger(__name__)
+
+_WORKER = "digester"
+_NOT_YOURS = "error: no worker {} of yours; use list_workers"
+
+
+def _user(text: str) -> dict[str, str]:
+    return {"role": "user", "content": text}
+
+
+def _report_text(outcome: dict[str, Any]) -> str:
+    """Render a worker outcome as the main agent's follow-up message."""
+    text = (
+        f"[worker {outcome['worker_id']} finished: {outcome['status']}]\n"
+        f"{outcome['summary']}"
+    )
+    if outcome.get("question"):
+        text += f"\nQuestion for the user: {outcome['question']}"
+    return text
+
+
+class Conductor:
+    """Run main-agent turns for sessions and give the main agent worker tools."""
+
+    def __init__(
+        self, host: AgentHost, workers: Workers, control: SessionControl
+    ) -> None:
+        """Bind the conductor to its runtime pieces.
+
+        Args:
+            host: Agent host running every agent.
+            workers: Starts workers and rebuilds agent specs.
+            control: Interrupt/auto-resume and hold/release protocol.
+        """
+        self.host, self.workers, self.control = host, workers, control
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._tasks: set[asyncio.Task[None]] = set()
+
+    async def main_id(self, session_id: str) -> str:
+        """Return the session's main agent id, creating the agent if needed."""
+        for row in await self.host.list(session_id):
+            if row["role"] == "main":
+                return row["id"]
+        return await self.host.create(session_id, "main", title="main")
+
+    async def send(self, session_id: str, text: str) -> str | None:
+        """Handle a user message: interrupt workers, run main, auto-resume.
+
+        Args:
+            session_id: Session the message belongs to.
+            text: The user's message.
+
+        Returns:
+            The main agent's reply for this turn.
+        """
+        async with self._lock(session_id):
+            await self.control.interrupt_session(session_id)
+            try:
+                return await self._turn(session_id, text)
+            finally:
+                await self.control.auto_resume(session_id)
+
+    async def drain(self) -> None:
+        """Wait until every watched worker and its report turn has finished."""
+        while self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    def _lock(self, session_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(session_id, asyncio.Lock())
+
+    async def _turn(self, session_id: str, text: str) -> str | None:
+        """Run one main-agent turn with ``text`` and return its reply."""
+        mid = await self.main_id(session_id)
+        if self.host.live(mid) is not None:
+            await self.host.wait(mid)
+        spec = await self._main_spec(session_id, mid)
+        await self.host.start(mid, spec, [_user(text)])
+        return await self.host.wait(mid)
+
+    async def _main_spec(self, session_id: str, mid: str) -> AgentSpec:
+        """Build the main agent's spec with worker tools and a status summary."""
+        ctx = await self.workers.contexts(session_id)
+        tools = [
+            *self._worker_tools(session_id, mid),
+            *supervision_tools(
+                self.host, session_id, scope=mid, spec_for=self.workers.spec_for
+            ),
+        ]
+        spec = build_spec(ctx, "main", mid, extra_tools=tools)
+        spec.instructions += "\n\n" + await self._status(session_id, mid)
+        return spec
+
+    async def _workers_of(self, session_id: str, mid: str) -> list[dict[str, Any]]:
+        rows = await self.host.list(session_id)
+        return [r for r in rows if r["role"] == _WORKER and r["parent_id"] == mid]
+
+    async def _status(self, session_id: str, mid: str) -> str:
+        """Summarize the main agent's workers (id, status, hold, title)."""
+        rows = await self._workers_of(session_id, mid)
+        if not rows:
+            return "Workers: none"
+        lines = [
+            f"- {r['id']} [{r['status']}{', held' if r['hold'] else ''}] {r['title']}"
+            for r in rows
+        ]
+        return "Workers:\n" + "\n".join(lines)
+
+    def _watch(self, session_id: str, wid: str) -> None:
+        """Run a report turn for the main agent when the worker finishes."""
+        task = asyncio.create_task(self._report(session_id, wid))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _report(self, session_id: str, wid: str) -> None:
+        try:
+            outcome = await self.workers.wait(wid)
+            if outcome is None:
+                return
+            async with self._lock(session_id):
+                await self._turn(session_id, _report_text(outcome))
+        except Exception:
+            logger.exception("worker report turn failed worker_id=%s", wid)
+
+    async def _live_tree(self, session_id: str, wid: str) -> list[str]:
+        """Live agents of a worker, subagents first, the Digester last."""
+        rows = await self.host.list(session_id)
+        ids = [
+            r["id"]
+            for r in rows
+            if r["worker_id"] == wid and r["id"] != wid and self.host.live(r["id"])
+        ]
+        return [*ids, wid] if self.host.live(wid) else ids
+
+    async def _for_tree(
+        self, session_id: str, wid: str, action: Callable[[str], Awaitable[Any]]
+    ) -> bool:
+        """Apply ``action`` to every live agent of a worker.
+
+        Returns:
+            Whether any agent was live.
+        """
+        ids = await self._live_tree(session_id, wid)
+        for aid in ids:
+            await action(aid)
+        return bool(ids)
+
+    async def _not_yours(self, session_id: str, mid: str, wid: str) -> str | None:
+        """Return an error text unless ``wid`` is one of main's workers."""
+        rows = await self._workers_of(session_id, mid)
+        return None if any(r["id"] == wid for r in rows) else _NOT_YOURS.format(wid)
+
+    async def _start(self, session_id: str, mid: str, goal: str) -> str:
+        try:
+            wid = await self.workers.start_worker(session_id, goal, mid)
+        except ValueError as exc:
+            return f"error: {exc}"
+        self._watch(session_id, wid)
+        return f"started worker {wid}"
+
+    async def _pause(self, session_id: str, mid: str, wid: str) -> str:
+        if error := await self._not_yours(session_id, mid, wid):
+            return error
+        if not await self._for_tree(session_id, wid, self.control.hold):
+            return f"error: worker {wid} is not running"
+        return f"worker {wid} held"
+
+    async def _resume(
+        self, session_id: str, mid: str, wid: str, message: str | None
+    ) -> str:
+        if error := await self._not_yours(session_id, mid, wid):
+            return error
+
+        async def release(aid: str) -> bool:
+            return await self.control.release(aid, message if aid == wid else None)
+
+        if await self._for_tree(session_id, wid, release):
+            return f"worker {wid} resumed"
+        if not message:
+            return f"error: worker {wid} has ended; give a message"
+        await self.workers.continue_worker(wid, message)
+        self._watch(session_id, wid)
+        return f"worker {wid} continued"
+
+    async def _steer(self, session_id: str, mid: str, wid: str, message: str) -> str:
+        if error := await self._not_yours(session_id, mid, wid):
+            return error
+        if not await self.host.steer(wid, message):
+            return f"error: worker {wid} is not running; use resume_worker"
+        return f"message queued for worker {wid}"
+
+    async def _cancel(self, session_id: str, mid: str, wid: str) -> str:
+        if error := await self._not_yours(session_id, mid, wid):
+            return error
+        if not await self._for_tree(session_id, wid, self.host.cancel):
+            return f"error: worker {wid} is not running"
+        return f"worker {wid} cancelled"
+
+    def _worker_tools(self, session_id: str, mid: str) -> list[Tool]:
+        """Tools the main agent uses to start and control its workers."""
+
+        @tool(name="start_worker")
+        async def start_worker(goal: str) -> str:
+            """Start a worker for a task that writes files or runs commands.
+
+            Args:
+                goal: One clear objective with the user's constraints.
+            """
+            return await self._start(session_id, mid, goal)
+
+        @tool(name="list_workers")
+        async def list_workers() -> str:
+            """List your workers with their status and goal title."""
+            return await self._status(session_id, mid)
+
+        @tool(name="pause_worker")
+        async def pause_worker(worker_id: str) -> str:
+            """Hold a running worker until you resume it.
+
+            Args:
+                worker_id: Worker to hold.
+            """
+            return await self._pause(session_id, mid, worker_id)
+
+        @tool(name="resume_worker")
+        async def resume_worker(worker_id: str, message: str | None = None) -> str:
+            """Resume a held worker, or continue an ended one with a message.
+
+            Args:
+                worker_id: Worker to resume.
+                message: New instructions or the user's answer to its question.
+            """
+            return await self._resume(session_id, mid, worker_id, message)
+
+        @tool(name="steer_worker")
+        async def steer_worker(worker_id: str, message: str) -> str:
+            """Add instructions to a running worker.
+
+            Args:
+                worker_id: Worker to steer.
+                message: The new instructions.
+            """
+            return await self._steer(session_id, mid, worker_id, message)
+
+        @tool(name="cancel_worker")
+        async def cancel_worker(worker_id: str) -> str:
+            """Stop a worker and all its subagents.
+
+            Args:
+                worker_id: Worker to cancel.
+            """
+            return await self._cancel(session_id, mid, worker_id)
+
+        return [
+            start_worker,
+            list_workers,
+            pause_worker,
+            resume_worker,
+            steer_worker,
+            cancel_worker,
+        ]

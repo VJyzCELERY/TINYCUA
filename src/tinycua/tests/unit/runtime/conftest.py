@@ -9,15 +9,20 @@ from tinycua.runtime.sessions import Sessions
 
 
 class Script:
-    """Per-role scripted turns shared by all agents a test starts."""
+    """Per-role scripted turns shared by all agents a test starts.
+
+    ``queue[role]`` holds one script per start, used before ``turns[role]``.
+    """
 
     def __init__(self):
         self.turns = {}
+        self.queue = {}
         self.clients = []
 
     def factory(self, spec, model):
+        queued = self.queue.get(spec.role)
         agent = scripted_agent(
-            self.turns.get(spec.role, [{"content": "ok"}]),
+            queued.pop(0) if queued else self.turns.get(spec.role, [{"content": "ok"}]),
             name=spec.role,
             instructions=spec.instructions,
             tools=spec.tools,
