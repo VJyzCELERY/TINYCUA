@@ -1,0 +1,216 @@
+"""Agent roles and the builder that turns a role into an ``AgentSpec``.
+
+Each role is a prompt file (``prompts/<role>.md``), a list of tool kinds and
+a sandbox flag. Sandboxed roles write to a copy-on-write overlay under
+``<data>/sandboxes/<agent_run_id>``; the executor writes the real session
+directory and every change is recorded in the change log.
+
+Example:
+    >>> ctx = RoleContext(db, session, data_dir, approvals, changes)
+    >>> spec = build_spec(ctx, "drafter", aid, extra_tools=delegation_tools)
+    >>> await host.start(aid, spec, [brief])
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+from typing import Any, Protocol
+
+from tinycua_sdk import Tool, tool
+
+from tinycua.runtime.agents import AgentSpec, ToolGuard
+from tinycua.runtime.changes import ChangeLog
+from tinycua.runtime.memory import memory_tools
+from tinycua.store.db import Database
+from tinycua.tools.files import file_tools
+from tinycua.tools.results import OutputStore, read_output_tool
+from tinycua.tools.shell import bash_tool, run_command
+from tinycua.tools.web import web_tools
+from tinycua.tools.workspace import Workspace
+
+READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
+_SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
+_WORKER_KINDS = ("files", "bash", "web", "memory", "read_output")
+
+
+class RoleError(ValueError):
+    """Unknown role, unsafe agent id, or a role that cannot run (safe to show)."""
+
+
+class ApprovalGuards(Protocol):
+    """What the builder needs from :class:`~tinycua.runtime.approvals.Approvals`."""
+
+    def guard(self, session_id: str, *, sandboxed: bool) -> ToolGuard:
+        """Return a ``before_tool`` guard for an agent in ``session_id``."""
+        ...
+
+
+@dataclass(frozen=True)
+class Role:
+    """One agent role.
+
+    Attributes:
+        name: Role name, also the ``AgentSpec.role``.
+        prompt: Prompt file name under ``tinycua/roles/prompts``.
+        tools: Tool kinds: ``read_files``, ``files``, ``bash``, ``web``,
+            ``memory``, ``read_output``.
+        sandboxed: Writes go to a sandbox overlay instead of the workdir.
+        priority: Use the LLM gate's priority lane (main agent only).
+    """
+
+    name: str
+    prompt: str
+    tools: tuple[str, ...]
+    sandboxed: bool
+    priority: bool = False
+
+    def instructions(self) -> str:
+        """Return the role's system prompt text."""
+        path = resources.files("tinycua.roles") / "prompts" / self.prompt
+        return path.read_text(encoding="utf-8")
+
+
+def _role(name: str, tools: tuple[str, ...], sandboxed: bool, **kw: Any) -> Role:
+    return Role(name, f"{name}.md", tools, sandboxed, **kw)
+
+
+ROLES: dict[str, Role] = {
+    r.name: r
+    for r in (
+        _role("main", ("read_files", "web", "memory"), False, priority=True),
+        _role("digester", _WORKER_KINDS, True),
+        _role("fact_finder", _WORKER_KINDS, True),
+        _role("drafter", _WORKER_KINDS, True),
+        _role("assessor", _WORKER_KINDS, True),
+        _role("executor", _WORKER_KINDS, False),
+        _role("reviewer", _WORKER_KINDS, True),
+    )
+}
+
+
+@dataclass
+class RoleContext:
+    """Shared pieces every agent of one session is built from.
+
+    Attributes:
+        db: Runtime store.
+        session: Session row (``id``, ``workdir``; approval mode is read per call).
+        data_dir: Data directory holding ``sandboxes/`` and ``outputs/``.
+        approvals: Source of ``before_tool`` approval guards.
+        changes: Change log recording the executor's real writes.
+        searxng_url: SearXNG base URL; ``web_search`` only when set.
+        allow_private: Let ``fetch_url`` reach non-public addresses.
+        sandbox_unavailable: ``probe_sandbox`` result; when set, sandboxed
+            roles cannot be built.
+    """
+
+    db: Database
+    session: dict[str, Any]
+    data_dir: Path
+    approvals: ApprovalGuards
+    changes: ChangeLog
+    searxng_url: str | None = None
+    allow_private: bool = False
+    sandbox_unavailable: str | None = None
+
+
+@dataclass
+class _Parts:
+    ctx: RoleContext
+    aid: str
+    ws: Workspace
+    store: OutputStore
+
+
+def _bash(p: _Parts) -> list[Tool]:
+    if p.ws.sandboxed:
+        return [bash_tool(p.ws, p.store)]
+    return [_recorded_bash(p)]
+
+
+_KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
+    "read_files": lambda p: [
+        t for t in file_tools(p.ws) if t.name in READ_ONLY_FILE_TOOLS
+    ],
+    "files": lambda p: file_tools(p.ws),
+    "bash": _bash,
+    "web": lambda p: web_tools(p.ctx.searxng_url, p.ctx.allow_private),
+    "memory": lambda p: memory_tools(p.ctx.db, p.aid),
+    "read_output": lambda p: [read_output_tool(p.store)],
+}
+
+
+def build_spec(
+    ctx: RoleContext,
+    role_name: str,
+    agent_run_id: str,
+    extra_tools: Sequence[Tool] = (),
+) -> AgentSpec:
+    """Build the ``AgentSpec`` for one agent run of ``role_name``.
+
+    Args:
+        ctx: Shared session pieces.
+        role_name: A key of :data:`ROLES`.
+        agent_run_id: The agent run (names its sandbox and output dirs).
+        extra_tools: Caller tools (supervision, goal, delegation), appended last.
+
+    Returns:
+        The spec with the role's prompt, tools, priority and approval guard.
+
+    Raises:
+        RoleError: Unknown role, unsafe agent id, or sandbox unavailable.
+    """
+    role = ROLES.get(role_name)
+    if role is None:
+        raise RoleError(f"unknown role: {role_name}")
+    if not _SAFE_ID.fullmatch(agent_run_id):
+        raise RoleError(f"invalid agent run id: {agent_run_id!r}")
+    if role.sandboxed and ctx.sandbox_unavailable:
+        raise RoleError(f"role {role.name} is unavailable: {ctx.sandbox_unavailable}")
+    parts = _Parts(
+        ctx,
+        agent_run_id,
+        _workspace(ctx, role, agent_run_id),
+        OutputStore(ctx.data_dir / "outputs" / agent_run_id),
+    )
+    tools = [t for kind in role.tools for t in _KINDS[kind](parts)]
+    return AgentSpec(
+        role=role.name,
+        instructions=role.instructions(),
+        tools=[*tools, *extra_tools],
+        priority=role.priority,
+        before_tool=ctx.approvals.guard(ctx.session["id"], sandboxed=role.sandboxed),
+    )
+
+
+def _workspace(ctx: RoleContext, role: Role, aid: str) -> Workspace:
+    root = Path(ctx.session["workdir"])
+    if role.sandboxed:
+        return Workspace(root, upper=ctx.data_dir / "sandboxes" / aid / "upper")
+    return Workspace(root, on_change=ctx.changes.hook(ctx.session["id"], aid))
+
+
+def _recorded_bash(p: _Parts) -> Tool:
+    """Return a real-workdir ``bash`` that records the files each command changed."""
+    changes, session_id = p.ctx.changes, p.ctx.session["id"]
+
+    @tool(name="bash")
+    async def bash(command: str, timeout: int = 120) -> dict:
+        """Run a bash command in the session directory.
+
+        Args:
+            command: Command line to run.
+            timeout: Seconds before it is killed (max 600).
+        """
+        before = changes.snapshot(p.ws.root)
+        result = await run_command(p.ws, command, timeout, p.store)
+        result["files_changed"] = await changes.record_snapshot_diff(
+            session_id, p.aid, p.ws.root, before
+        )
+        return result
+
+    return bash

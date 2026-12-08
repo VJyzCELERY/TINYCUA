@@ -1,0 +1,206 @@
+"""Tests for the role registry and agent spec builder (tinycua/roles)."""
+
+import shutil
+
+import pytest
+from tinycua_sdk import RunContext, tool
+
+from tinycua.roles import ROLES, RoleContext, RoleError, build_spec
+from tinycua.runtime.approvals import Approvals
+from tinycua.runtime.changes import ChangeLog
+from tinycua.runtime.sessions import Sessions
+
+SUBAGENT_TOOLS = {
+    "read",
+    "write",
+    "edit",
+    "ls",
+    "find",
+    "grep",
+    "bash",
+    "fetch_url",
+    "recall",
+    "pin",
+    "mark",
+    "read_output",
+}
+
+
+@tool(name="start_worker")
+def start_worker(goal: str) -> str:
+    """Fake caller-supplied tool.
+
+    Args:
+        goal: Goal.
+    """
+    return goal
+
+
+class RecordingApprovals:
+    """Approvals stand-in that records how guards were requested."""
+
+    def __init__(self):
+        self.calls = []
+
+    def guard(self, session_id, *, sandboxed):
+        self.calls.append((session_id, sandboxed))
+
+        async def before_tool(ctx, call):
+            return None
+
+        return before_tool
+
+
+@pytest.fixture
+async def session(db, tmp_path):
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    sessions = Sessions(db, tmp_path / "data")
+    return await sessions.create(title="t", workdir=str(workdir), approval_mode="ask")
+
+
+@pytest.fixture
+def make_ctx(db, tmp_path, session):
+    def make(**overrides):
+        fields = {
+            "db": db,
+            "session": session,
+            "data_dir": tmp_path / "data",
+            "approvals": RecordingApprovals(),
+            "changes": ChangeLog(db, tmp_path / "data" / "blobs"),
+        }
+        return RoleContext(**{**fields, **overrides})
+
+    return make
+
+
+def _names(spec):
+    return {t.name for t in spec.tools}
+
+
+async def _call(spec, name, **kwargs):
+    return await next(t for t in spec.tools if t.name == name).invoke(**kwargs)
+
+
+def test_registry_lists_all_roles_with_prompts():
+    """Condition: every registered role. Expected: seven roles, non-empty prompts,
+    only executor and main are unsandboxed, only main has priority."""
+    assert set(ROLES) == {
+        "main",
+        "digester",
+        "fact_finder",
+        "drafter",
+        "assessor",
+        "executor",
+        "reviewer",
+    }
+    assert all(len(role.instructions().strip()) > 50 for role in ROLES.values())
+    assert {n for n, r in ROLES.items() if not r.sandboxed} == {"main", "executor"}
+    assert {n for n, r in ROLES.items() if r.priority} == {"main"}
+
+
+@pytest.mark.parametrize(
+    ("role", "expected"),
+    [
+        ("main", {"read", "ls", "find", "grep", "fetch_url", "recall", "pin", "mark"}),
+        ("digester", SUBAGENT_TOOLS),
+        ("fact_finder", SUBAGENT_TOOLS),
+        ("drafter", SUBAGENT_TOOLS),
+        ("assessor", SUBAGENT_TOOLS),
+        ("reviewer", SUBAGENT_TOOLS),
+        ("executor", SUBAGENT_TOOLS),
+    ],
+)
+def test_build_spec_gives_role_tool_set(make_ctx, role, expected):
+    """Condition: build each role without SearXNG. Expected: its tool names,
+    its prompt as instructions, and main alone on the priority lane."""
+    spec = build_spec(make_ctx(), role, f"{role}-1")
+    assert _names(spec) == expected
+    assert spec.role == role
+    assert spec.instructions == ROLES[role].instructions()
+    assert spec.priority is (role == "main")
+
+
+def test_build_spec_adds_web_search_and_extra_tools(make_ctx):
+    """Condition: SearXNG configured and a caller tool. Expected: web_search
+    present and the extra tool appended last."""
+    ctx = make_ctx(searxng_url="http://127.0.0.1:8888")
+    spec = build_spec(ctx, "main", "main-1", extra_tools=[start_worker])
+    assert "web_search" in _names(spec)
+    assert spec.tools[-1] is start_worker
+
+
+def test_build_spec_requests_guard_by_sandbox_flag(make_ctx, session):
+    """Condition: drafter then executor. Expected: guard asked as sandboxed
+    for the drafter and as real for the executor."""
+    ctx = make_ctx()
+    build_spec(ctx, "drafter", "drafter-1")
+    build_spec(ctx, "executor", "executor-1")
+    assert ctx.approvals.calls == [(session["id"], True), (session["id"], False)]
+
+
+async def test_sandboxed_role_bypasses_approval_in_ask_mode(make_ctx, db):
+    """Condition: real Approvals, ask-mode session, sandboxed reviewer calls
+    bash. Expected: guard lets the call through without a request."""
+    spec = build_spec(make_ctx(approvals=Approvals(db, None)), "reviewer", "rev-1")
+    ctx = RunContext(run_id="r", agent_id="rev-1", agent=None)
+    assert await spec.before_tool(ctx, {"name": "bash", "arguments": {}}) is None
+
+
+async def test_sandboxed_role_writes_only_to_overlay(make_ctx, session, tmp_path):
+    """Condition: fact finder writes a file. Expected: it lands in
+    <data>/sandboxes/<id>/upper, the workdir is untouched, nothing recorded."""
+    ctx = make_ctx()
+    spec = build_spec(ctx, "fact_finder", "ff-1")
+    await _call(spec, "write", path="notes.md", content="hi\n")
+    upper = tmp_path / "data" / "sandboxes" / "ff-1" / "upper"
+    assert (upper / "notes.md").read_text() == "hi\n"
+    assert not (tmp_path / "work" / "notes.md").exists()
+    assert await ctx.changes.list(session["id"]) == []
+
+
+async def test_executor_writes_real_files_and_records_changes(
+    make_ctx, session, tmp_path
+):
+    """Condition: executor writes a file. Expected: real workdir file and one
+    recorded change attributed to the executor."""
+    ctx = make_ctx()
+    spec = build_spec(ctx, "executor", "exec-1")
+    await _call(spec, "write", path="out.txt", content="done\n")
+    assert (tmp_path / "work" / "out.txt").read_text() == "done\n"
+    rows = await ctx.changes.list(session["id"])
+    assert [(r["path"], r["agent_run_id"]) for r in rows] == [("out.txt", "exec-1")]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+async def test_executor_bash_records_snapshot_diff(make_ctx, session, tmp_path):
+    """Condition: executor bash creates a file. Expected: command output plus
+    the file change recorded in the change log."""
+    ctx = make_ctx()
+    spec = build_spec(ctx, "executor", "exec-2")
+    result = await _call(spec, "bash", command="echo made > made.txt && echo ok")
+    assert result["exit_code"] == 0
+    assert "ok" in result["output"]
+    assert result["files_changed"] == 1
+    rows = await ctx.changes.list(session["id"])
+    assert [(r["path"], r["agent_run_id"]) for r in rows] == [("made.txt", "exec-2")]
+
+
+def test_sandboxed_role_unavailable_when_probe_failed(make_ctx):
+    """Condition: sandbox probe reported a reason. Expected: sandboxed roles
+    raise RoleError with it; main and executor still build."""
+    ctx = make_ctx(sandbox_unavailable="bwrap is not installed")
+    with pytest.raises(RoleError, match="bwrap is not installed"):
+        build_spec(ctx, "digester", "dig-1")
+    assert build_spec(ctx, "executor", "exec-1").role == "executor"
+    assert build_spec(ctx, "main", "main-1").role == "main"
+
+
+@pytest.mark.parametrize(
+    ("role", "agent_run_id"),
+    [("planner", "planner-1"), ("drafter", "../escape"), ("drafter", "")],
+)
+def test_build_spec_rejects_unknown_role_or_unsafe_id(make_ctx, role, agent_run_id):
+    """Condition: unknown role or a path-like agent id. Expected: RoleError."""
+    with pytest.raises(RoleError):
+        build_spec(make_ctx(), role, agent_run_id)
