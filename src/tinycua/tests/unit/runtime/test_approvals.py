@@ -161,7 +161,7 @@ async def test_ask_mode_gates_screen_input_tools(runtime, script, sandboxed):
     """Condition: ask mode, an agent (real or sandboxed) calls screen_click,
     user denies.
     Expected: a pending approval for screen_click; the click never runs.
-    Sandboxed agents are gated too: screen apps act outside the sandbox."""
+    Sandboxed agents are gated too: screen input acts on the shared screen."""
     approvals = Approvals(runtime["db"], runtime["host"])
     host, sid = runtime["host"], runtime["session"]["id"]
     script.turns["task_executor"] = [

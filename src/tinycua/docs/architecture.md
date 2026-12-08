@@ -19,13 +19,13 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | Component | Module | Responsibility |
 |---|---|---|
 | `AgentRun`, `LoopHooks` | `tinycua_sdk/agent/run.py` | One controllable agent conversation as a background task. Pauses and applies steer messages at checkpoints between turns. Hooks: `llm_slot`, `before_llm`, `before_tool`, `after_tool`, `on_event`, `on_turn_end`. Safety stops: `no_progress` (the same tool calls repeated) and `max_iterations`. |
-| `AgentHost`, `AgentSpec` | `runtime/agents.py` | Every agent is one `agent_runs` row. `start` loads the stored history, appends new messages and runs an `AgentRun` whose hooks persist each turn, publish events, take an LLM gate slot and apply the approval guard. Also `pause`/`resume`/`steer`/`cancel`/`wait`/`recover`. `AgentSpec.max_iterations` defaults to 50 per start. |
+| `AgentHost`, `AgentSpec` | `runtime/agents.py` | Every agent is one `agent_runs` row. `start` loads the stored history, appends new messages and runs an `AgentRun` whose hooks persist each turn, publish events, take an LLM gate slot and apply the approval guard. Also `pause`/`resume`/`steer`/`cancel`/`wait`/`recover`. The LLM turn cap per start is `AgentSpec.max_iterations` or, when unset, `AgentHost.max_iterations` from the `max_iterations` setting (default 50; `0` = no limit, run as `sys.maxsize` turns because the SDK has no unlimited value). |
 | `EventBus` | `runtime/events.py` | Persists an event (assigning `seq`), then broadcasts it to subscribers. Ephemeral events (`llm.delta`) are broadcast with `seq = null` and never replayed. `subscribe(since)` replays and then follows live without duplicates. |
 | `LLMGate` | `runtime/gate.py` | Live-resizable FIFO semaphore around every LLM call (`max_parallel_llm`, default 1). The main agent uses a priority lane that is served first. |
 | `Compactor` | `runtime/compaction.py` | Deterministic, no-LLM compaction in the style of VCC (see below). Installed as `host.view_builder`. |
 | Memory tools | `runtime/memory.py` | `recall`, `pin`, `mark` for every agent; transcript search over FTS5 (`messages_fts`). |
-| `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. |
-| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a `Workers:` status block (stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
+| `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. `apply_settings` (also run at open) resizes the LLM gate and sets the turn cap of agent runs started afterwards. |
+| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a status block (`Working folder: <session workdir>`, then `Workers:` with stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
 | `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
 | `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and delegation chains (rounds, caps, task status), appends the files each subagent changed to its result, and answers `task_trace`. |
 | Handoff tools | `runtime/handoff.py` | `propose_tasks` (plan submission, no stop), `revise_plan`, `request_fix`, `request_replan`, `declare_blocker` for agents inside a chain; they record a request or plan that the chain runner reads after the run. `stop_guard` refuses tool calls after a handoff and otherwise defers to the approval guard. |
@@ -41,7 +41,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
 | `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
 | `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
-| Screen tools | `cua/tools.py`, `cua/screen.py` | One shared screen per session. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because apps act outside the sandbox. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
+| Screen tools | `cua/tools.py`, `cua/screen.py` | One shared screen per session. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because input acts on the shared screen. `screen_launch` of a sandboxed role runs the app inside that agent's bwrap sandbox (see [Sandbox](#sandbox)); main and the Task Executor launch on the host. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
 
 ### Sandbox
 
@@ -54,6 +54,12 @@ agent sees the session directory, but its writes land in
 - `bash` runs under `bwrap` with `/` bound read-only, a private `/tmp`, and an
   overlay of the session directory (`--overlay-src <workdir> --overlay <upper>
   <work> <workdir>`). `$HOME` and the rest of the filesystem are read-only.
+- `screen_launch` runs the app under the same `bwrap` command (same overlay
+  view, read-only `/`, private `/tmp`), with `DISPLAY` set to the session's
+  Xvfb and only that display's socket (`/tmp/.X11-unix/X<N>`) bound in
+  read-only, so the app still draws on the virtual screen but cannot write
+  the user's files or run host commands. The result carries a `sandbox`
+  note that the app sees the agent's sandbox view.
 - Successful sandboxed `write`, `edit` and `bash` results carry a `sandbox`
   note: the user's files did not change.
 - Sandboxed agents never need approval.
@@ -106,8 +112,9 @@ label ranges with `mark`.
    subagents). Each pauses at its next checkpoint, so an in-flight tool call
    finishes first.
 2. **Main turn.** The main agent (created on first use) starts with its
-   stored history plus the user message. Its system prompt ends with a
-   `Workers:` list (id, status, held, title). It answers directly with its
+   stored history plus the user message. Its system prompt ends with
+   `Working folder: <session workdir>` (main gives workers paths relative to
+   it) and a `Workers:` list (id, status, held, title). It answers directly with its
    read-only tools or calls `start_worker(goal)`, `steer_worker`,
    `pause_worker`, `resume_worker`, `cancel_worker`.
 3. **Worker.** `start_worker` creates an `information_digester` row whose `worker_id` is
@@ -158,8 +165,8 @@ Task Assessor (child of that analyzer). The analyzer submits its plan with
 `propose_tasks([{title, description}])`; its last message is a one-line
 summary. An analyzer that finishes without a valid proposal gets exactly one
 follow-up user message in the same run ("You did not submit the plan. Call
-propose_tasks with the tasks now, then finish."); still none ends the chain
-with `error: task_analyzer <id> submitted no plan` and no assessor runs. The
+propose_tasks with the tasks now, then finish."); still none counts as a
+failed analyzer (see [Failure is never approval](#failure-is-never-approval)). The
 assessor's brief has the request, the proposal as numbered tasks
 (`1. <title>` then its description) and the "Analyzer summary". If the
 assessor calls `revise_plan(feedback)`, a fresh Task Analyzer (child of that
@@ -172,11 +179,14 @@ Approved: the runner creates the proposed tasks through `WorkStore`
 (top-level, in order, title and full description) and returns
 `PLAN approved (rounds: N); created tasks #a, #b`, one `#id title` line per
 task, the final review, the agent ids and "Run them with
-execute_task(task_id)." Not approved (the last assessor tried to revise
-past the cap) or a chain error: nothing is created; the result is
-`PLAN not approved after 3 rounds; no tasks created` (or the error) with
-the last proposal listed with descriptions and a hint to create the tasks
-with `create_tasks` or re-brief.
+execute_task(task_id)." Not approved (the last assessor reviewed it but
+tried to revise past the cap): nothing is created; the result is `PLAN not
+approved after 3 rounds; no tasks created` with the last proposal listed
+with descriptions and a hint to create the tasks with `create_tasks` or
+re-brief. A chain agent that failed twice: `PLAN error: <role> <id> failed
+twice (<reason>); the plan was NOT reviewed and no tasks were created. Call
+draft_tasks again or report the failure.` plus the agent ids; the proposal
+is not shown and there is no `create_tasks` hint.
 
 **Execution chain** (`execute_task(task_id, notes="")`): the task is set
 `in_progress`; Task Executor (child of the Information Digester) -> Result Reviewer (child of
@@ -202,14 +212,31 @@ that executor). Every brief of the chain uses the stored task:
   (result: the reason) and the Information Digester gets **REPLAN**: the
   failure point (agent id and reason), the last review, the fix-round count,
   the replan outcome (`approved (rounds: N); created tasks #a, #b (subtasks
-  of #N)` with `#id title` lines, or `not approved ...; no tasks created`
-  with the proposal and its descriptions), the assessor's final word and the
-  agent ids. It may skip rejected child tasks with `update_task`. There is
+  of #N)` with `#id title` lines, `not approved ...; no tasks created`
+  with the proposal and its descriptions, or `error: <role> <id> failed
+  twice (...); the plan was NOT reviewed and no tasks were created` without
+  the proposal and with a hint never to create tasks from it), the
+  assessor's final word and the agent ids. It may skip rejected child tasks with `update_task`. There is
   one replan per `execute_task` call: the replan's plan chain returns to the
   Information Digester.
-- A chain agent that ends without an answer or a handoff (failed, for
-  example by a model error or safety stop) stops the chain: the Information Digester gets
-  `error: <role> <id> <status>: <error>` and the task stays `in_progress`.
+- A chain agent that fails twice (see below) stops the chain: the
+  Information Digester gets `NOT REVIEWED task #N: <role> <id> failed twice
+  (<reason>); the task stays in progress. Call execute_task again or report
+  the failure.` plus the agent ids, and the task stays `in_progress`
+  (never `done`).
+
+**Failure is never approval.** A chain agent fails when it ends without a
+handoff and not `done` (model error, `max_iterations` or another safety
+stop, cancellation), or, for a Task Analyzer, ends without a valid
+`propose_tasks` after its one reminder. The runner then starts **one** fresh
+replacement of the same role with the same brief and the same parent; it is
+not a revision or fix round and its row title is `replaces <id>`. If the
+replacement succeeds the chain goes on normally. If it fails too, the chain
+ends unreviewed as described above: no tasks are created and an executed
+task stays `in_progress`. A handoff recorded before a failure still counts
+(no replacement). The Information Digester's prompt says a failed or
+unreviewed plan or result is never approved and tasks are never created
+from an unreviewed proposal.
 
 **Governance.**
 
@@ -231,8 +258,9 @@ that executor). Every brief of the chain uses the stored task:
   so approvals still apply to chain agents.
 - `propose_tasks` only records the plan (a later valid call replaces it); it
   is not a handoff, so the stop guard does not apply.
-- No forced retries beyond the analyzer's one reminder: finishing without a
-  handoff tool is the agent's approval or final word. A handoff is honored even if the run later ends
+- No forced retries beyond the analyzer's one reminder and the one
+  replacement of a failed agent: finishing without a handoff tool is the
+  agent's approval or final word. A handoff is honored even if the run later ends
   by a safety stop.
 
 **Inspection.** Every agent of an `execute_task` chain (including its replan
@@ -240,7 +268,8 @@ plan chain) has `agent_runs.task_id`; `draft_tasks` agents have none. The
 Information Digester's `task_trace(task_id)` lists that task's chain agents, one line each,
 indented by depth: `role [status] round N: first result line (id)` (round:
 how many ancestors of the same role it has; the first line is cut to 100
-characters), and points to `read_transcript` for details. It only covers
+characters; a replacement shows `(id, replaces <id>)`), and points to
+`read_transcript` for details. It only covers
 tasks of the caller's own worker (`error: no task #N` otherwise).
 
 ## Data model
@@ -255,7 +284,7 @@ nullable `agent_runs.task_id`.
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`. |
+| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default 50, `0` = no limit). |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
 | `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |

@@ -36,7 +36,8 @@ GATED_TOOLS = frozenset(
         "screen_scroll",
     }
 )
-# Screen apps run outside the sandbox, so these are gated even for
+# Screen input acts on the shared screen (a sandboxed agent's apps run in its
+# sandbox, but its clicks reach every window), so these are gated even for
 # sandboxed agents.
 SCREEN_ACTIONS = frozenset(
     {"screen_launch", "screen_click", "screen_type", "screen_key", "screen_scroll"}

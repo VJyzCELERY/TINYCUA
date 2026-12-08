@@ -16,8 +16,11 @@ model, not enforced or parsed by the runtime. Inside delegation chains,
 checkers decide by calling a handoff tool or not (see below), never by a
 verdict word. The only
 runtime stops besides a normal end are the SDK safety stops (`no_progress`,
-`max_iterations`, default 50 turns per start), which mark the agent
-`failed`.
+and `max_iterations`: LLM turns per start, the global `max_iterations`
+setting, default 50, `0` = no limit), which mark the agent `failed`. A
+failed agent is never an approval: inside a chain it gets one fresh
+replacement, and a second failure leaves the plan or task unreviewed (see
+[architecture.md](architecture.md#failure-is-never-approval)).
 
 When the Information Digester delegates to a FactFinder, and when a chain
 passes a Task Executor's message on, the runtime appends the files changed:
@@ -53,9 +56,13 @@ passes a Task Executor's message on, the runtime appends the files changed:
 
 Every role gets full read access. Sandboxed roles may write, but only to
 their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), so their file
-and shell tools never need approval. Screen actions (`screen_launch`, click,
-type, key, scroll) run outside the sandbox, so in `ask` sessions they need
-approval for every role. The Task Executor's `bash`, `write` and `edit` also
+and shell tools never need approval. A sandboxed role's `screen_launch`
+runs the app inside its own bwrap sandbox (same overlay view as its file
+tools, private `/tmp`, only the session's X socket bound in), so the app
+sees the agent's sandbox view and cannot change the user's files; main and
+the Task Executor launch apps on the host. Screen input (click, type, key,
+scroll) acts on the shared screen, so in `ask` sessions `screen_launch` and
+the input tools need approval for every role. The Task Executor's `bash`, `write` and `edit` also
 need approval in `ask` sessions.
 
 ## Roles
@@ -83,8 +90,11 @@ It uses the LLM gate's priority lane.
   (whitespace and case ignored). `resume_worker` refuses a worker that is
   running and not held (use `steer_worker`); an interrupt-paused worker
   during main's turn can still be resumed.
-- **Context:** its system prompt ends with a `Workers:` list (id, status,
-  held, title), rebuilt every turn; `list_workers` returns the same text.
+- **Context:** its system prompt ends with `Working folder: <session
+  workdir>` and a `Workers:` list (id, status, held, title), rebuilt every
+  turn; `list_workers` returns the `Workers:` text. The prompt tells main
+  to give workers paths relative to the working folder and never invent
+  locations such as `/workspace`.
   A worker that is not running in this process but has not ended (for
   example `interrupted` by a restart) is marked `stale`; an ended worker
   with subagents that have not ended is marked `dangling subagents`. When
@@ -117,9 +127,12 @@ result or a replan proposal.
     proposed tasks are created (top-level, in order, title and full
     description) and the result is `PLAN approved (rounds: N); created tasks
     #a, #b`, one `#id title` line per task, the final review, the agent ids
-    and "Run them with execute_task(task_id)." Not approved (or failed):
+    and "Run them with execute_task(task_id)." Reviewed but not approved:
     nothing is created; the result lists the last proposed tasks with their
     descriptions and says to create them with `create_tasks` or re-brief.
+    A chain agent that failed twice: `PLAN error: ... the plan was NOT
+    reviewed and no tasks were created. Call draft_tasks again or report
+    the failure.`, without the proposal or a `create_tasks` hint.
     The first Task Analyzer's message is `Goal:`, then `Request:` (the
     brief, as information), then `Your task:` "Draft a task plan for the
     goal and request above and submit it with propose_tasks. Do not create
@@ -130,10 +143,11 @@ result or a replan proposal.
     `declare_blocker` runs a plan chain on the failed task). The Executor's
     brief is built from the stored task (`Task #N <title>`, its description,
     then the optional notes under "Notes from the Information Digester:").
-    Returns `APPROVED ...` (task set `done`) or `REPLAN ...` (task set
+    Returns `APPROVED ...` (task set `done`), `REPLAN ...` (task set
     `failed`; an approved replan's tasks are already created as its
     children, and the Information Digester skips any it rejects with
-    `update_task`).
+    `update_task`) or, when a chain agent failed twice, `NOT REVIEWED task
+    #N: ...` (task stays `in_progress`).
   - `task_trace(task_id)`: one line per agent of that task's chain,
     indented by depth (role, status, round, first result line, id); use
     `read_transcript` for details. Only the worker's own tasks.
@@ -173,7 +187,9 @@ changes happen only through `execute_task`.
   block over 10 lines) returns `error: ...`; the limits keep the analyzer
   from writing the deliverable into the plan.
 - **Last message:** a one-line summary, shown to the assessor as "Analyzer
-  summary".
+  summary". An analyzer still without a plan after its one reminder is a
+  failed analyzer: one fresh replacement analyzer runs before the chain
+  errors.
 
 ### task_assessor (Task Assessor)
 
