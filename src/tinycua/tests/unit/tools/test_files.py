@@ -79,6 +79,7 @@ async def test_write_creates_new_file(ws):
     assert result["created"] is True
     assert result.get("error") is None
     assert result["diff"]
+    assert "sandbox" not in result
     assert ws.read_bytes("new.txt") == b"hello\n"
 
 
@@ -222,7 +223,8 @@ async def test_grep_no_matches(ws):
 
 async def test_sandboxed_write_keeps_root_untouched(tmp_path):
     """Condition: write through a sandboxed workspace.
-    Expected: root unchanged, upper holds it."""
+    Expected: root unchanged, upper holds it, and write and edit results say
+    that only a private copy changed."""
     root = tmp_path / "w"
     root.mkdir()
     (root / "notes.txt").write_text("orig\n")
@@ -232,8 +234,11 @@ async def test_sandboxed_write_keeps_root_untouched(tmp_path):
     result = await _invoke(ws, "write", path="notes.txt", content="new\n")
     assert result.get("error") is None
     assert result["created"] is False
+    assert "user's files did not change" in result["sandbox"]
     assert (root / "notes.txt").read_text() == "orig\n"
     assert ws.read_bytes("notes.txt") == b"new\n"
+    edited = await _invoke(ws, "edit", path="notes.txt", old_text="new", new_text="x")
+    assert "user's files did not change" in edited["sandbox"]
 
 
 async def test_sandboxed_read_sees_root_and_upper(ws, tmp_path):

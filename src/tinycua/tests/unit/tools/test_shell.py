@@ -41,7 +41,8 @@ async def test_cancel_kills_running_command(tmp_path):
 async def test_sandboxed_command_cannot_change_workspace(tmp_path):
     """Condition: sandboxed edits, delete, home write. Expected: only upper changes.
 
-    The merged workspace view sees the deletion as a whiteout.
+    The merged workspace view sees the deletion as a whiteout, and the result
+    says that only a private copy changed.
     """
     root = tmp_path / "w"
     root.mkdir()
@@ -55,6 +56,7 @@ async def test_sandboxed_command_cannot_change_workspace(tmp_path):
     assert (root / "gone.txt").exists()
     assert not (root / "made.txt").exists()
     assert "Read-only" in result["output"]
+    assert "user's files did not change" in result["sandbox"]
     assert ws.read_bytes("keep.txt") == b"new\n"
     assert not ws.exists("gone.txt")
     assert ws.sandbox_changes() == {

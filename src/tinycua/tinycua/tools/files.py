@@ -244,6 +244,7 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
         Returns:
             Dict with the written path, whether the file was created, the
             unified diff, or an error (an existing file needs a prior read).
+            In a sandbox it also carries a ``sandbox`` note.
         """
         try:
             rel = ws.rel(path)
@@ -252,11 +253,13 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
         except WorkspaceError as exc:
             return {"path": path, "error": str(exc)}
         old_text = (old or b"").decode("utf-8", errors="replace")
-        return {
-            "path": rel,
-            "created": old is None,
-            "diff": _unified_diff(old_text, content, rel),
-        }
+        return ws.mark(
+            {
+                "path": rel,
+                "created": old is None,
+                "diff": _unified_diff(old_text, content, rel),
+            }
+        )
 
     @tool(name="edit")
     async def edit(
@@ -276,7 +279,8 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
         Returns:
             Dict with the path, the number of replacements and the diff,
             or an error (``old_text not found``, or the match count when
-            multiple matches exist without ``replace_all``).
+            multiple matches exist without ``replace_all``). In a sandbox a
+            successful edit also carries a ``sandbox`` note.
         """
         try:
             rel = ws.rel(path)
@@ -318,11 +322,13 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
                 "diff": "",
                 "error": str(exc),
             }
-        return {
-            "path": rel,
-            "replacements": len(matches),
-            "diff": _unified_diff(content, new_content, rel),
-        }
+        return ws.mark(
+            {
+                "path": rel,
+                "replacements": len(matches),
+                "diff": _unified_diff(content, new_content, rel),
+            }
+        )
 
     @tool(name="ls")
     def ls(path: str = ".") -> str:

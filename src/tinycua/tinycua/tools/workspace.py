@@ -22,6 +22,11 @@ from pathlib import Path, PurePosixPath
 ChangeHook = Callable[[str, bytes | None, bytes], Awaitable[None]]
 
 
+SANDBOX_NOTE = (
+    "changed in your private sandbox copy only; the user's files did not change"
+)
+
+
 class WorkspaceError(ValueError):
     """A path or file operation the agent may not perform (safe to show)."""
 
@@ -51,6 +56,19 @@ class Workspace:
     def sandboxed(self) -> bool:
         """Whether writes go to a sandbox instead of the workspace."""
         return self.upper is not None
+
+    def mark(self, result: dict) -> dict:
+        """Tell the agent when a change only reached its private sandbox.
+
+        Args:
+            result: A successful write, edit or command result.
+
+        Returns:
+            ``result``, with a ``sandbox`` note when the workspace is sandboxed.
+        """
+        if self.sandboxed:
+            result["sandbox"] = SANDBOX_NOTE
+        return result
 
     def rel(self, path: str) -> str:
         """Normalize ``path`` to a workspace-relative POSIX path.

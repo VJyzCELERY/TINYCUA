@@ -105,8 +105,9 @@ async def run_command(
         store: Where to save the full text when output is clipped.
 
     Returns:
-        ``{"exit_code", "output"}``, plus ``timed_out``, ``error`` or
-        ``full_output`` (a ``read_output`` handle) when relevant.
+        ``{"exit_code", "output"}``, plus ``timed_out``, ``error``,
+        ``full_output`` (a ``read_output`` handle) or ``sandbox`` (a note that
+        only the private sandbox copy changed) when relevant.
     """
     if any(p.search(command) for p in _BLOCKED):
         return {"error": "command blocked by safety policy"}
@@ -134,7 +135,8 @@ async def run_command(
             "timed_out": True,
             "output": f"command timed out after {timeout}s",
         }
-    return {"exit_code": proc.returncode, **_clip(out.decode(errors="replace"), store)}
+    clipped = _clip(out.decode(errors="replace"), store)
+    return ws.mark({"exit_code": proc.returncode, **clipped})
 
 
 def _kill_group(proc: asyncio.subprocess.Process) -> None:

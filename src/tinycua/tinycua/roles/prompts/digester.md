@@ -13,6 +13,7 @@ Steps:
    - failed: the goal cannot be reached. Say why.
 
 Rules:
+- Your own write, edit and bash change only a private sandbox copy, never the user's files. Real changes happen only through execute_task. Never finish with done before the Executor made the change and the Reviewer checked it.
 - Keep briefs short. Each agent only sees the goal and your brief.
 - Do not accept work without evidence.
 - Do not repeat a step that already failed the same way.
