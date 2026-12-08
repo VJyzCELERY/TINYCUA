@@ -37,15 +37,15 @@ export interface SessionState {
   agents: Record<string, AgentSummary>
   agentOrder: string[]
   mainId: string | null
-  /** Main agent output streamed since the last message sync. */
-  live: LiveSegment[]
+  /** Per-agent output streamed since that agent's last message sync. */
+  live: Record<string, LiveSegment[]>
   /** Optimistic user messages not yet in the persisted history. */
   pendingUser: string[]
   approvals: Record<string, PendingApproval>
   usage: Record<string, Usage>
   frameId: string | null
-  /** Increments whenever the main agent's run settles (refetch its messages). */
-  mainSettled: number
+  /** Per-agent counter, bumped whenever its run settles (refetch its messages). */
+  settled: Record<string, number>
   /** Increments on every status change per agent (refetch its trace). */
   agentVersion: Record<string, number>
   /** Increments after each finished tool call (file changes may exist). */
@@ -59,7 +59,7 @@ export type SessionAction =
   | { type: 'main'; id: string }
   | { type: 'send'; text: string }
   | { type: 'send-failed'; text: string }
-  | { type: 'synced' }
+  | { type: 'synced'; agentId: string }
   | { type: 'approval-decided'; id: string; approve: boolean }
 
 const ACTIVE: ReadonlySet<AgentStatus> = new Set(['pending', 'running', 'awaiting_approval'])
@@ -75,12 +75,12 @@ export function initialSessionState(): SessionState {
     agents: {},
     agentOrder: [],
     mainId: null,
-    live: [],
+    live: {},
     pendingUser: [],
     approvals: {},
     usage: {},
     frameId: null,
-    mainSettled: 0,
+    settled: {},
     agentVersion: {},
     changesVersion: 0,
   }
@@ -102,24 +102,29 @@ function applyStatus(state: SessionState, id: string, payload: Record<string, un
   if (!current) return state
   const status = payload.status as AgentStatus
   const hold = typeof payload.hold === 'boolean' ? payload.hold : current.hold
-  const settled = id === state.mainId && !isActive(status)
+  const settled = isActive(status) ? state.settled : { ...state.settled, [id]: (state.settled[id] ?? 0) + 1 }
   return {
     ...state,
     agents: { ...state.agents, [id]: { ...current, status, hold } },
     agentVersion: { ...state.agentVersion, [id]: (state.agentVersion[id] ?? 0) + 1 },
-    mainSettled: state.mainSettled + (settled ? 1 : 0),
+    settled,
   }
 }
 
-function applyDelta(state: SessionState, payload: Record<string, unknown>): SessionState {
+function setLive(state: SessionState, id: string, segments: LiveSegment[]): SessionState {
+  return { ...state, live: { ...state.live, [id]: segments } }
+}
+
+function applyDelta(state: SessionState, id: string, payload: Record<string, unknown>): SessionState {
   const delta = String(payload.delta ?? '')
   const field = payload.kind === 'reasoning' ? 'reasoning' : 'content'
-  const last = state.live.at(-1)
+  const segments = state.live[id] ?? []
+  const last = segments.at(-1)
   const base: LiveText =
     last?.kind === 'text' ? last : { kind: 'text', content: '', reasoning: '' }
   const next = { ...base, [field]: base[field] + delta }
-  const head = last?.kind === 'text' ? state.live.slice(0, -1) : state.live
-  return { ...state, live: [...head, next] }
+  const head = last?.kind === 'text' ? segments.slice(0, -1) : segments
+  return setLive(state, id, [...head, next])
 }
 
 interface CallPayload {
@@ -128,15 +133,16 @@ interface CallPayload {
   arguments?: unknown
 }
 
-function applyTool(state: SessionState, payload: Record<string, unknown>, done: boolean) {
+function applyTool(state: SessionState, agentId: string, payload: Record<string, unknown>, done: boolean) {
   const call = (payload.call ?? {}) as CallPayload
   const id = String(call.id ?? '')
-  const found = state.live.some((s) => s.kind === 'tool' && s.id === id)
+  const segments = state.live[agentId] ?? []
+  const found = segments.some((s) => s.kind === 'tool' && s.id === id)
   const result = done ? String(payload.result ?? '') : undefined
   const live = found
-    ? state.live.map((s) => (s.kind === 'tool' && s.id === id ? { ...s, result } : s))
+    ? segments.map((s) => (s.kind === 'tool' && s.id === id ? { ...s, result } : s))
     : [
-        ...state.live,
+        ...segments,
         {
           kind: 'tool' as const,
           id,
@@ -145,7 +151,7 @@ function applyTool(state: SessionState, payload: Record<string, unknown>, done: 
           ...(done ? { result } : {}),
         },
       ]
-  return { ...state, live }
+  return setLive(state, agentId, live)
 }
 
 function addUsage(state: SessionState, id: string, payload: Record<string, unknown>) {
@@ -169,18 +175,17 @@ function decideApproval(state: SessionState, id: string, status: string): Sessio
 
 function applyEvent(state: SessionState, event: StreamEvent): SessionState {
   const { payload, agent_run_id: agentId } = event
-  const isMain = agentId !== null && agentId === state.mainId
   switch (event.type) {
     case 'agent.created':
       return upsertAgent(state, { ...(payload as unknown as AgentSummary), id: String(payload.id ?? agentId) })
     case 'agent.status':
       return agentId ? applyStatus(state, agentId, payload) : state
     case 'llm.delta':
-      return isMain ? applyDelta(state, payload) : state
+      return agentId ? applyDelta(state, agentId, payload) : state
     case 'tool.started':
-      return isMain ? applyTool(state, payload, false) : state
+      return agentId ? applyTool(state, agentId, payload, false) : state
     case 'tool.finished': {
-      const next = isMain ? applyTool(state, payload, true) : state
+      const next = agentId ? applyTool(state, agentId, payload, true) : state
       return { ...next, changesVersion: next.changesVersion + 1 }
     }
     case 'llm.usage':
@@ -226,8 +231,10 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       const index = state.pendingUser.lastIndexOf(action.text)
       return { ...state, pendingUser: state.pendingUser.filter((_, i) => i !== index) }
     }
-    case 'synced':
-      return { ...state, live: [], pendingUser: [] }
+    case 'synced': {
+      const next = setLive(state, action.agentId, [])
+      return action.agentId === state.mainId ? { ...next, pendingUser: [] } : next
+    }
     case 'approval-decided':
       return decideApproval(state, action.id, action.approve ? 'approved' : 'denied')
   }

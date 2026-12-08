@@ -42,9 +42,11 @@ test('a failed send shows the server message and drops the optimistic text', asy
 })
 
 test('renders streamed main output and pending approvals', () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json([]))))
   const state = {
     ...initialSessionState(),
-    live: [{ kind: 'text' as const, content: '**bold** reply', reasoning: 'why' }],
+    mainId: 'm1',
+    live: { m1: [{ kind: 'text' as const, content: '**bold** reply', reasoning: 'why' }] },
     approvals: { a1: { id: 'a1', agentId: 'e1', tool: 'bash', args: { command: 'ls' }, status: 'pending' } },
   }
   render(<ChatView sessionId="s1" state={state} dispatch={vi.fn()} />)

@@ -63,9 +63,9 @@ describe('agent tree', () => {
 })
 
 describe('chat stream', () => {
-  test('appends content and reasoning deltas of the main agent only', () => {
+  test('appends content and reasoning deltas per agent', () => {
     // Condition: ephemeral deltas (seq null) for main and for a worker.
-    // Expected: main's text accumulates; worker deltas are ignored.
+    // Expected: each agent's text accumulates in its own live buffer.
     const state = apply([
       ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
       ev('llm.delta', { kind: 'reasoning', delta: 'think ' }, 'm1', null),
@@ -74,7 +74,32 @@ describe('chat stream', () => {
       ev('llm.delta', { kind: 'content', delta: 'lo' }, 'm1', null),
       ev('llm.delta', { kind: 'content', delta: 'worker' }, 'w1', null),
     ])
-    expect(state.live).toEqual([{ kind: 'text', content: 'Hello', reasoning: 'think hard' }])
+    expect(state.live.m1).toEqual([{ kind: 'text', content: 'Hello', reasoning: 'think hard' }])
+    expect(state.live.w1).toEqual([{ kind: 'text', content: 'worker', reasoning: '' }])
+  })
+
+  test('a non-main agent streams text and tool calls into its own buffer', () => {
+    // Condition: a worker streams text, runs a tool, then finishes.
+    // Expected: its buffer interleaves text and the finished tool; main untouched;
+    // its settle counter bumps once it stops; a sync for it clears only its buffer.
+    let state = apply([
+      ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
+      ev('agent.created', { ...agent('w1', 'executor', 'm1') }, 'w1'),
+      ev('llm.delta', { kind: 'content', delta: 'Editing' }, 'w1', null),
+      ev('tool.started', { call: { id: 'c9', name: 'edit', arguments: { path: 'x' } } }, 'w1'),
+      ev('tool.finished', { call: { id: 'c9', name: 'edit' }, result: 'ok' }, 'w1'),
+      ev('llm.delta', { kind: 'content', delta: 'main' }, 'm1', null),
+      ev('agent.status', { status: 'done', hold: false }, 'w1'),
+    ])
+    expect(state.live.w1).toEqual([
+      { kind: 'text', content: 'Editing', reasoning: '' },
+      { kind: 'tool', id: 'c9', name: 'edit', arguments: { path: 'x' }, result: 'ok' },
+    ])
+    expect(state.settled.w1).toBe(1)
+    expect(state.settled.m1).toBeUndefined()
+    state = sessionReducer(state, { type: 'synced', agentId: 'w1' })
+    expect(state.live.w1).toEqual([])
+    expect(state.live.m1).toEqual([{ kind: 'text', content: 'main', reasoning: '' }])
   })
 
   test('tool calls interleave with text and receive their results', () => {
@@ -85,7 +110,7 @@ describe('chat stream', () => {
       ev('tool.finished', { call: { id: 'c1', name: 'read' }, result: 'data' }),
       ev('llm.delta', { kind: 'content', delta: 'Done' }, 'm1', null),
     ])
-    expect(state.live).toEqual([
+    expect(state.live.m1).toEqual([
       { kind: 'text', content: 'Looking', reasoning: '' },
       { kind: 'tool', id: 'c1', name: 'read', arguments: { path: 'a' }, result: 'data' },
       { kind: 'text', content: 'Done', reasoning: '' },
@@ -93,7 +118,7 @@ describe('chat stream', () => {
     expect(state.changesVersion).toBe(1)
   })
 
-  test('main settling bumps mainSettled and a sync clears the live buffer', () => {
+  test('main settling bumps its settle counter and a sync clears the live buffer', () => {
     // Condition: main finishes its turn (status done), then the client resyncs.
     // Expected: settle counter increments once; synced clears live + pending.
     let state = apply([
@@ -103,11 +128,11 @@ describe('chat stream', () => {
     state = sessionReducer(state, { type: 'send', text: 'hello' })
     expect(state.pendingUser).toEqual(['hello'])
     state = apply([ev('agent.status', { status: 'running', hold: false })], state)
-    expect(state.mainSettled).toBe(0)
+    expect(state.settled.m1).toBeUndefined()
     state = apply([ev('agent.status', { status: 'done', hold: false })], state)
-    expect(state.mainSettled).toBe(1)
-    state = sessionReducer(state, { type: 'synced' })
-    expect(state.live).toEqual([])
+    expect(state.settled.m1).toBe(1)
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
+    expect(state.live.m1).toEqual([])
     expect(state.pendingUser).toEqual([])
   })
 
