@@ -1,0 +1,53 @@
+import pytest
+from tinycua_sdk import LanguageModel
+from tinycua_sdk.testing import ScriptedLLMClient, scripted_agent
+
+from tinycua.runtime.agents import AgentHost
+from tinycua.runtime.events import EventBus
+from tinycua.runtime.gate import LLMGate
+from tinycua.runtime.sessions import Sessions
+
+
+class Script:
+    """Per-role scripted turns shared by all agents a test starts."""
+
+    def __init__(self):
+        self.turns = {}
+        self.clients = []
+
+    def factory(self, spec, model):
+        agent = scripted_agent(
+            self.turns.get(spec.role, [{"content": "ok"}]),
+            name=spec.role,
+            instructions=spec.instructions,
+            tools=spec.tools,
+        )
+        self.clients.append(agent._llm_client)
+        return agent
+
+
+@pytest.fixture
+def script():
+    return Script()
+
+
+@pytest.fixture
+async def runtime(db, tmp_path, script):
+    bus = EventBus(db)
+    sessions = Sessions(db, tmp_path / "data")
+
+    async def resolve(_session_id):
+        return LanguageModel(provider="openai-chat-completions", model_name="fake")
+
+    host = AgentHost(db, bus, LLMGate(1), resolve, script.factory)
+    session = await sessions.create(title="t", workdir=str(tmp_path))
+    return {
+        "db": db,
+        "bus": bus,
+        "sessions": sessions,
+        "host": host,
+        "session": session,
+    }
+
+
+__all__ = ["ScriptedLLMClient"]

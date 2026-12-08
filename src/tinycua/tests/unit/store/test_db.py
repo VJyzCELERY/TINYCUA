@@ -1,0 +1,62 @@
+import pytest
+
+from tinycua.store.db import Database
+
+
+async def test_open_applies_migrations_once(tmp_path):
+    """Condition: open the same file twice. Expected: schema present, version stable."""
+    path = tmp_path / "t.db"
+    first = await Database.open(path)
+    version = await first.schema_version()
+    await first.close()
+    second = await Database.open(path)
+    assert await second.schema_version() == version > 0
+    tables = {
+        r["name"]
+        for r in await second.fetch_all(
+            "SELECT name FROM sqlite_master WHERE type IN ('table')"
+        )
+    }
+    assert {"sessions", "agent_runs", "messages", "events", "settings"} <= tables
+    await second.close()
+
+
+async def test_insert_fetch_and_json_roundtrip(db):
+    """Condition: write a setting as JSON. Expected: read back the same value."""
+    await db.set_setting("max_parallel_llm", 2)
+    assert await db.get_setting("max_parallel_llm") == 2
+    assert await db.get_setting("missing", "dflt") == "dflt"
+
+
+async def test_message_text_is_searchable(db):
+    """Condition: messages inserted. Expected: FTS search returns matching row only."""
+    await db.execute(
+        "INSERT INTO sessions(id, title, workdir, approval_mode, created_at,"
+        " updated_at) VALUES ('s', 't', '/w', 'ask', 0, 0)"
+    )
+    await db.execute(
+        "INSERT INTO agent_runs(id, session_id, role, status, created_at, updated_at)"
+        " VALUES ('a', 's', 'main', 'done', 0, 0)"
+    )
+    for seq, text in enumerate(["the quick brown fox", "lazy dogs sleep"]):
+        await db.execute(
+            "INSERT INTO messages(agent_run_id, seq, role, content_json, text,"
+            " created_at) VALUES ('a', ?, 'user', '{}', ?, 0)",
+            (seq, text),
+        )
+    rows = await db.fetch_all(
+        "SELECT m.seq FROM messages_fts f JOIN messages m ON m.id = f.rowid"
+        " WHERE messages_fts MATCH ?",
+        ("fox",),
+    )
+    assert [r["seq"] for r in rows] == [0]
+
+
+async def test_open_rejects_newer_schema(tmp_path):
+    """Condition: DB from a newer app version. Expected: clear error, not silent use."""
+    path = tmp_path / "t.db"
+    database = await Database.open(path)
+    await database.execute("PRAGMA user_version = 999")
+    await database.close()
+    with pytest.raises(RuntimeError, match="newer"):
+        await Database.open(path)
