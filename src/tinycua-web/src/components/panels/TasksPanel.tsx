@@ -17,13 +17,15 @@ interface Props {
   onSelect: (id: string) => void
 }
 
-function TaskItem({ node }: { node: TaskNode }) {
+function TaskItem({ node, top = false }: { node: TaskNode; top?: boolean }) {
   const { task } = node
+  const card = top ? 'rounded-md border border-neutral-200 px-2 py-1.5 dark:border-neutral-800' : ''
   return (
-    <li>
+    <li className={card}>
       <div className="py-1">
         <div className="flex items-start gap-2">
           <span className="min-w-0 flex-1">
+            <span className="mr-1 font-mono text-xs text-neutral-500">#{task.id}</span>
             <span className="font-medium">{task.title}</span>
             {task.description && <span className="block text-xs text-neutral-500">{task.description}</span>}
           </span>
@@ -106,9 +108,9 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
           {tree.length === 0 ? (
             <p className="text-xs text-neutral-500">No tasks yet.</p>
           ) : (
-            <ul aria-label="Tasks">
+            <ul aria-label="Tasks" className="space-y-2">
               {tree.map((node) => (
-                <TaskItem key={node.task.id} node={node} />
+                <TaskItem key={node.task.id} node={node} top />
               ))}
             </ul>
           )}

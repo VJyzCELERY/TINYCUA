@@ -60,6 +60,8 @@ test('renders each worker goal, nested task tree and facts', async () => {
   expect(screen.getByText('Goal v2')).toBeInTheDocument()
   const parent = screen.getByText('Search config').closest('li') as HTMLElement
   expect(within(parent).getByText('in progress')).toBeInTheDocument()
+  expect(within(parent).getByText('#1')).toBeInTheDocument()
+  expect(screen.getByRole('list', { name: 'Tasks' }).children).toHaveLength(1)
   const child = within(parent).getByText('Grep toml').closest('li') as HTMLElement
   expect(within(child).getByText('done')).toBeInTheDocument()
   expect(within(child).getByText('port is 8080')).toBeInTheDocument()
