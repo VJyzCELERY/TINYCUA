@@ -8,6 +8,10 @@ can seed a new run to continue the conversation exactly.
 Example:
     >>> run = AgentRun(agent, [{"role": "user", "content": "hi"}])
     >>> answer = await run.start().wait()
+
+A tool declared with ``can_end_run=True`` may return ``StopRun(reply)`` to end
+the run right after it: no further LLM turn, ``reply`` is the run's result and
+its last assistant message, and later calls of the same turn are not run.
 """
 
 # ruff: noqa: ARG002 - LoopHooks defaults intentionally ignore their arguments.
@@ -129,6 +133,25 @@ class LoopHooks:
         """
 
 
+@dataclass(frozen=True)
+class StopRun:
+    """Tool return value that ends the run right after the tool.
+
+    Only honored for tools built with ``can_end_run=True``.
+
+    Attributes:
+        reply: The run's result, appended as its last assistant message.
+        result: The tool result recorded in the history; ``None`` uses ``reply``.
+    """
+
+    reply: str
+    result: Any = None
+
+
+NOT_RUN = {"error": "not run: an earlier tool call of this turn ended the run"}
+"""Result of tool calls after a ``StopRun`` in the same turn."""
+
+
 @dataclass
 class _Turn:
     content: str = ""
@@ -186,6 +209,7 @@ class AgentRun:
         self._cancel_event = asyncio.Event()
         self._status_changed = asyncio.Condition()
         self._task: asyncio.Task[None] | None = None
+        self._stop: StopRun | None = None
 
     # -- control ---------------------------------------------------------------
 
@@ -283,7 +307,12 @@ class AgentRun:
             previous = signature
             if turn.tool_calls:
                 await self._run_tools(turn)
+            if self._stop is not None:
+                self.messages.append({"role": "assistant", "content": self._stop.reply})
             await self.hooks.on_turn_end(self._ctx, self.messages)
+            if self._stop is not None:
+                await self._finish(self._stop.reply, "stop")
+                return
         await self._finish(self._last_text(), "max_iterations")
 
     def _final(
@@ -409,18 +438,32 @@ class AgentRun:
             self.messages.append(normalize_tool_result(call["id"], result))
 
     async def _tool_batch(self, calls: list[dict[str, Any]]) -> list[Any]:
-        if self.agent.policy.parallel_tool_calls:
+        ending = {t.name for t in self.tools if getattr(t, "can_end_run", False)}
+        in_order = any(c["name"] in ending for c in calls)
+        if self.agent.policy.parallel_tool_calls and not in_order:
             return list(await asyncio.gather(*(self._one_tool(c) for c in calls)))
         return [await self._one_tool(c) for c in calls]
 
     async def _one_tool(self, call: dict[str, Any]) -> Any:
         await self._emit({"type": "tool.started", "call": _public(call)})
-        result = await self._tool_result(call)
+        if self._stop is not None:
+            result = NOT_RUN
+        else:
+            result = self._stopping(call, await self._tool_result(call))
         result = await self.hooks.after_tool(self._ctx, call, result)
         await self._emit(
             {"type": "tool.finished", "call": _public(call), "result": result}
         )
         return result
+
+    def _stopping(self, call: dict[str, Any], result: Any) -> Any:
+        """Record a ``StopRun`` of a ``can_end_run`` tool; return the tool result."""
+        if not isinstance(result, StopRun):
+            return result
+        tool = next((t for t in self.tools if t.name == call["name"]), None)
+        if tool is not None and getattr(tool, "can_end_run", False):
+            self._stop = result
+        return result.reply if result.result is None else result.result
 
     async def _tool_result(self, call: dict[str, Any]) -> Any:
         if call["parse_error"]:
@@ -499,4 +542,12 @@ def _assistant(
     return message
 
 
-__all__ = ["AgentRun", "LoopHooks", "RunContext", "RunStatus", "invoke_tool"]
+__all__ = [
+    "NOT_RUN",
+    "AgentRun",
+    "LoopHooks",
+    "RunContext",
+    "RunStatus",
+    "StopRun",
+    "invoke_tool",
+]

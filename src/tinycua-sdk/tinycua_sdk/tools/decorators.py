@@ -22,6 +22,7 @@ class Tool:
     parameters: dict[str, Any]
     _callable: Callable | None
     dependencies: list[str]
+    can_end_run: bool
 
     def __init__(
         self,
@@ -30,6 +31,8 @@ class Tool:
         parameters: dict[str, Any] | None = None,
         _callable: Callable | None = None,
         dependencies: list[str] | None = None,
+        *,
+        can_end_run: bool = False,
     ) -> None:
         """Initialize a Tool instance.
 
@@ -39,6 +42,8 @@ class Tool:
             parameters: The tool parameters schema.
             _callable: The underlying callable.
             dependencies: List of external dependencies.
+            can_end_run: The tool may return ``StopRun`` to end an ``AgentRun``;
+                a tool batch holding it runs in call order.
 
         """
         self.name = name
@@ -46,6 +51,7 @@ class Tool:
         self.parameters = parameters or {}
         self._callable = _callable
         self.dependencies = dependencies or []
+        self.can_end_run = can_end_run
 
     def to_config(self) -> dict[str, Any]:
         """Return Responses API tool schema format."""
@@ -192,6 +198,7 @@ class Tool:
         dependencies: list[str] | None = None,
         *,
         name: str | None = None,
+        can_end_run: bool = False,
     ) -> "Tool":
         """Create a Tool from a function by inspecting its signature and docstring.
 
@@ -199,6 +206,7 @@ class Tool:
             fn: The function to convert into a Tool.
             dependencies: Optional list of external dependency names.
             name: Optional override for the tool name (defaults to function name).
+            can_end_run: The tool may return ``StopRun`` (see ``Tool``).
 
         Returns:
             A Tool instance with generated schema.
@@ -263,6 +271,7 @@ class Tool:
             },
             _callable=fn,
             dependencies=dependencies or [],
+            can_end_run=can_end_run,
         )
 
 
@@ -310,6 +319,7 @@ def tool(
     *,
     name: str | None = None,
     dependencies: list[str] | None = None,
+    can_end_run: bool = False,
 ) -> Tool | Callable[[Callable], Tool]:
     """Decorator to convert a function into a Tool.
 
@@ -330,18 +340,18 @@ def tool(
         fn: The function to convert. If None, returns a decorator.
         name: Optional override for the tool name (defaults to function name).
         dependencies: Optional list of external dependency package names.
+        can_end_run: The tool may return ``StopRun`` to end an ``AgentRun``.
 
     Returns:
         A Tool instance, or a decorator function if fn is None.
     """
-    if fn is None:
 
-        def decorator(f: Callable) -> Tool:
-            return Tool.from_callable(f, name=name, dependencies=dependencies or [])
+    def decorator(f: Callable) -> Tool:
+        return Tool.from_callable(
+            f, name=name, dependencies=dependencies or [], can_end_run=can_end_run
+        )
 
-        return decorator
-
-    return Tool.from_callable(fn, name=name, dependencies=dependencies or [])
+    return decorator if fn is None else decorator(fn)
 
 
 __all__ = ["Tool", "tool"]

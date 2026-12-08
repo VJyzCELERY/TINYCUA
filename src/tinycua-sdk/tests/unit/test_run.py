@@ -7,7 +7,7 @@ import time
 import pytest
 
 from tinycua_sdk import tool
-from tinycua_sdk.agent.run import AgentRun, LoopHooks, RunStatus
+from tinycua_sdk.agent.run import AgentRun, LoopHooks, RunStatus, StopRun
 from tinycua_sdk.testing import scripted_agent
 
 USER = [{"role": "user", "content": "go"}]
@@ -284,3 +284,79 @@ async def test_cancel_during_tool_batch_stops_running_tool():
     await run.wait()
     assert run.status is RunStatus.CANCELLED
     assert time.monotonic() - started < 1
+
+
+def _ending_tools(ran):
+    """A ``finish`` tool that ends the run unless its text is blank, plus ``note``."""
+
+    @tool(can_end_run=True)
+    async def finish(text: str) -> object:
+        """End the run with text.
+
+        Args:
+            text: Final text.
+        """
+        ran.append(f"finish:{text}")
+        if not text.strip():
+            return "error: give a text"
+        return StopRun(f"reply {text}", result=f"recorded {text}")
+
+    @tool
+    async def note(text: str) -> str:
+        """Record a note.
+
+        Args:
+            text: Note text.
+        """
+        ran.append(f"note:{text}")
+        return "noted"
+
+    return [finish, note]
+
+
+async def test_tool_returning_stop_run_ends_run_without_another_llm_turn():
+    """Condition: a tool returns StopRun after an invalid first call.
+
+    Expected: the invalid call keeps the run going; the valid one ends it right
+    after the tool: no further LLM call, result is the reply, the tool result
+    is ``result`` and the history ends with the reply as assistant message.
+    """
+    ran = []
+    agent = scripted_agent(
+        [
+            {"tool_calls": [{"name": "finish", "arguments": {"text": " "}}]},
+            {"tool_calls": [{"name": "finish", "arguments": {"text": "x"}}]},
+            {"content": "never"},
+        ],
+        tools=_ending_tools(ran),
+    )
+    hooks = Recorder()
+    run = AgentRun(agent, USER, hooks=hooks)
+    assert await run.start().wait() == "reply x"
+    assert (run.status, run.finish_reason) == (RunStatus.DONE, "stop")
+    assert len(agent._llm_client.calls) == 2
+    results = [m["content"] for m in run.messages if m["role"] == "tool_result"]
+    assert results == ["error: give a text", "recorded x"]
+    assert run.messages[-1] == {"role": "assistant", "content": "reply x"}
+    finished = [e for _, e in hooks.events if e["type"] == "tool.finished"]
+    assert finished[-1]["result"] == "recorded x"
+
+
+async def test_calls_after_a_stop_run_in_the_same_turn_are_not_run():
+    """Condition: one turn calls note, finish, note (parallel policy).
+
+    Expected: the batch runs in order; the note after finish is not run and
+    gets a "not run" error; the run ends with finish's reply.
+    """
+    ran = []
+    calls = [
+        {"name": "note", "arguments": {"text": "a"}, "id": "1"},
+        {"name": "finish", "arguments": {"text": "x"}, "id": "2"},
+        {"name": "note", "arguments": {"text": "b"}, "id": "3"},
+    ]
+    agent = scripted_agent([{"tool_calls": calls}], tools=_ending_tools(ran))
+    run = AgentRun(agent, USER)
+    assert await run.start().wait() == "reply x"
+    assert ran == ["note:a", "finish:x"]
+    skipped = [m["content"] for m in run.messages if m["role"] == "tool_result"][-1]
+    assert "not run" in str(skipped)
