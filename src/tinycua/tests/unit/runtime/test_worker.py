@@ -846,18 +846,78 @@ async def test_task_trace_is_scoped_to_own_worker(runtime, workers, script):
     assert first not in result
 
 
-async def test_chain_agent_failure_stops_chain(runtime, workers, script):
-    """Condition: the Result Reviewer's model call fails.
+FAIL = [{"fail": "model down"}]
 
-    Expected: no approval: the task stays in_progress and the result is an
-    error naming the reviewer.
+
+def _not_reviewed(task_id, role, aid):
+    return (
+        f"NOT REVIEWED task #{task_id}: {role} {aid} failed twice (failed: model"
+        " down); the task stays in progress. Call execute_task again or report"
+        " the failure."
+    )
+
+
+@pytest.mark.parametrize("role", ["task_executor", "result_reviewer"])
+async def test_exec_chain_agent_failing_twice_is_not_reviewed(
+    runtime, workers, script, role
+):
+    """Condition: every Task Executor or Result Reviewer model call fails.
+
+    Expected: one fresh replacement with the same parent and brief; then a
+    NOT REVIEWED result naming the first agent; the task stays in_progress.
     """
-    script.turns["result_reviewer"] = [{"fail": "model down"}]
-    wid, _, result, _ = await _execute(runtime, workers, script)
-    assert result.startswith("error: result_reviewer")
-    assert "model down" in result
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns[role] = FAIL
+    wid, task_id, result, _ = await _execute(runtime, workers, script)
+    rows = await _chain(host, sid, wid)
+    failed = [r for r in rows.values() if r["role"] == role]
+    first, second = failed
+    assert result.startswith(_not_reviewed(task_id, role, first["id"]))
+    assert "create_tasks" not in result
+    assert (first["parent_id"], first["brief"]) == (
+        second["parent_id"],
+        second["brief"],
+    )
+    assert second["title"] == f"replaces {first['id']}"
     (task,) = await WorkStore(runtime["db"]).list_tasks(wid)
     assert task["status"] == "in_progress"
+
+
+async def test_exec_chain_replacement_reviewer_approves(runtime, workers, script):
+    """Condition: the first Result Reviewer fails; its replacement approves.
+
+    Expected: a normal APPROVED result with no fix round, the task done, and
+    task_trace shows the failed reviewer and its replacement.
+    """
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.queue["result_reviewer"] = [FAIL, [{"content": "APPROVED"}]]
+    wid, task_id, result, (trace,) = await _execute(
+        runtime, workers, script, _call("task_trace", task_id=1)
+    )
+    ids = list(await _chain(host, sid, wid))
+    assert result.startswith(f"APPROVED task #{task_id} Write loader (fix rounds: 0)")
+    (task,) = await WorkStore(runtime["db"]).list_tasks(wid)
+    assert task["status"] == "done"
+    assert trace.splitlines()[1:3] == [
+        f"  result_reviewer [failed] round 0: - ({ids[1]})",
+        f"  result_reviewer [done] round 0: APPROVED ({ids[2]}, replaces {ids[1]})",
+    ]
+
+
+async def test_failure_after_handoff_keeps_the_handoff(runtime, workers, script):
+    """Condition: the Result Reviewer calls request_fix, then its model fails.
+
+    Expected: the handoff counts (a fix round runs); no replacement reviewer.
+    """
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.queue["result_reviewer"] = [
+        [_call("request_fix", findings="x"), *FAIL],
+        [{"content": "APPROVED"}],
+    ]
+    wid, _, result, _ = await _execute(runtime, workers, script)
+    roles = [r["role"] for r in (await _chain(host, sid, wid)).values()]
+    assert roles.count("result_reviewer") == 2
+    assert result.startswith("APPROVED task #1 Write loader (fix rounds: 1)")
 
 
 async def test_ask_agent_on_finished_chain_agent_has_no_handoff_tools(
@@ -1015,22 +1075,99 @@ async def test_plan_chain_nudges_analyzer_once_without_proposal(
     assert result.startswith("PLAN approved (rounds: 0); created tasks #1")
 
 
-async def test_plan_chain_errors_after_second_missing_proposal(
+def _plan_error(role, aid, reason):
+    return (
+        f"PLAN error: {role} {aid} failed twice ({reason}); the plan was NOT"
+        " reviewed and no tasks were created. Call draft_tasks again or report"
+        " the failure."
+    )
+
+
+async def test_plan_chain_errors_after_two_analyzers_submit_no_plan(
     runtime, workers, script
 ):
-    """Condition: the Task Analyzer never calls propose_tasks.
+    """Condition: no Task Analyzer ever calls propose_tasks.
 
-    Expected: one nudge, no assessor, a "submitted no plan" error, no tasks.
+    Expected: the analyzer and one fresh replacement are each nudged once; no
+    assessor; a PLAN error without a create_tasks hint; no tasks.
     """
     host = runtime["host"]
     script.turns["task_analyzer"] = [{"content": "prose plan"}]
     wid, result = await _draft(runtime, workers, script)
     rows = await _chain(host, runtime["session"]["id"], wid)
-    (analyzer,) = rows
-    assert f"error: task_analyzer {analyzer} submitted no plan" in result
-    users = await _user_texts(host, analyzer)
-    assert sum(text.startswith(NUDGE) for text in users) == 1
+    first, second = rows
+    assert [r["parent_id"] for r in rows.values()] == [wid, wid]
+    assert result.startswith(_plan_error("task_analyzer", first, "submitted no plan"))
+    assert "create_tasks" not in result
+    for aid in (first, second):
+        users = await _user_texts(host, aid)
+        assert sum(text.startswith(NUDGE) for text in users) == 1
     assert await WorkStore(runtime["db"]).list_tasks(wid) == []
+
+
+async def test_plan_chain_replacement_analyzer_submits(runtime, workers, script):
+    """Condition: the first Task Analyzer submits nothing (even after the
+    nudge); its replacement proposes.
+
+    Expected: the plan is assessed and approved as usual; tasks created.
+    """
+    script.queue["task_analyzer"] = [
+        [{"content": "prose"}],
+        [{"content": "still prose"}],
+        _propose("A"),
+    ]
+    wid, result = await _draft(runtime, workers, script)
+    assert result.startswith("PLAN approved (rounds: 0); created tasks #1")
+    assert [t["title"] for t in await WorkStore(runtime["db"]).list_tasks(wid)] == ["A"]
+
+
+async def test_plan_chain_assessor_failing_twice_is_not_reviewed(
+    runtime, workers, script
+):
+    """Condition: every Task Assessor model call fails.
+
+    Expected: one replacement assessor (child of the analyzer); a PLAN error
+    that does not offer the proposal or create_tasks; no tasks.
+    """
+    host = runtime["host"]
+    script.turns["task_analyzer"] = _propose("Secret step")
+    script.turns["task_assessor"] = FAIL
+    wid, result = await _draft(runtime, workers, script)
+    rows = await _chain(host, runtime["session"]["id"], wid)
+    analyzer, first, second = rows
+    assert rows[second]["parent_id"] == analyzer
+    assert result.startswith(_plan_error("task_assessor", first, "failed: model down"))
+    assert "create_tasks" not in result
+    assert "Secret step" not in result
+    assert await WorkStore(runtime["db"]).list_tasks(wid) == []
+
+
+async def test_plan_chain_replacement_assessor_approves(runtime, workers, script):
+    """Condition: the first Task Assessor fails; its replacement approves.
+
+    Expected: PLAN approved and the tasks are created.
+    """
+    script.turns["task_analyzer"] = _propose("A")
+    script.queue["task_assessor"] = [FAIL, [{"content": "READY"}]]
+    _, result = await _draft(runtime, workers, script)
+    assert result.startswith("PLAN approved (rounds: 0); created tasks #1")
+
+
+async def test_replan_assessor_failing_twice_is_not_reviewed(runtime, workers, script):
+    """Condition: the reviewer asks for a replan; every Task Assessor fails.
+
+    Expected: REPLAN says the replacement plan was NOT reviewed, offers no
+    create_tasks hint and creates no subtasks.
+    """
+    script.turns["result_reviewer"] = _handoff("request_replan", reason="too big")
+    script.turns["task_analyzer"] = _propose("A")
+    script.turns["task_assessor"] = FAIL
+    wid, _, result, _ = await _execute(runtime, workers, script)
+    assert result.startswith("REPLAN task #")
+    assert "failed twice (failed: model down)" in result
+    assert "NOT reviewed and no tasks were created" in result
+    assert "create_tasks" not in result
+    assert len(await WorkStore(runtime["db"]).list_tasks(wid)) == 1
 
 
 async def test_execute_task_brief_uses_stored_task_and_notes(runtime, workers, script):

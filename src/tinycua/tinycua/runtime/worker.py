@@ -17,6 +17,9 @@ task; ``request_fix`` runs a fresh executor/reviewer pair (at most
 ``declare_blocker`` runs a plan chain on the failed task. The runner, not the
 agents, counts rounds and enforces caps; finishing without a handoff tool is
 approval. The task is marked ``done`` (approved) or ``failed`` (replan).
+A chain agent that fails (no answer and no handoff, or an analyzer without a
+plan) gets one fresh replacement; a second failure is never approval: no
+tasks are created and an executed task stays ``in_progress``.
 
 Every subagent starts with only the worker's goal and its brief. There is no
 report tool: each agent's last message is its result, and the files it changed
@@ -96,6 +99,14 @@ _REPLAN_RUN_HINT = (
     "Run the new tasks with execute_task(task_id); skip any you reject with"
     " update_task(task_id, status='skipped')."
 )
+_PLAN_FAILED = (
+    "the plan was NOT reviewed and no tasks were created. Call draft_tasks"
+    " again or report the failure."
+)
+_REPLAN_FAILED_HINT = (
+    "The replacement plan was NOT reviewed: never create tasks from it."
+    " Call draft_tasks for this task again or report the failure."
+)
 _REPLAN_CREATE_HINT = (
     "Create replacement tasks with create_tasks(tasks, parent_id={task_id})"
     " (title and full description each), or decide otherwise."
@@ -112,7 +123,9 @@ class _Step:
         answer: Its last message.
         files: ``files changed: ...`` line (Task Executor only, else empty).
         link: Its handoff record.
-        error: Set when it ended without an answer or a handoff.
+        error: Why it failed: it ended without an answer or a handoff (or,
+            for a Task Analyzer, without a plan); after the replacement also
+            failed, ``<role> <first id> failed twice (<reason>)``.
     """
 
     aid: str
@@ -415,6 +428,7 @@ class Workers:
         task_id: int | None = None,
         link: Handoff | None = None,
         request: str | None = None,
+        title: str | None = None,
     ) -> str:
         """Create, start and wait for one subagent of the worker on goal + brief.
 
@@ -427,6 +441,7 @@ class Workers:
             task_id: Task whose ``execute_task`` chain it belongs to.
             link: Chain context; gives it handoff tools while it runs.
             request: Requester's context, shown before the brief as information.
+            title: Row title (``replaces <id>`` for a replacement chain agent).
 
         Returns:
             The agent id; its row holds the result or the error.
@@ -441,6 +456,7 @@ class Workers:
             worker_id=wid,
             brief=brief,
             task_id=task_id,
+            title=title,
         )
         await self._run(aid, brief_with_goal(goal, brief, request), link)
         return aid
@@ -528,7 +544,32 @@ class Workers:
         capped: bool = False,
         request: str | None = None,
     ) -> _Step:
-        """Run one fresh chain agent and read its answer and handoff request."""
+        """Run one fresh chain agent; a failed one gets one fresh replacement.
+
+        The replacement has the same role, brief and parent and is not a
+        round. If it fails too, the step's error says both failed: a failure
+        is never an approval.
+        """
+        args = (chain, role, brief, parent, capped, request)
+        first = await self._attempt(*args)
+        if first.error is None:
+            return first
+        second = await self._attempt(*args, replaces=first.aid)
+        if second.error is not None:
+            second.error = f"{role} {first.aid} failed twice ({second.error})"
+        return second
+
+    async def _attempt(
+        self,
+        chain: _Chain,
+        role: str,
+        brief: str,
+        parent: str,
+        capped: bool,
+        request: str | None,
+        replaces: str | None = None,
+    ) -> _Step:
+        """Run one chain agent and read its answer, handoff request and failure."""
         link = Handoff(capped=capped)
         aid = await self._spawn(
             chain.session_id,
@@ -539,10 +580,12 @@ class Workers:
             task_id=chain.task_id,
             link=link,
             request=request,
+            title=f"replaces {replaces}" if replaces else None,
         )
         chain.ids.append(aid)
         row = await self.host.get(aid)
-        if role == "task_analyzer" and link.tasks is None and row["status"] == "done":
+        analyzer = role == "task_analyzer"
+        if analyzer and link.tasks is None and row["status"] == "done":
             await self._run(aid, _NUDGE, link)
             row = await self.host.get(aid)
         files = ""
@@ -550,9 +593,9 @@ class Workers:
             files = await self._touched(chain.session_id, role, aid)
         error = None
         if link.tool is None and row["status"] != "done":
-            error = (
-                f"error: {role} {aid} {row['status']}: {row['error'] or 'no answer'}"
-            )
+            error = f"{row['status']}: {row['error'] or 'no answer'}"
+        elif analyzer and link.tasks is None:
+            error = "submitted no plan"
         return _Step(aid, row["result"] or "", files, link, error)
 
     async def _plan_chain(
@@ -564,7 +607,8 @@ class Workers:
         refused assessor's final word counts as not approved. With ``request``
         (the Digester's brief) the first analyzer gets it as information and
         ``brief`` as its task. An analyzer without a proposal (after its one
-        reminder in ``_step``) ends the chain with an error.
+        reminder and one replacement in ``_step``) or an assessor that failed
+        twice ends the chain with an error: the plan was not reviewed.
         """
         analyzer_brief, rounds, asked = brief, 0, request or brief
         while True:
@@ -577,10 +621,7 @@ class Workers:
             )
             if analyzer.error:
                 return _Plan([], "", rounds, False, analyzer.error)
-            tasks = analyzer.link.tasks
-            if tasks is None:
-                error = f"error: task_analyzer {analyzer.aid} submitted no plan"
-                return _Plan([], "", rounds, False, error)
+            tasks = analyzer.link.tasks or []
             assessor = await self._step(
                 chain,
                 "task_assessor",
@@ -613,8 +654,12 @@ class Workers:
 
         Returns:
             ``<head>; created tasks #a, #b`` plus one ``#id title`` line per
-            task, or ``<head>; no tasks created`` plus the numbered proposal.
+            task, ``<head>; no tasks created`` plus the numbered proposal, or
+            for a failed chain ``error: <error>; the plan was NOT reviewed ...``
+            without the proposal (an unreviewed plan is never offered).
         """
+        if plan.error:
+            return f"error: {plan.error}; {_PLAN_FAILED}"
         if not plan.approved:
             return (
                 f"{plan.head()}; no tasks created.\nProposed tasks:\n"
@@ -666,9 +711,11 @@ class Workers:
             )
 
     def _stopped(self, chain: _Chain, error: str) -> str:
+        """Describe a chain stopped by an agent that failed twice (not reviewed)."""
         return (
-            f"{error}\nChain stopped (fix rounds: {chain.rounds}); task"
-            f" #{chain.task_id} left in_progress.\nagents: {', '.join(chain.ids)}"
+            f"NOT REVIEWED task #{chain.task_id}: {error}; the task stays in"
+            " progress. Call execute_task again or report the failure.\n"
+            f"agents: {', '.join(chain.ids)}"
         )
 
     async def _approved(self, chain: _Chain, executor: _Step, reviewer: _Step) -> str:
@@ -698,11 +745,9 @@ class Workers:
         outcome = await self._settle(chain.wid, plan, chain.task_id)
         await self.store.update_task(chain.wid, chain.task_id, "failed", reason)
         last = chain.reviews[-1] if chain.reviews else "none"
-        hint = (
-            _REPLAN_RUN_HINT
-            if plan.approved
-            else _REPLAN_CREATE_HINT.format(task_id=chain.task_id)
-        )
+        hint = _REPLAN_CREATE_HINT.format(task_id=chain.task_id)
+        if plan.approved or plan.error:
+            hint = _REPLAN_RUN_HINT if plan.approved else _REPLAN_FAILED_HINT
         return (
             f"REPLAN task {chain.task} (fix rounds: {chain.rounds});"
             f" task marked failed.\nFailure: {point.aid}: {reason}\n\n"
@@ -716,7 +761,7 @@ class Workers:
         if not any(t["id"] == task_id for t in await self.store.list_tasks(wid)):
             return f"error: no task #{task_id}"
         rows = await self.host.db.fetch_all(
-            "SELECT id, parent_id, role, status, result FROM agent_runs"
+            "SELECT id, parent_id, role, status, result, title FROM agent_runs"
             " WHERE worker_id = ? AND task_id = ? ORDER BY created_at",
             (wid, task_id),
         )
@@ -727,9 +772,12 @@ class Workers:
         for row in rows:
             up = _ancestors(row, by_id)
             rnd = sum(a["role"] == row["role"] for a in up)
+            ref = row["id"]
+            if (row["title"] or "").startswith("replaces "):
+                ref += f", {row['title']}"
             lines.append(
                 f"{'  ' * len(up)}{row['role']} [{row['status']}] round {rnd}:"
-                f" {_first_line(row['result'])} ({row['id']})"
+                f" {_first_line(row['result'])} ({ref})"
             )
         lines.append("Use read_transcript(agent_id) for an agent's details.")
         return "\n".join(lines)
@@ -780,6 +828,10 @@ class Workers:
                 return "error: brief is empty"
             chain = _Chain(session_id, wid)
             plan = await self._plan_chain(chain, _PLAN, wid, request=brief)
+            if plan.error:
+                return f"PLAN {await self._settle(wid, plan)}\nagents: " + ", ".join(
+                    chain.ids
+                )
             return (
                 f"PLAN {await self._settle(wid, plan)}\n\n"
                 f"Final review:\n{plan.review or 'none'}\n\n"
