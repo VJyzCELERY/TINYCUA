@@ -1,0 +1,200 @@
+"""Settings, model profiles and sessions routes (tinycua_backend/app.py)."""
+
+import httpx
+import pytest
+from conftest import PROFILE
+
+
+async def test_settings_defaults_then_partial_update_applies_live(client, app):
+    """Condition: read defaults, then PUT a subset.
+
+    Expected: defaults match the contract; the update returns full settings
+    and the LLM gate follows ``max_parallel_llm``.
+    """
+    defaults = (await client.get("/api/settings")).json()
+    assert defaults == {
+        "max_parallel_llm": 1,
+        "searxng_url": None,
+        "allow_private_fetch": False,
+        "retention_days": 7,
+        "retention_max_gb": 2,
+    }
+
+    response = await client.put(
+        "/api/settings",
+        json={"max_parallel_llm": 3, "searxng_url": "http://127.0.0.1:18080"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        **defaults,
+        "max_parallel_llm": 3,
+        "searxng_url": "http://127.0.0.1:18080",
+    }
+    assert app.state.runtime.gate.limit == 3
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"max_parallel_llm": 0},
+        {"max_parallel_llm": 17},
+        {"searxng_url": "ftp://host"},
+        {"retention_days": 0},
+    ],
+)
+async def test_settings_invalid_values_are_rejected(client, body):
+    """Condition: out-of-range or malformed setting values.
+
+    Expected: 422 with the contract error body; nothing stored.
+    """
+    response = await client.put("/api/settings", json=body)
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_input"
+    assert (await client.get("/api/settings")).json()["max_parallel_llm"] == 1
+
+
+async def test_profiles_crud_never_returns_the_key(client):
+    """Condition: create with a key, update without one, list, delete.
+
+    Expected: responses carry ``has_api_key`` but never the key; an empty
+    key on update keeps the old one; delete removes the profile.
+    """
+    created = await client.post(
+        "/api/model-profiles", json={**PROFILE, "api_key": "sk-zz9"}
+    )
+    assert created.status_code == 201
+    profile = created.json()
+    assert "api_key" not in profile
+    assert profile["has_api_key"] is True
+    assert profile["supports_vision"] is False
+
+    updated = await client.put(
+        f"/api/model-profiles/{profile['id']}", json={**PROFILE, "model": "m2"}
+    )
+    assert updated.json()["model"] == "m2"
+    assert updated.json()["has_api_key"] is True
+    listed = (await client.get("/api/model-profiles")).json()
+    assert [p["id"] for p in listed] == [profile["id"]]
+    assert "sk-zz9" not in str(listed)
+
+    assert (
+        await client.delete(f"/api/model-profiles/{profile['id']}")
+    ).status_code == 204
+    assert (await client.get("/api/model-profiles")).json() == []
+    missing = await client.delete(f"/api/model-profiles/{profile['id']}")
+    assert missing.json()["error"]["code"] == "not_found"
+
+
+async def test_profile_models_proxies_upstream(client, app):
+    """Condition: upstream ``/models`` answers, then fails.
+
+    Expected: model ids are returned with the bearer key; failure is 502
+    ``upstream_error``.
+    """
+    seen = {}
+
+    def upstream(request):
+        seen["auth"] = request.headers.get("authorization")
+        return httpx.Response(200, json={"data": [{"id": "a"}, {"id": "b"}]})
+
+    app.state.upstream_transport = httpx.MockTransport(upstream)
+    body = {**PROFILE, "api_key": "secret"}
+    pid = (await client.post("/api/model-profiles", json=body)).json()["id"]
+
+    response = await client.get(f"/api/model-profiles/{pid}/models")
+
+    assert response.json() == {"models": ["a", "b"]}
+    assert seen["auth"] == "Bearer secret"
+    app.state.upstream_transport = httpx.MockTransport(
+        lambda _r: httpx.Response(500, text="boom")
+    )
+    failed = await client.get(f"/api/model-profiles/{pid}/models")
+    assert failed.status_code == 502
+    assert failed.json()["error"]["code"] == "upstream_error"
+
+
+async def test_sessions_crud(client, tmp_path):
+    """Condition: create two sessions, get, patch, list, delete.
+
+    Expected: newest first; patch changes title and mode; delete is 204 and
+    the session is then 404.
+    """
+    first = (await client.post("/api/sessions", json={})).json()
+    second = await client.post(
+        "/api/sessions",
+        json={"title": "two", "workdir": str(tmp_path), "approval_mode": "yolo"},
+    )
+    assert second.status_code == 201
+    sid = second.json()["id"]
+    assert second.json()["workdir"] == str(tmp_path.resolve())
+
+    patched = await client.patch(
+        f"/api/sessions/{first['id']}",
+        json={"title": "renamed", "approval_mode": "yolo"},
+    )
+    assert patched.json()["title"] == "renamed"
+    assert patched.json()["approval_mode"] == "yolo"
+    listed = [s["id"] for s in (await client.get("/api/sessions")).json()]
+    assert listed == [first["id"], sid]
+    assert (await client.get(f"/api/sessions/{sid}")).json()["title"] == "two"
+
+    assert (await client.delete(f"/api/sessions/{sid}")).status_code == 204
+    gone = await client.get(f"/api/sessions/{sid}")
+    assert gone.status_code == 404
+    assert gone.json() == {
+        "error": {"code": "not_found", "message": "session not found"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({"workdir": "relative/dir"}, "workdir must be an absolute path"),
+        ({"workdir": "/no/such/dir/xyz"}, "workdir must be an existing directory"),
+        ({"model_profile_id": "nope"}, "unknown model profile"),
+    ],
+)
+async def test_session_create_bad_input_returns_error_body(client, body, message):
+    """Condition: an invalid workdir or profile.
+
+    Expected: 422 ``invalid_input`` with the safe message only.
+    """
+    response = await client.post("/api/sessions", json=body)
+
+    assert response.status_code == 422
+    assert response.json() == {"error": {"code": "invalid_input", "message": message}}
+
+
+async def test_session_patch_rejects_workdir_change(client, tmp_path):
+    """Condition: PATCH a different workdir.
+
+    Expected: 422; the same workdir is accepted (round-tripped objects).
+    """
+    s = (await client.post("/api/sessions", json={})).json()
+    same = await client.patch(
+        f"/api/sessions/{s['id']}", json={"workdir": s["workdir"]}
+    )
+    other = await client.patch(
+        f"/api/sessions/{s['id']}", json={"workdir": str(tmp_path)}
+    )
+
+    assert same.status_code == 200
+    assert other.status_code == 422
+
+
+async def test_unknown_routes_and_bad_json_use_error_body(client):
+    """Condition: unknown API path, unknown agent, malformed body.
+
+    Expected: 404 ``not_found`` / 422 ``invalid_input`` contract bodies.
+    """
+    for path in ("/api/nope", "/api/agents/main-x/messages"):
+        response = await client.get(path)
+        assert response.status_code == 404
+        assert response.json()["error"]["code"] == "not_found"
+    bad = await client.post(
+        "/api/sessions", content=b"{", headers={"content-type": "application/json"}
+    )
+    assert bad.status_code == 422
+    assert set(bad.json()["error"]) == {"code", "message"}

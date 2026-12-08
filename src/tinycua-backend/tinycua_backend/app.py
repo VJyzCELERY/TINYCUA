@@ -1,0 +1,618 @@
+"""FastAPI app: REST + SSE over one TinyCUA runtime, plus the web build.
+
+Example:
+    >>> app = create_app(Path("~/.local/share/tinycua").expanduser())
+    >>> uvicorn.run(app, host="127.0.0.1", port=8765)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import httpx
+from fastapi import APIRouter, FastAPI, Header, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.exceptions import HTTPException
+from tinycua.runtime import export, retention
+from tinycua.runtime.agents import AgentFactory, default_agent_factory
+from tinycua.runtime.app import Runtime
+from tinycua.runtime.changes import ChangeError
+from tinycua.runtime.sessions import SessionError
+
+from tinycua_backend.models import (
+    DEFAULT_SETTINGS,
+    ControlIn,
+    DecideIn,
+    MessageIn,
+    ProfileIn,
+    SessionCreate,
+    SessionPatch,
+    SettingsUpdate,
+)
+
+logger = logging.getLogger(__name__)
+
+KEEPALIVE_SECONDS = 15.0
+RETENTION_SECONDS = 3600.0
+_TERMINAL = frozenset({"done", "failed", "cancelled"})
+_AGENT_KEYS = (
+    "id",
+    "parent_id",
+    "worker_id",
+    "role",
+    "status",
+    "hold",
+    "title",
+    "result",
+    "error",
+    "created_at",
+    "ended_at",
+)
+_CHANGE_KEYS = ("id", "agent_run_id", "path", "diff", "created_at", "reverted_at")
+_PROFILES_SQL = (
+    "SELECT id, name, base_url, model, supports_vision, max_context, created_at,"
+    " api_key != '' AS has_api_key FROM model_profiles"
+)
+
+
+class ApiError(Exception):
+    """An error returned to clients as ``{"error": {"code", "message"}}``."""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+def _error(status: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"error": {"code": code, "message": message}}, status_code=status
+    )
+
+
+def _not_found(what: str) -> ApiError:
+    return ApiError(404, "not_found", f"{what} not found")
+
+
+def default_data_dir() -> Path:
+    """Return ``$TINYCUA_DATA_DIR`` or ``~/.local/share/tinycua``."""
+    env = os.environ.get("TINYCUA_DATA_DIR")
+    return Path(env) if env else Path.home() / ".local" / "share" / "tinycua"
+
+
+def default_web_dist() -> Path:
+    """Return ``$TINYCUA_WEB_DIST`` or the sibling ``tinycua-web/dist`` build."""
+    env = os.environ.get("TINYCUA_WEB_DIST")
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parents[2] / "tinycua-web" / "dist"
+
+
+def _rt(request: Request) -> Runtime:
+    return request.app.state.runtime
+
+
+def _agent_summary(row: dict[str, Any]) -> dict[str, Any]:
+    return {**{k: row[k] for k in _AGENT_KEYS}, "hold": bool(row["hold"])}
+
+
+def _approval(row: dict[str, Any]) -> dict[str, Any]:
+    keys = ("id", "agent_run_id", "tool_name", "status", "created_at")
+    return {**{k: row[k] for k in keys}, "args": json.loads(row["args_json"])}
+
+
+async def _session(rt: Runtime, session_id: str) -> dict[str, Any]:
+    try:
+        return await rt.sessions.get(session_id)
+    except SessionError:
+        raise _not_found("session") from None
+
+
+async def _agent(rt: Runtime, agent_id: str) -> dict[str, Any]:
+    try:
+        return await rt.host.get(agent_id)
+    except KeyError:
+        raise _not_found("agent") from None
+
+
+async def _profile(rt: Runtime, profile_id: str) -> dict[str, Any]:
+    row = await rt.db.fetch_one(f"{_PROFILES_SQL} WHERE id = ?", (profile_id,))
+    if row is None:
+        raise _not_found("model profile")
+    return _profile_out(dict(row))
+
+
+def _profile_out(row: dict[str, Any]) -> dict[str, Any]:
+    flags = ("supports_vision", "has_api_key")
+    return {**row, **{k: bool(row[k]) for k in flags}}
+
+
+async def _check_profile_ref(rt: Runtime, profile_id: str | None) -> None:
+    if profile_id is not None:
+        row = await rt.db.fetch_one(
+            "SELECT id FROM model_profiles WHERE id = ?", (profile_id,)
+        )
+        if row is None:
+            raise ApiError(422, "invalid_input", "unknown model profile")
+
+
+async def _settings(rt: Runtime) -> dict[str, Any]:
+    return {k: await rt.db.get_setting(k, v) for k, v in DEFAULT_SETTINGS.items()}
+
+
+# --- settings and model profiles -------------------------------------------
+
+config = APIRouter(prefix="/api")
+
+
+@config.get("/settings")
+async def get_settings(request: Request) -> dict[str, Any]:
+    """Return every runtime setting."""
+    return await _settings(_rt(request))
+
+
+@config.put("/settings")
+async def put_settings(body: SettingsUpdate, request: Request) -> dict[str, Any]:
+    """Store a subset of settings and apply them live."""
+    rt = _rt(request)
+    for key, value in body.model_dump(exclude_unset=True).items():
+        await rt.db.set_setting(key, value)
+    await rt.apply_settings()
+    return await _settings(rt)
+
+
+@config.get("/model-profiles")
+async def list_profiles(request: Request) -> list[dict[str, Any]]:
+    """List model profiles without their API keys."""
+    rt = _rt(request)
+    rows = await rt.db.fetch_all(f"{_PROFILES_SQL} ORDER BY created_at")
+    return [_profile_out(row) for row in rows]
+
+
+async def _save_profile(rt: Runtime, body: ProfileIn, profile_id: str | None) -> str:
+    fields = body.model_dump()
+    fields["api_key"] = fields["api_key"] or ""
+    return await rt.sessions.save_profile(**fields, profile_id=profile_id)
+
+
+@config.post("/model-profiles", status_code=201)
+async def create_profile(body: ProfileIn, request: Request) -> dict[str, Any]:
+    """Create a model profile."""
+    rt = _rt(request)
+    return await _profile(rt, await _save_profile(rt, body, None))
+
+
+@config.put("/model-profiles/{profile_id}")
+async def update_profile(
+    profile_id: str, body: ProfileIn, request: Request
+) -> dict[str, Any]:
+    """Replace a profile; an empty or missing API key keeps the stored one."""
+    rt = _rt(request)
+    await _profile(rt, profile_id)
+    return await _profile(rt, await _save_profile(rt, body, profile_id))
+
+
+@config.delete("/model-profiles/{profile_id}", status_code=204)
+async def delete_profile(profile_id: str, request: Request) -> Response:
+    """Delete a profile."""
+    rt = _rt(request)
+    await _profile(rt, profile_id)
+    await rt.sessions.delete_profile(profile_id)
+    return Response(status_code=204)
+
+
+@config.get("/model-profiles/{profile_id}/models")
+async def profile_models(profile_id: str, request: Request) -> dict[str, list[str]]:
+    """Proxy the endpoint's ``/models`` list."""
+    rt = _rt(request)
+    await _profile(rt, profile_id)
+    row = await rt.db.fetch_one(
+        "SELECT base_url, api_key FROM model_profiles WHERE id = ?", (profile_id,)
+    )
+    headers = {"Authorization": f"Bearer {row['api_key']}"} if row["api_key"] else {}
+    transport = getattr(request.app.state, "upstream_transport", None)
+    try:
+        async with httpx.AsyncClient(transport=transport, timeout=10) as client:
+            response = await client.get(
+                f"{row['base_url'].rstrip('/')}/models", headers=headers
+            )
+            response.raise_for_status()
+            return {"models": [m["id"] for m in response.json()["data"]]}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        raise ApiError(
+            502, "upstream_error", "could not list models from the endpoint"
+        ) from None
+
+
+# --- sessions ---------------------------------------------------------------
+
+sessions = APIRouter(prefix="/api/sessions")
+
+
+@sessions.get("")
+async def list_sessions(request: Request) -> list[dict[str, Any]]:
+    """List sessions, most recently updated first."""
+    return await _rt(request).sessions.list()
+
+
+@sessions.post("", status_code=201)
+async def create_session(body: SessionCreate, request: Request) -> dict[str, Any]:
+    """Create a session (validates workdir and profile)."""
+    rt = _rt(request)
+    await _check_profile_ref(rt, body.model_profile_id)
+    return await rt.sessions.create(
+        title=body.title or "New session",
+        workdir=body.workdir,
+        model_profile_id=body.model_profile_id,
+        approval_mode=body.approval_mode,
+    )
+
+
+@sessions.get("/{session_id}")
+async def get_session(session_id: str, request: Request) -> dict[str, Any]:
+    """Return one session."""
+    return await _session(_rt(request), session_id)
+
+
+@sessions.patch("/{session_id}")
+async def patch_session(
+    session_id: str, body: SessionPatch, request: Request
+) -> dict[str, Any]:
+    """Update title, model profile or approval mode."""
+    rt = _rt(request)
+    current = await _session(rt, session_id)
+    fields = body.model_dump(exclude_unset=True)
+    workdir = fields.pop("workdir", None)
+    if workdir is not None and workdir != current["workdir"]:
+        raise ApiError(422, "invalid_input", "workdir cannot be changed")
+    if "model_profile_id" in fields:
+        await _check_profile_ref(rt, fields["model_profile_id"])
+    return await rt.sessions.update(session_id, **fields)
+
+
+@sessions.delete("/{session_id}", status_code=204)
+async def delete_session(session_id: str, request: Request) -> Response:
+    """Cancel the session's live agents, then delete it."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    live = [r["id"] for r in await rt.host.list(session_id) if rt.host.live(r["id"])]
+    for aid in live:
+        await rt.host.cancel(aid)
+    for aid in live:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(rt.host.wait(aid), 10)
+    await rt.sessions.delete(session_id)
+    return Response(status_code=204)
+
+
+# --- chat and control -------------------------------------------------------
+
+
+@sessions.post("/{session_id}/messages")
+async def send_message(
+    session_id: str,
+    body: MessageIn,
+    request: Request,
+    wait: bool = False,
+    timeout: Annotated[float, Query(gt=0)] = 1800,
+) -> dict[str, Any]:
+    """Run one main turn; with ``wait`` also wait for workers to settle."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    try:
+        await rt.sessions.profile_for(session_id)
+    except SessionError as exc:
+        raise ApiError(409, "no_model_profile", str(exc)) from None
+    reply = await rt.conductor.send(session_id, body.text)
+    main_id = await rt.conductor.main_id(session_id)
+    if not wait:
+        return {"reply": reply, "main_id": main_id}
+    status = "settled"
+    try:
+        await asyncio.wait_for(asyncio.shield(rt.conductor.drain()), timeout)
+    except TimeoutError:
+        status = "timeout"
+    rows = await rt.host.list(session_id)
+    return {
+        "reply": (await rt.host.get(main_id))["result"],
+        "main_id": main_id,
+        "agents": [_agent_summary(r) for r in rows],
+        "status": status,
+    }
+
+
+@sessions.post("/{session_id}/interrupt")
+async def interrupt(session_id: str, request: Request) -> dict[str, bool]:
+    """Stop the live main turn (workers are not touched)."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    for row in await rt.host.list(session_id):
+        if row["role"] == "main" and rt.host.live(row["id"]):
+            await rt.host.cancel(row["id"])
+            await rt.host.wait(row["id"])
+            return {"stopped": True}
+    return {"stopped": False}
+
+
+@sessions.get("/{session_id}/agents")
+async def list_agents(session_id: str, request: Request) -> list[dict[str, Any]]:
+    """List the session's agents in creation order."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    return [_agent_summary(r) for r in await rt.host.list(session_id)]
+
+
+agents = APIRouter(prefix="/api")
+
+
+@agents.post("/agents/{agent_id}/control")
+async def control_agent(
+    agent_id: str, body: ControlIn, request: Request
+) -> dict[str, Any]:
+    """Pause (hold), resume (release) or cancel one agent."""
+    rt = _rt(request)
+    row = await _agent(rt, agent_id)
+    if row["status"] in _TERMINAL and not rt.host.live(agent_id):
+        raise ApiError(409, "conflict", "agent has ended")
+    if body.action == "pause":
+        await rt.control.hold(agent_id)
+    elif body.action == "resume":
+        await rt.control.release(agent_id, body.message)
+    else:
+        await rt.host.cancel(agent_id)
+    return _agent_summary(await rt.host.get(agent_id))
+
+
+@agents.get("/agents/{agent_id}/messages")
+async def agent_messages(agent_id: str, request: Request) -> list[dict[str, Any]]:
+    """Return an agent's full stored transcript with ``seq`` numbers."""
+    rt = _rt(request)
+    await _agent(rt, agent_id)
+    rows = await rt.db.fetch_all(
+        "SELECT seq, content_json FROM messages WHERE agent_run_id = ? ORDER BY seq",
+        (agent_id,),
+    )
+    return [{**json.loads(r["content_json"]), "seq": r["seq"]} for r in rows]
+
+
+# --- trace, changes, approvals ---------------------------------------------
+
+
+@sessions.get("/{session_id}/export")
+async def export_session(
+    session_id: str, request: Request, format: Literal["json", "jsonl"] = "json"
+) -> Response:
+    """Download the session's agent tree and transcripts."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    text = await export.export_session(rt.db, session_id, format)
+    media = "application/json" if format == "json" else "application/x-ndjson"
+    name = f"session-{session_id}.{format}"
+    return Response(
+        text,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+@sessions.get("/{session_id}/changes")
+async def list_changes(session_id: str, request: Request) -> list[dict[str, Any]]:
+    """List the session's recorded file changes, newest first."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    return [{k: c[k] for k in _CHANGE_KEYS} for c in await rt.changes.list(session_id)]
+
+
+@agents.post("/changes/{change_id}/revert")
+async def revert_change(change_id: int, request: Request) -> dict[str, Any]:
+    """Restore a file to its version before the change."""
+    rt = _rt(request)
+    sql = "SELECT * FROM file_changes WHERE id = ?"
+    row = await rt.db.fetch_one(sql, (change_id,))
+    if row is None:
+        raise _not_found("change")
+    session = await rt.sessions.get(row["session_id"])
+    try:
+        await rt.changes.revert(change_id, Path(session["workdir"]))
+    except ChangeError as exc:
+        raise ApiError(409, "conflict", str(exc)) from None
+    return {k: (await rt.db.fetch_one(sql, (change_id,)))[k] for k in _CHANGE_KEYS}
+
+
+@sessions.get("/{session_id}/approvals")
+async def list_approvals(
+    session_id: str,
+    request: Request,
+    status: Literal["pending", "approved", "denied"] | None = None,
+) -> list[dict[str, Any]]:
+    """List the session's approvals, oldest first."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    return [_approval(r) for r in await rt.approvals.list(session_id, status)]
+
+
+@agents.post("/approvals/{approval_id}/decide")
+async def decide_approval(
+    approval_id: str, body: DecideIn, request: Request
+) -> dict[str, Any]:
+    """Approve or deny a pending approval."""
+    rt = _rt(request)
+    if await rt.approvals.get(approval_id) is None:
+        raise _not_found("approval")
+    if not await rt.approvals.decide(approval_id, approve=body.approve):
+        raise ApiError(409, "conflict", "approval already decided")
+    return _approval(await rt.approvals.get(approval_id))
+
+
+# --- event stream -----------------------------------------------------------
+
+
+def _sse(event: dict[str, Any]) -> str:
+    data = json.dumps(event, default=str)
+    head = "" if event["seq"] is None else f"id: {event['seq']}\n"
+    return f"{head}event: {event['type']}\ndata: {data}\n\n"
+
+
+async def _event_stream(
+    request: Request, rt: Runtime, session_id: str, since: int
+) -> AsyncIterator[str]:
+    """Pump bus events into SSE frames with keep-alives until disconnect."""
+    queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+
+    async def pump() -> None:
+        async for event in rt.bus.subscribe(session_id, since):
+            queue.put_nowait(event)
+
+    task = asyncio.create_task(pump())
+    try:
+        await asyncio.sleep(0)  # let the pump register its subscription
+        yield ": connected\n\n"
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), KEEPALIVE_SECONDS)
+            except TimeoutError:
+                if await request.is_disconnected():
+                    return
+                yield ": keep-alive\n\n"
+                continue
+            yield _sse(event)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+@sessions.get("/{session_id}/events")
+async def events(
+    session_id: str,
+    request: Request,
+    since: Annotated[int, Query(ge=0)] = 0,
+    last_event_id: Annotated[str | None, Header()] = None,
+) -> StreamingResponse:
+    """Stream session events as SSE; replay after ``Last-Event-ID``/``since``."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    if last_event_id and last_event_id.isdigit():
+        since = int(last_event_id)
+    return StreamingResponse(
+        _event_stream(request, rt, session_id, since),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# --- app assembly -----------------------------------------------------------
+
+
+async def _sweep_once(rt: Runtime) -> None:
+    days = float(await rt.db.get_setting("retention_days", 7))
+    max_bytes = int(float(await rt.db.get_setting("retention_max_gb", 2)) * 1024**3)
+    for name in ("sandboxes", "outputs"):
+        base = rt.data_dir / name
+        if not base.is_dir():
+            continue
+        active = {p.name for p in base.iterdir() if rt.host.live(p.name)}
+        await asyncio.to_thread(retention.sweep, base, days, max_bytes, active)
+
+
+async def _retention_loop(rt: Runtime) -> None:
+    """Sweep sandboxes and outputs now and then every hour."""
+    while True:
+        try:
+            await _sweep_once(rt)
+        except Exception:
+            logger.exception("retention sweep failed")
+        await asyncio.sleep(RETENTION_SECONDS)
+
+
+def _install_errors(app: FastAPI) -> None:
+    @app.exception_handler(ApiError)
+    async def api_error(_request: Request, exc: ApiError) -> JSONResponse:
+        return _error(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(SessionError)
+    async def session_error(_request: Request, exc: SessionError) -> JSONResponse:
+        return _error(422, "invalid_input", str(exc))
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        first = exc.errors()[0] if exc.errors() else {}
+        loc = ".".join(str(p) for p in first.get("loc", ()) if p != "body")
+        message = first.get("msg", "invalid request")
+        return _error(422, "invalid_input", f"{loc}: {message}" if loc else message)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_request: Request, exc: HTTPException) -> JSONResponse:
+        if exc.status_code == 404:
+            return _error(404, "not_found", "not found")
+        return _error(exc.status_code, "invalid_input", str(exc.detail))
+
+    @app.exception_handler(Exception)
+    async def internal(_request: Request, exc: Exception) -> JSONResponse:
+        logger.error("unhandled error type=%s", type(exc).__name__, exc_info=exc)
+        return _error(500, "internal", "internal server error")
+
+
+def _install_static(app: FastAPI, dist: Path) -> None:
+    """Serve the web build with SPA fallback; ``/api`` misses stay JSON 404s."""
+    root = dist.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def static(path: str) -> FileResponse:
+        if path == "api" or path.startswith("api/"):
+            raise _not_found("route")
+        index = root / "index.html"
+        if not index.is_file():
+            raise _not_found("web build")
+        target = (root / path).resolve()
+        if path and target.is_relative_to(root) and target.is_file():
+            return FileResponse(target)
+        return FileResponse(index)
+
+
+def create_app(
+    data_dir: Path | None = None,
+    *,
+    agent_factory: AgentFactory | None = None,
+    web_dist: Path | None = None,
+) -> FastAPI:
+    """Build the API app; its lifespan opens and closes the runtime.
+
+    Args:
+        data_dir: Runtime data directory (default :func:`default_data_dir`).
+        agent_factory: Builds SDK agents; tests pass a scripted one.
+        web_dist: Web build to serve (default :func:`default_web_dist`).
+
+    Returns:
+        The FastAPI application.
+    """
+    data_dir = data_dir or default_data_dir()
+
+    @contextlib.asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        rt = await Runtime.open(
+            data_dir, agent_factory=agent_factory or default_agent_factory
+        )
+        app.state.runtime = rt
+        sweeper = asyncio.create_task(_retention_loop(rt))
+        try:
+            yield
+        finally:
+            sweeper.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sweeper
+            await rt.close()
+
+    app = FastAPI(title="TinyCUA", version="0.2.0b0", lifespan=lifespan)
+    _install_errors(app)
+    for router in (config, sessions, agents):
+        app.include_router(router)
+    _install_static(app, web_dist or default_web_dist())
+    return app
