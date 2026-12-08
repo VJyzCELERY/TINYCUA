@@ -159,6 +159,8 @@ export interface WorkerWork {
   status: AgentStatus
   goal: string | null
   goal_version: number | null
+  /** One or two sentences; task-focused agents see this instead of the full goal. */
+  goal_summary: string | null
   tasks: WorkTask[]
   facts: WorkFact[]
 }

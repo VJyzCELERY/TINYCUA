@@ -31,6 +31,7 @@ const work: WorkerWork[] = [
     status: 'running',
     goal: 'objective: **find** the port',
     goal_version: 2,
+    goal_summary: 'Find the port the app listens on.',
     tasks: [
       { id: 1, parent_id: null, title: 'Search config', description: '', status: 'in_progress', result: '' },
       { id: 2, parent_id: 1, title: 'Grep toml', description: 'look in app.toml', status: 'done', result: 'port is 8080' },
@@ -57,7 +58,6 @@ test('renders each worker goal, nested task tree and facts', async () => {
   render(<TasksPanel sessionId="s1" state={state()} selectedId={null} onSelect={vi.fn()} />)
   expect((await screen.findByText('find')).tagName).toBe('STRONG')
   expect(fetch).toHaveBeenCalledWith('/api/sessions/s1/work', { method: 'GET' })
-  expect(screen.getByText('Goal v2')).toBeInTheDocument()
   const parent = screen.getByText('Search config').closest('li') as HTMLElement
   expect(within(parent).getByText('in progress')).toBeInTheDocument()
   expect(within(parent).getByText('#1')).toBeInTheDocument()
@@ -68,6 +68,20 @@ test('renders each worker goal, nested task tree and facts', async () => {
   const fact = screen.getByText('Port is 8080').closest('li') as HTMLElement
   expect(within(fact).getByText(/app\.toml/)).toBeInTheDocument()
   expect(within(fact).getByText(/task_executor/)).toBeInTheDocument()
+})
+
+test('shows the goal summary collapsed and the full goal when expanded', async () => {
+  // Condition: a worker with goal v2 and its summary.
+  // Expected: the collapsed line reads "Goal v2 — <summary>"; the details
+  // start closed and open on click, holding the full goal.
+  stubWork()
+  render(<TasksPanel sessionId="s1" state={state()} selectedId={null} onSelect={vi.fn()} />)
+  const line = await screen.findByText('Goal v2 — Find the port the app listens on.')
+  const details = line.closest('details') as HTMLDetailsElement
+  expect(details.open).toBe(false)
+  fireEvent.click(line)
+  expect(details.open).toBe(true)
+  expect(within(details).getByText('find').tagName).toBe('STRONG')
 })
 
 test('clicking a worker selects it for the trace', async () => {

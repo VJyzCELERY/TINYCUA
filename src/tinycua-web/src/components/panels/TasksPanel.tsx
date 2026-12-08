@@ -97,8 +97,10 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
             <StatusBadge status={worker.status} />
           </div>
           {worker.goal ? (
-            <details open>
-              <summary className="cursor-pointer text-xs font-semibold text-neutral-500">Goal v{worker.goal_version}</summary>
+            <details className="group">
+              <summary className="cursor-pointer truncate text-xs font-semibold text-neutral-500 group-open:whitespace-normal">
+                {`Goal v${worker.goal_version}${worker.goal_summary ? ` — ${worker.goal_summary}` : ''}`}
+              </summary>
               <Markdown text={worker.goal} />
             </details>
           ) : (
