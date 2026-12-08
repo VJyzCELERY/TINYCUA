@@ -232,8 +232,8 @@ async def test_pause_holds_and_resume_releases_worker(runtime, script, conductor
 async def test_steer_and_cancel_worker(runtime, script, conductor):
     """Condition: main steers a running worker, then cancels it.
 
-    Expected: the steer reaches the digester; cancel ends it as cancelled and
-    no report turn follows.
+    Expected: the steer reaches the digester; cancel ends it as cancelled,
+    publishes worker.finished cancelled once, and no report turn follows.
     """
     sid = runtime["session"]["id"]
     script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
@@ -255,3 +255,182 @@ async def test_steer_and_cancel_worker(runtime, script, conductor):
     assert (await runtime["host"].get(await conductor.main_id(sid)))[
         "result"
     ] == "cancelled"
+    events = await runtime["bus"].replay(sid)
+    finished = [e["payload"] for e in events if e["type"] == "worker.finished"]
+    assert [(p["worker_id"], p["status"]) for p in finished] == [(wid, "cancelled")]
+
+
+OPEN = ("pending", "running", "paused", "interrupted")
+
+
+async def _restarted_worker(runtime, script, conductor):
+    """A worker and one subagent left ``interrupted`` (held) as after a restart."""
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.queue["main"] = [
+        [_call("start_worker", goal=GOAL), {"content": "s"}],
+        [{"content": "reported"}],
+    ]
+    await conductor.send(sid, "go")
+    await conductor.drain()
+    [worker] = await _workers(runtime)
+    wid = worker["id"]
+    orphan = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    for aid in (wid, orphan):
+        await host.set_status(aid, "interrupted")
+        await host.pause(aid, hold=True)
+    return sid, wid, orphan
+
+
+async def _open_agents(host, sid):
+    rows = await host.list(sid)
+    return [r["id"] for r in rows if r["status"] in OPEN or host.live(r["id"])]
+
+
+async def _main_text(runtime, conductor, sid):
+    main = await conductor.main_id(sid)
+    return str(await runtime["host"].messages(main))
+
+
+async def test_resume_worker_continues_interrupted_worker(runtime, script, conductor):
+    """Condition: main resumes a worker a restart left interrupted, no message.
+
+    Expected: the Digester runs again with the default message, its orphaned
+    subagent is cancelled, and a report turn follows.
+    """
+    sid, wid, orphan = await _restarted_worker(runtime, script, conductor)
+    script.turns["digester"] = [{"content": "finished after restart"}]
+    script.queue["main"] = [
+        [_call("resume_worker", worker_id=wid), {"content": "resuming"}],
+        [{"content": "it is done"}],
+    ]
+
+    await conductor.send(sid, "continue please")
+    await conductor.drain()
+
+    host = runtime["host"]
+    assert "Continue where you left off." in str(await host.messages(wid))
+    assert (await host.get(wid))["status"] == "done"
+    assert (await host.get(orphan))["status"] == "cancelled"
+    assert "finished after restart" in await _main_text(runtime, conductor, sid)
+    assert await _open_agents(host, sid) == []
+
+
+async def test_continue_worker_watches_for_the_report_turn(runtime, script, conductor):
+    """Condition: an interrupted worker is continued from outside main (API/UI).
+
+    Expected: the Digester gets the message and main receives its report.
+    """
+    sid, wid, _ = await _restarted_worker(runtime, script, conductor)
+    script.turns["digester"] = [{"content": "picked up again"}]
+    script.queue["main"] = [[{"content": "relayed"}]]
+
+    await conductor.continue_worker(sid, wid, "keep going")
+    await conductor.drain()
+
+    assert "keep going" in str(await runtime["host"].messages(wid))
+    assert "picked up again" in await _main_text(runtime, conductor, sid)
+
+
+async def test_cancel_worker_tool_cancels_restarted_tree(runtime, script, conductor):
+    """Condition: main cancels a worker a restart left interrupted.
+
+    Expected: the worker and its subagent end cancelled, nothing stays open,
+    and no report turn follows main's own cancel.
+    """
+    sid, wid, orphan = await _restarted_worker(runtime, script, conductor)
+    script.queue["main"] = [
+        [_call("cancel_worker", worker_id=wid), {"content": "cancelled it"}]
+    ]
+
+    await conductor.send(sid, "drop it")
+    await conductor.drain()
+
+    host = runtime["host"]
+    main = await conductor.main_id(sid)
+    assert "cancelled" in str((await _tool_results(host, main))[-1])
+    for aid in (wid, orphan):
+        assert (await host.get(aid))["status"] == "cancelled"
+    assert await _open_agents(host, sid) == []
+    assert (await host.get(main))["result"] == "cancelled it"
+
+
+async def test_user_cancel_of_running_worker_gets_report_turn(
+    runtime, script, conductor
+):
+    """Condition: a user (API/UI) cancels a running worker.
+
+    Expected: worker.finished says cancelled and main gets a report turn.
+    """
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [[_call("start_worker", goal=GOAL), {"content": "s"}]]
+    script.turns["digester"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    await conductor.send(sid, "go")
+    [worker] = await _workers(runtime)
+    script.queue["main"] = [[{"content": "the worker was cancelled"}]]
+
+    assert await conductor.cancel_worker(worker["id"], report=True) is True
+    await conductor.drain()
+
+    host = runtime["host"]
+    assert f"[worker {worker['id']} finished: cancelled]" in await _main_text(
+        runtime, conductor, sid
+    )
+    main = await conductor.main_id(sid)
+    assert (await host.get(main))["result"] == "the worker was cancelled"
+    assert await _open_agents(host, sid) == []
+
+
+async def test_status_marks_stale_workers_until_cleaned_up(runtime, script, conductor):
+    """Condition: list workers when one was left interrupted, then cancel it.
+
+    Expected: the interrupted worker is marked stale and a hint line follows;
+    after cancel_worker the mark and hint are gone.
+    """
+    sid, wid, _ = await _restarted_worker(runtime, script, conductor)
+    script.queue["main"] = [
+        [_call("list_workers"), {"content": "a"}],
+        [
+            _call("cancel_worker", worker_id=wid),
+            _call("list_workers"),
+            {"content": "b"},
+        ],
+    ]
+
+    await conductor.send(sid, "status?")
+    main = await conductor.main_id(sid)
+    stale = str((await _tool_results(runtime["host"], main))[-1])
+    await conductor.send(sid, "cancel it")
+    clean = str((await _tool_results(runtime["host"], main))[-1])
+
+    assert f"{wid} [interrupted, held, stale]" in stale
+    assert "Stale workers above" in stale
+    assert "resume_worker" in stale
+    assert "cancel_worker" in stale
+    assert f"{wid} [cancelled]" in clean
+    assert "stale" not in clean.lower()
+
+
+async def test_status_marks_ended_worker_with_open_subagents(
+    runtime, script, conductor
+):
+    """Condition: a finished worker still has an interrupted subagent.
+
+    Expected: it is marked as having dangling subagents, with the hint line;
+    a clean finished worker has no hint.
+    """
+    sid, wid, orphan = await _restarted_worker(runtime, script, conductor)
+    host = runtime["host"]
+    await host.set_status(wid, "done")
+    script.queue["main"] = [[_call("list_workers"), {"content": "a"}]]
+
+    await conductor.send(sid, "status?")
+    main = await conductor.main_id(sid)
+    text = str((await _tool_results(host, main))[-1])
+    await host.set_status(orphan, "done")
+    script.queue["main"] = [[_call("list_workers"), {"content": "a"}]]
+    await conductor.send(sid, "status?")
+    clean = str((await _tool_results(host, main))[-1])
+
+    assert "dangling subagents" in text
+    assert "Stale workers above" in text
+    assert "Stale workers above" not in clean

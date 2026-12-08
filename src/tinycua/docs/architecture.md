@@ -24,9 +24,9 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `Compactor` | `runtime/compaction.py` | Deterministic, no-LLM compaction in the style of VCC (see below). Installed as `host.view_builder`. |
 | Memory tools | `runtime/memory.py` | `recall`, `pin`, `mark` for every agent; transcript search over FTS5 (`messages_fts`). |
 | `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. |
-| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a `Workers:` status block, and runs a report turn when a worker ends. |
+| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a `Workers:` status block (stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
 | `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
-| `Workers` | `runtime/worker.py` | Starts and continues Digesters, builds every worker agent's spec (`spec_for`), runs delegations and appends the files each subagent changed to its result. |
+| `Workers` | `runtime/worker.py` | Starts, continues and cancels Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and appends the files each subagent changed to its result. |
 | `WorkStore` | `runtime/work.py` | Worker goal versions, facts and tasks, plus the tools that edit them. |
 | Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
 | Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
@@ -123,12 +123,20 @@ label ranges with `mark`.
    caller and every agent paused in step 1 resumes unless it was held in the
    meantime (by `pause_worker` or a UI/API pause).
 6. **Report turn.** When the Digester's loop ends, its last message is
-   published as `worker.finished` (`done`, or `failed` for any other end
-   state except cancellation). The Conductor then runs a main turn whose
-   input is `[worker <id> finished: <status>]` plus that message, so the
-   main agent can tell the user or ask the user a question the worker ended
-   with. A cancelled worker publishes nothing and gets no report turn.
-7. **Answer.** The user's answer reaches the worker through main's
+   published as `worker.finished` (`done`, `cancelled`, or `failed` for any
+   other end state). The Conductor then runs a main turn whose input is
+   `[worker <id> finished: <status>]` plus that message, so the main agent
+   can tell the user or ask the user a question the worker ended with. A
+   worker cancelled by main's own `cancel_worker` (or by a session delete)
+   gets no report turn; one cancelled through the API/UI does, if it was
+   running in this process.
+7. **Cancel.** Cancelling a worker (main's `cancel_worker`, or API `cancel`
+   on a Digester) cancels the Digester first, so it cannot react or start new
+   subagents, then every subagent of it that has not ended, live or stored,
+   and waits for them. A stored worker gets its `worker.finished` event at
+   that point. Nothing of the worker is left running, paused or
+   `interrupted`.
+8. **Answer.** The user's answer reaches the worker through main's
    `resume_worker(worker_id, message)`, which continues an ended Digester with
    the message in its own transcript.
 
@@ -146,7 +154,7 @@ numbered files in `tinycua/store/schema/` applied at startup through
 | `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`. |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
-| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `ended_at` | Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. |
+| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `ended_at` | Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, executor). |
 | `messages` | `agent_run_id`, `seq`, `role`, `content_json`, `text` | Full LLM-bound history per agent, unique per `(agent_run_id, seq)`. |
 | `messages_fts` | `text` | FTS5 index kept in sync by triggers; used by `recall` and `search_transcripts`. |
 | `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only; SSE replay source. |
@@ -193,7 +201,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `run.steered` | `{"content"}` | a steer message was added to the run |
 | `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
-| `worker.finished` | `{"worker_id", "status": "done" \| "failed", "summary"}` | Digester loop ended (not on cancel) |
+| `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Digester loop ended, or a stored worker was cancelled |
 | `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is `null` | each stored capture |
 
 ## Restart recovery
@@ -206,11 +214,17 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 - The main agent simply starts again on the next user message, with its
   stored history.
 - An interrupted worker is continued by the main agent's
-  `resume_worker(worker_id, message)`: there is no live run to release, so
-  the Digester is started again with the message on top of its stored
-  transcript. Its subagents left `interrupted` are first marked `cancelled`
-  (their delegating tool call died with the old process); the Digester
-  delegates again if it still needs the work.
-- An API/UI `resume` on an interrupted agent only clears its hold; it does
-  not start a run.
+  `resume_worker(worker_id, message?)` or an API/UI `resume` on the
+  Digester (`Conductor.continue_worker`): there is no live run to release,
+  so the Digester is started again with the message (default "Continue
+  where you left off.") on top of its stored transcript, and its report
+  turn follows when it ends. Its subagents left `interrupted` are first
+  marked `cancelled` (their delegating tool call died with the old
+  process); the Digester delegates again if it still needs the work.
+- An API/UI `resume` on an interrupted subagent returns `409 conflict`: it
+  cannot run on its own; resuming its worker delegates again. On an
+  interrupted main agent it only clears the hold; main starts again on the
+  next user message.
+- Until then, stale workers are marked in main's `Workers:` block so it can
+  ask the user to resume or cancel them.
 - Virtual displays do not survive a restart; a new one starts on first use.

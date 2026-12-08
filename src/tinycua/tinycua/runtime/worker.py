@@ -25,7 +25,7 @@ from typing import Any
 from tinycua_sdk import Tool, tool
 
 from tinycua.roles import ROLES, RoleContext, RoleError, build_spec, sandbox_upper
-from tinycua.runtime.agents import AgentHost, AgentSpec, new_agent_id
+from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec, new_agent_id
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.work import (
     WorkStore,
@@ -132,11 +132,56 @@ class Workers:
         """Wait for the current Digester run and return its published outcome.
 
         Returns:
-            ``{worker_id, status, summary}``, or ``None`` when the
-            run was cancelled or no run was started in this process.
+            ``{worker_id, status, summary}``, or ``None`` when no run was
+            started in this process.
         """
         watcher = self._watchers.get(worker_id)
         return None if watcher is None else await watcher
+
+    async def cancel_worker(self, worker_id: str) -> bool:
+        """Cancel a worker's whole tree, live or not.
+
+        The Digester is cancelled and waited for first, so it cannot react to
+        its subagents' cancellation or start new ones; then every subagent
+        that has not ended. A Digester that was not running in this process
+        gets its ``worker.finished`` (``cancelled``) event here; a running one
+        gets it from its watcher.
+
+        Returns:
+            Whether anything was cancelled.
+        """
+        row = await self.host.get(worker_id)
+        running = self.host.live(worker_id) is not None
+        ended = row["status"] in TERMINAL and not running
+        watcher = self._watchers.get(worker_id) if running else None
+        if watcher is not None and watcher.done():
+            watcher = None  # left from an earlier run (e.g. an ask_agent restart)
+        if not ended:
+            await self.host.cancel(worker_id)
+            await self.host.wait(worker_id)
+        cancelled = await self._cancel_subagents(row)
+        if ended:
+            return cancelled
+        if watcher is not None:
+            await watcher
+        else:
+            await self._publish(worker_id)
+        return True
+
+    async def _cancel_subagents(self, worker: dict[str, Any]) -> bool:
+        """Cancel and wait for the worker's subagents that have not ended."""
+        wid = worker["id"]
+        ids = [
+            a["id"]
+            for a in await self.host.list(worker["session_id"])
+            if a["worker_id"] == wid
+            and a["id"] != wid
+            and (a["status"] not in TERMINAL or self.host.live(a["id"]))
+        ]
+        for aid in ids:
+            await self.host.cancel(aid)
+            await self.host.wait(aid)
+        return bool(ids)
 
     async def spec_for(self, agent_id: str) -> AgentSpec:
         """Rebuild the ``AgentSpec`` of an existing agent from its row.
@@ -170,13 +215,21 @@ class Workers:
         (a question in it is for the user, relayed by the main agent).
         """
         await self.host.wait(wid)
+        return await self._publish(wid)
+
+    async def _publish(self, wid: str) -> dict[str, Any]:
+        """Publish the ended Digester's ``worker.finished`` event.
+
+        Returns:
+            ``{worker_id, status, summary}``; status is ``done``,
+            ``cancelled`` or ``failed`` (any other end state).
+        """
         row = await self.host.get(wid)
-        if row["status"] == "cancelled":
-            return None
+        status = row["status"] if row["status"] in ("done", "cancelled") else "failed"
         outcome = {
             "worker_id": wid,
-            "status": "done" if row["status"] == "done" else "failed",
-            "summary": row["result"] or row["error"] or "",
+            "status": status,
+            "summary": row["result"] or row["error"] or status,
         }
         await self.host.bus.publish(
             row["session_id"], "worker.finished", outcome, agent_run_id=wid

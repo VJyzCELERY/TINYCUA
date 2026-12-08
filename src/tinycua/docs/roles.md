@@ -67,14 +67,22 @@ It uses the LLM gate's priority lane.
   relay worker results and questions to the user.
 - **Worker tools** (`runtime/conductor.py`): `start_worker(goal)`,
   `list_workers()`, `pause_worker(worker_id)` (hold),
-  `resume_worker(worker_id, message?)` (release a held worker, or continue
-  an ended one with a message), `steer_worker(worker_id, message)` (queue
-  instructions for a running worker), `cancel_worker(worker_id)` (the worker
-  and its live subagents). They only act on workers this main agent started.
+  `resume_worker(worker_id, message?)` (release a held worker, continue
+  one a restart left `interrupted` (default message "Continue where you
+  left off."), or continue an ended one with a message),
+  `steer_worker(worker_id, message)` (queue instructions for a running
+  worker), `cancel_worker(worker_id)` (the worker and every subagent of it
+  that has not ended, running or not, also after a restart). They only act
+  on workers this main agent started.
 - **Context:** its system prompt ends with a `Workers:` list (id, status,
-  held, title), rebuilt every turn.
-- **Last message:** the chat reply. After a worker ends, main gets a report
-  turn with `[worker <id> finished: <status>]` and the Digester's last
+  held, title), rebuilt every turn; `list_workers` returns the same text.
+  A worker that is not running in this process but has not ended (for
+  example `interrupted` by a restart) is marked `stale`; an ended worker
+  with subagents that have not ended is marked `dangling subagents`. When
+  any is marked, a last line asks main to ask the user and then
+  `resume_worker` or `cancel_worker`. Nothing is cleaned up automatically.
+- **Last message:** the chat reply. After a worker ends (except when main
+  cancelled it itself), main gets a report turn with `[worker <id> finished: <status>]` and the Digester's last
   message; its reply should state the result in plain words or ask the
   user the worker's question.
 

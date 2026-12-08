@@ -1,5 +1,7 @@
 """Tests for the Digester worker loop and its delegation tools (runtime/worker.py)."""
 
+import asyncio
+
 import pytest
 
 from tinycua.roles import RoleContext, RoleError
@@ -349,7 +351,72 @@ async def test_agent_rows_record_their_sandbox_dir(runtime, workers, script, tmp
     assert executor["sandbox_dir"] is None
     events = await runtime["bus"].replay(sid)
     created = next(
-        e for e in events
+        e
+        for e in events
         if e["type"] == "agent.created" and e["agent_run_id"] == finder["id"]
     )
     assert created["payload"]["sandbox_dir"] == finder["sandbox_dir"]
+
+
+async def _open_agents(host, sid):
+    """Agents left running, paused or interrupted, or still live."""
+    return [
+        r["id"]
+        for r in await host.list(sid)
+        if r["status"] in ("pending", "running", "paused", "interrupted")
+        or host.live(r["id"])
+    ]
+
+
+async def test_cancel_worker_cancels_live_subagent_and_digester(
+    runtime, workers, script
+):
+    """Condition: the worker is waiting on a slow FactFinder when it is cancelled.
+
+    Expected: the FactFinder and the Digester both end ``cancelled``, nothing
+    of the session stays live or open, and one ``worker.finished`` event says
+    ``cancelled``.
+    """
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["fact_finder"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    script.turns["digester"] = [_call("find_facts", questions=["q?"])]
+    main = await host.create(sid, "main")
+    wid = await workers.start_worker(sid, GOAL, main)
+    while not await _children(host, sid, wid, "fact_finder"):
+        await asyncio.sleep(0.01)
+
+    assert await workers.cancel_worker(wid) is True
+
+    (finder,) = await _children(host, sid, wid, "fact_finder")
+    assert finder["status"] == "cancelled"
+    assert (await host.get(wid))["status"] == "cancelled"
+    assert await _open_agents(host, sid) == [main]  # main was only created
+    (event,) = await _finished_events(runtime)
+    assert event["payload"]["status"] == "cancelled"
+    assert event["payload"]["summary"]
+
+
+async def test_cancel_worker_marks_stopped_tree_cancelled(runtime, workers, script):
+    """Condition: after a restart the worker and one subagent are interrupted.
+
+    Expected: both become ``cancelled`` (a finished subagent keeps its status),
+    one ``worker.finished`` cancelled event; cancelling again does nothing.
+    """
+    _, wid, _ = await _start(runtime, workers, script)
+    host, sid = runtime["host"], runtime["session"]["id"]
+    orphan = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    done = await host.create(sid, "reviewer", parent_id=wid, worker_id=wid)
+    await host.set_status(done, "done")
+    for aid in (wid, orphan):
+        await host.set_status(aid, "interrupted")
+    before = len(await _finished_events(runtime))
+
+    assert await workers.cancel_worker(wid) is True
+    assert await workers.cancel_worker(wid) is False
+
+    statuses = [(await host.get(a))["status"] for a in (wid, orphan, done)]
+    assert statuses == ["cancelled", "cancelled", "done"]
+    events = (await _finished_events(runtime))[before:]
+    assert [e["payload"] for e in events] == [
+        {"worker_id": wid, "status": "cancelled", "summary": "cancelled"}
+    ]

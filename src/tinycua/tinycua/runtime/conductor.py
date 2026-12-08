@@ -22,7 +22,7 @@ from typing import Any
 from tinycua_sdk import Tool, tool
 
 from tinycua.roles import build_spec
-from tinycua.runtime.agents import AgentHost, AgentSpec
+from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec
 from tinycua.runtime.control import SessionControl
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.worker import Workers
@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 
 _WORKER = "digester"
 _NOT_YOURS = "error: no worker {} of yours; use list_workers"
+CONTINUE_MESSAGE = "Continue where you left off."
+_STALE_HINT = (
+    "Stale workers above: ask the user, then resume_worker(worker_id, message)"
+    " or cancel_worker(worker_id) to clean up."
+)
 
 
 def _user(text: str) -> dict[str, str]:
@@ -61,6 +66,7 @@ class Conductor:
         self.host, self.workers, self.control = host, workers, control
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task[None]] = set()
+        self._report_cancel: set[str] = set()
 
     async def main_id(self, session_id: str) -> str:
         """Return the session's main agent id, creating the agent if needed."""
@@ -91,6 +97,38 @@ class Conductor:
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
+    async def continue_worker(
+        self, session_id: str, worker_id: str, message: str | None = None
+    ) -> None:
+        """Run a stopped worker's Digester again and report when it ends.
+
+        Args:
+            session_id: Session of the worker.
+            worker_id: Worker (Digester) that is not running.
+            message: New user message; defaults to ``CONTINUE_MESSAGE``.
+
+        Raises:
+            RuntimeError: If the Digester is still running.
+            RoleError: If the Digester cannot be built (sandbox unavailable).
+        """
+        await self.workers.continue_worker(worker_id, message or CONTINUE_MESSAGE)
+        self._watch(session_id, worker_id)
+
+    async def cancel_worker(self, worker_id: str, *, report: bool = False) -> bool:
+        """Cancel a worker's whole tree (see ``Workers.cancel_worker``).
+
+        Args:
+            worker_id: Worker to cancel.
+            report: Run a report turn when a running worker ends cancelled
+                (a user/UI cancel); main's own ``cancel_worker`` passes False.
+
+        Returns:
+            Whether anything was cancelled.
+        """
+        if report and self.host.live(worker_id) is not None:
+            self._report_cancel.add(worker_id)
+        return await self.workers.cancel_worker(worker_id)
+
     def _lock(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())
 
@@ -120,16 +158,35 @@ class Conductor:
         rows = await self.host.list(session_id)
         return [r for r in rows if r["role"] == _WORKER and r["parent_id"] == mid]
 
-    async def _status(self, session_id: str, mid: str) -> str:
-        """Summarize the main agent's workers (id, status, hold, title)."""
-        rows = await self._workers_of(session_id, mid)
-        if not rows:
-            return "Workers: none"
-        lines = [
-            f"- {r['id']} [{r['status']}{', held' if r['hold'] else ''}] {r['title']}"
+    def _stale_mark(self, worker: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+        """Mark a worker nothing will finish, or an ended one with open subagents."""
+        if worker["status"] not in TERMINAL:
+            return "" if self.host.live(worker["id"]) else ", stale"
+        open_subagents = any(
+            r["worker_id"] == worker["id"]
+            and r["id"] != worker["id"]
+            and r["status"] not in TERMINAL
             for r in rows
-        ]
-        return "Workers:\n" + "\n".join(lines)
+        )
+        return ", dangling subagents" if open_subagents else ""
+
+    async def _status(self, session_id: str, mid: str) -> str:
+        """Summarize main's workers (id, status, hold, stale mark, title).
+
+        A final hint line tells main how to clean up stale workers.
+        """
+        rows = await self.host.list(session_id)
+        lines, stale = [], False
+        for r in rows:
+            if r["role"] != _WORKER or r["parent_id"] != mid:
+                continue
+            held = ", held" if r["hold"] and r["status"] not in TERMINAL else ""
+            mark = self._stale_mark(r, rows)
+            stale = stale or bool(mark)
+            lines.append(f"- {r['id']} [{r['status']}{held}{mark}] {r['title']}")
+        if not lines:
+            return "Workers: none"
+        return "Workers:\n" + "\n".join([*lines, *([_STALE_HINT] if stale else [])])
 
     def _watch(self, session_id: str, wid: str) -> None:
         """Run a report turn for the main agent when the worker finishes."""
@@ -140,7 +197,9 @@ class Conductor:
     async def _report(self, session_id: str, wid: str) -> None:
         try:
             outcome = await self.workers.wait(wid)
-            if outcome is None:
+            reported = wid in self._report_cancel
+            self._report_cancel.discard(wid)
+            if outcome is None or (outcome["status"] == "cancelled" and not reported):
                 return
             async with self._lock(session_id):
                 await self._turn(session_id, _report_text(outcome))
@@ -201,10 +260,9 @@ class Conductor:
 
         if await self._for_tree(session_id, wid, release):
             return f"worker {wid} resumed"
-        if not message:
+        if not message and (await self.host.get(wid))["status"] in TERMINAL:
             return f"error: worker {wid} has ended; give a message"
-        await self.workers.continue_worker(wid, message)
-        self._watch(session_id, wid)
+        await self.continue_worker(session_id, wid, message)
         return f"worker {wid} continued"
 
     async def _steer(self, session_id: str, mid: str, wid: str, message: str) -> str:
@@ -217,8 +275,8 @@ class Conductor:
     async def _cancel(self, session_id: str, mid: str, wid: str) -> str:
         if error := await self._not_yours(session_id, mid, wid):
             return error
-        if not await self._for_tree(session_id, wid, self.host.cancel):
-            return f"error: worker {wid} is not running"
+        if not await self.cancel_worker(wid):
+            return f"error: worker {wid} has already ended"
         return f"worker {wid} cancelled"
 
     def _worker_tools(self, session_id: str, mid: str) -> list[Tool]:
@@ -249,7 +307,7 @@ class Conductor:
 
         @tool(name="resume_worker")
         async def resume_worker(worker_id: str, message: str | None = None) -> str:
-            """Resume a held worker, or continue an ended one with a message.
+            """Resume a held or interrupted worker, or continue an ended one.
 
             Args:
                 worker_id: Worker to resume.
@@ -269,7 +327,7 @@ class Conductor:
 
         @tool(name="cancel_worker")
         async def cancel_worker(worker_id: str) -> str:
-            """Stop a worker and all its subagents.
+            """Stop a worker and all its subagents, also after a restart.
 
             Args:
                 worker_id: Worker to cancel.

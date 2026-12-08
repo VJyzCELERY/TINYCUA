@@ -31,6 +31,9 @@ ToolGuard = Callable[[RunContext, dict[str, Any]], Awaitable[Any | None]]
 ViewBuilder = Callable[[str, list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
 AgentFactory = Callable[["AgentSpec", LanguageModel], Agent]
 
+TERMINAL = frozenset({"done", "failed", "cancelled"})
+"""Agent statuses after which nothing runs the agent again on its own."""
+
 _RESULT_PREVIEW = 4000
 _SAFETY_STOPS = ("no_progress", "max_iterations")
 
@@ -290,13 +293,15 @@ class AgentHost:
             max_iterations=spec.max_iterations,
         )
         await hooks.persist(agent_run_id, run.messages)
-        self._runs[agent_run_id] = run
-        self._done[agent_run_id] = asyncio.Event()
         await self.db.execute(
             "UPDATE agent_runs SET hold = 0, result = NULL, error = NULL,"
             " ended_at = NULL WHERE id = ?",
             (agent_run_id,),
         )
+        # No await from registering to starting: a caller cancelled meanwhile
+        # must never leave a registered run that never starts (wait would hang).
+        self._runs[agent_run_id] = run
+        self._done[agent_run_id] = asyncio.Event()
         run.start()
         return run
 
