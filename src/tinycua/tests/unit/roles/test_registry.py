@@ -13,6 +13,7 @@ from tinycua.roles import ROLES, RoleContext, RoleError, build_spec
 from tinycua.runtime.approvals import Approvals
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.sessions import Sessions
+from tinycua.tools.python import PYTHON_HINT
 
 SUBAGENT_TOOLS = {
     "read",
@@ -235,6 +236,18 @@ async def test_task_executor_bash_records_snapshot_diff(make_ctx, session, tmp_p
     assert result["files_changed"] == 1
     rows = await ctx.changes.list(session["id"])
     assert [(r["path"], r["agent_run_id"]) for r in rows] == [("made.txt", "exec-2")]
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+@pytest.mark.parametrize("role", ["task_executor", "task_analyzer"])
+async def test_bash_runs_on_managed_python(make_ctx, ready_python, role):
+    """Condition: a real-write and a sandboxed role's bash runs python3.
+    Expected: both resolve TinyCUA's interpreter; the description says so."""
+    spec = build_spec(make_ctx(python=ready_python), role, f"{role}-1")
+    bash = next(t for t in spec.tools if t.name == "bash")
+    result = await bash.invoke(command="python3 -c 'import sys; print(sys.executable)'")
+    assert result["output"].strip() == str(ready_python.bin_dir / "python3")
+    assert PYTHON_HINT in bash.description
 
 
 def test_sandboxed_role_unavailable_when_probe_failed(make_ctx):

@@ -38,6 +38,7 @@ from tinycua.runtime.sessions import Sessions
 from tinycua.runtime.work import WorkStore
 from tinycua.runtime.worker import Workers
 from tinycua.store.db import Database
+from tinycua.tools.python import ManagedPython
 from tinycua.tools.shell import probe_sandbox
 
 DEFAULT_MAX_CONTEXT = 131072
@@ -49,6 +50,8 @@ class Runtime:
 
     Attributes:
         sandbox_unavailable: Why sandboxed roles cannot run, or ``None``.
+        python: TinyCUA's agent interpreter (installing in the background;
+            ``python.status`` says whether agents got it).
     """
 
     data_dir: Path
@@ -65,6 +68,7 @@ class Runtime:
     sandbox_unavailable: str | None
     displays: DisplayManager
     frames: FrameStore
+    python: ManagedPython
 
     @classmethod
     async def open(
@@ -73,7 +77,8 @@ class Runtime:
         """Open (creating if needed) the runtime stored in ``data_dir``.
 
         Agents left active by a previous process become ``interrupted`` (held)
-        and pending approvals are denied.
+        and pending approvals are denied. The managed agent Python starts
+        installing in the background.
 
         Args:
             data_dir: Directory holding the database, blobs and sandboxes.
@@ -100,6 +105,8 @@ class Runtime:
         await host.recover()
         await approvals.recover()
         control = SessionControl(host)
+        python = ManagedPython(data_dir)
+        python.start()
         rt = cls(
             data_dir=data_dir,
             db=db,
@@ -113,8 +120,9 @@ class Runtime:
             control=control,
             conductor=None,  # type: ignore[arg-type]
             sandbox_unavailable=await probe_sandbox(data_dir / "probe"),
-            displays=DisplayManager(data_dir),
+            displays=DisplayManager(data_dir, python=python),
             frames=FrameStore(data_dir, bus),
+            python=python,
         )
         rt.workers = Workers(host, rt.context, WorkStore(db))
         rt.conductor = Conductor(host, rt.workers, control)
@@ -134,6 +142,7 @@ class Runtime:
             sandbox_unavailable=self.sandbox_unavailable,
             displays=self.displays,
             frames=self.frames,
+            python=self.python,
         )
 
     async def apply_settings(self) -> None:
@@ -148,6 +157,7 @@ class Runtime:
         )
 
     async def close(self) -> None:
-        """Stop every virtual display and close the database."""
+        """Stop every virtual display and a running install; close the database."""
         self.displays.stop_all()
+        await self.python.close()
         await self.db.close()

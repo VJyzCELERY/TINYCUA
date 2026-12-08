@@ -30,6 +30,7 @@ from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.memory import memory_tools
 from tinycua.store.db import Database
 from tinycua.tools.files import file_tools
+from tinycua.tools.python import PYTHON_HINT, ManagedPython
 from tinycua.tools.results import OutputStore, read_output_tool
 from tinycua.tools.shell import bash_tool, run_command
 from tinycua.tools.web import web_tools
@@ -117,6 +118,7 @@ class RoleContext:
         displays: Virtual display manager; without it (or ``frames``) no
             screen tools are built.
         frames: Store for captured screen frames.
+        python: TinyCUA's interpreter for ``bash`` (inherited ``PATH`` without).
     """
 
     db: Database
@@ -129,6 +131,7 @@ class RoleContext:
     sandbox_unavailable: str | None = None
     displays: DisplayManager | None = None
     frames: FrameStore | None = None
+    python: ManagedPython | None = None
 
 
 @dataclass
@@ -141,7 +144,7 @@ class _Parts:
 
 def _bash(p: _Parts) -> list[Tool]:
     if p.ws.sandboxed:
-        return [bash_tool(p.ws, p.store)]
+        return [bash_tool(p.ws, p.store, p.ctx.python)]
     return [_recorded_bash(p)]
 
 
@@ -235,10 +238,11 @@ def _recorded_bash(p: _Parts) -> Tool:
             timeout: Seconds before it is killed (max 600).
         """
         before = changes.snapshot(p.ws.root)
-        result = await run_command(p.ws, command, timeout, p.store)
+        result = await run_command(p.ws, command, timeout, p.store, python=p.ctx.python)
         result["files_changed"] = await changes.record_snapshot_diff(
             session_id, p.aid, p.ws.root, before
         )
         return result
 
+    bash.description = f"{bash.description} {PYTHON_HINT}"
     return bash
