@@ -187,10 +187,15 @@ def build_spec(
     )
 
 
+def sandbox_upper(ctx: RoleContext, agent_run_id: str) -> Path:
+    """Return the sandbox upper directory of a sandboxed agent."""
+    return ctx.data_dir / "sandboxes" / agent_run_id / "upper"
+
+
 def _workspace(ctx: RoleContext, role: Role, aid: str) -> Workspace:
     root = Path(ctx.session["workdir"])
     if role.sandboxed:
-        return Workspace(root, upper=ctx.data_dir / "sandboxes" / aid / "upper")
+        return Workspace(root, upper=sandbox_upper(ctx, aid))
     return Workspace(root, on_change=ctx.changes.hook(ctx.session["id"], aid))
 
 

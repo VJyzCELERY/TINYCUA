@@ -3,7 +3,8 @@
 A user message interrupt-pauses the session's workers, runs one main-agent
 turn, then auto-resumes them. The main agent controls the workers it started
 through tools. When a worker finishes, a follow-up main turn receives its
-report so the main agent can answer the user (or ask the worker's question).
+report (its Digester's last message) so the main agent can answer the user,
+or ask the user a question the worker ended with.
 
 Example:
     >>> conductor = Conductor(host, workers, SessionControl(host))
@@ -38,13 +39,10 @@ def _user(text: str) -> dict[str, str]:
 
 def _report_text(outcome: dict[str, Any]) -> str:
     """Render a worker outcome as the main agent's follow-up message."""
-    text = (
+    return (
         f"[worker {outcome['worker_id']} finished: {outcome['status']}]\n"
         f"{outcome['summary']}"
     )
-    if outcome.get("question"):
-        text += f"\nQuestion for the user: {outcome['question']}"
-    return text
 
 
 class Conductor:

@@ -129,7 +129,7 @@ async def test_execute_task_chains_executor_then_reviewer(
     """Condition: digester executes an existing task; executor writes a file.
 
     Expected: task in_progress, reviewer brief holds goal, task, executor report
-    and changed file; result has both answers and ids.
+    and the automatically listed changed file; result has both answers and ids.
     """
     store = WorkStore(runtime["db"])
     script.turns["executor"] = [
@@ -160,6 +160,28 @@ async def test_execute_task_chains_executor_then_reviewer(
     (result,) = await _tool_results(host, wid)
     for text in (executor["id"], reviewer["id"], "wrote loader.py", "APPROVED"):
         assert text in result
+    assert "files changed: loader.py" in brief
+    assert "files changed: loader.py" in result
+
+
+async def test_sandboxed_subagent_result_lists_sandbox_files(
+    runtime, workers, script, tmp_path
+):
+    """Condition: a fact finder writes a scratch file in its sandbox.
+
+    Expected: its delegated result lists that file as sandbox-only, and the
+    real workdir is unchanged.
+    """
+    script.turns["fact_finder"] = [
+        _call("write", path="notes.md", content="n\n"),
+        {"content": "found it"},
+    ]
+    _, wid, _ = await _start(
+        runtime, workers, script, _call("find_facts", questions=["Q?"])
+    )
+    (result,) = await _tool_results(runtime["host"], wid)
+    assert "files changed (sandbox only): notes.md" in result
+    assert not (tmp_path / "notes.md").exists()
 
 
 async def test_execute_task_unknown_task_returns_error(runtime, workers, script):
@@ -176,72 +198,8 @@ async def test_execute_task_unknown_task_returns_error(runtime, workers, script)
     assert await _children(host, runtime["session"]["id"], wid, "executor") == []
 
 
-async def test_finish_needs_input_publishes_question(runtime, workers, script):
-    """Condition: digester calls finish(needs_input) then stops.
-
-    Expected: one worker.finished event with status and question; row done with
-    the summary as result.
-    """
-    _, wid, outcome = await _start(
-        runtime,
-        workers,
-        script,
-        _call(
-            "finish", status="needs_input", summary="blocked", question="Which file?"
-        ),
-    )
-    (event,) = await _finished_events(runtime)
-    expected = {
-        "worker_id": wid,
-        "status": "needs_input",
-        "summary": "blocked",
-        "question": "Which file?",
-    }
-    assert event["payload"] == expected
-    assert outcome == expected
-    row = await runtime["host"].get(wid)
-    assert (row["status"], row["result"]) == ("done", "blocked")
-
-
-async def test_finish_failed_marks_row_failed(runtime, workers, script):
-    """Condition: digester calls finish(failed).
-
-    Expected: row failed with the summary; event status failed.
-    """
-    _, wid, _ = await _start(
-        runtime, workers, script, _call("finish", status="failed", summary="no access")
-    )
-    (event,) = await _finished_events(runtime)
-    assert (event["payload"]["status"], event["payload"]["summary"]) == (
-        "failed",
-        "no access",
-    )
-    row = await runtime["host"].get(wid)
-    assert (row["status"], row["result"]) == ("failed", "no access")
-
-
-@pytest.mark.parametrize(
-    "arguments",
-    [
-        {"status": "maybe", "summary": "x"},
-        {"status": "done", "summary": " "},
-        {"status": "needs_input", "summary": "x"},
-    ],
-)
-async def test_finish_rejects_invalid_arguments(runtime, workers, script, arguments):
-    """Condition: unknown status, blank summary, needs_input without question.
-
-    Expected: error text; the loop end is then treated as done.
-    """
-    _, wid, _ = await _start(runtime, workers, script, _call("finish", **arguments))
-    (result,) = await _tool_results(runtime["host"], wid)
-    assert result.startswith("error:")
-    (event,) = await _finished_events(runtime)
-    assert event["payload"]["status"] == "done"
-
-
-async def test_loop_end_without_finish_publishes_done(runtime, workers, script):
-    """Condition: digester just answers.
+async def test_final_message_is_the_worker_report(runtime, workers, script):
+    """Condition: the digester's loop ends with a plain answer (no report tool).
 
     Expected: worker.finished done with its final message as summary.
     """
@@ -251,7 +209,6 @@ async def test_loop_end_without_finish_publishes_done(runtime, workers, script):
         "worker_id": wid,
         "status": "done",
         "summary": "all done",
-        "question": None,
     }
     assert outcome == event["payload"]
 
@@ -285,13 +242,12 @@ ROLE_TOOLS = {
         "find_facts",
         "draft_tasks",
         "execute_task",
-        "finish",
     },
     "fact_finder": {"record_fact", "list_facts"},
     "executor": {"record_fact", "list_facts"},
-    "drafter": set(),
-    "assessor": set(),
-    "reviewer": set(),
+    "drafter": {"record_fact", "list_facts"},
+    "assessor": {"record_fact", "list_facts"},
+    "reviewer": {"record_fact", "list_facts"},
 }
 EXTRA = set().union(*ROLE_TOOLS.values())
 
@@ -300,13 +256,15 @@ EXTRA = set().union(*ROLE_TOOLS.values())
 async def test_spec_for_rebuilds_role_spec_with_worker_tools(runtime, workers, role):
     """Condition: an existing agent row of each worker role.
 
-    Expected: spec of that role with exactly its worker tools beyond role tools.
+    Expected: spec of that role with exactly its worker tools beyond role tools,
+    and no report tool.
     """
     host, sid = runtime["host"], runtime["session"]["id"]
     aid = await host.create(sid, role, worker_id="digester-w1")
     spec = await workers.spec_for(aid)
     assert spec.role == role
     assert {t.name for t in spec.tools} & EXTRA == ROLE_TOOLS[role]
+    assert "finish" not in {t.name for t in spec.tools}
 
 
 async def test_start_worker_rejects_blank_goal_and_unbuildable_digester(

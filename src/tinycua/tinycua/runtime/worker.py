@@ -2,11 +2,12 @@
 
 A worker is one ``digester`` agent row whose ``worker_id`` is its own id. The
 Digester plans, delegates and judges through tools: ``find_facts`` (one
-FactFinder per question), ``draft_tasks`` (Drafter then Assessor),
-``execute_task`` (Executor then Reviewer) and ``finish``. Every subagent starts
-with only the worker's goal and its brief. When the Digester's loop ends, the
-recorded ``finish`` outcome (or its final message as ``done``) is stored on its
-row and published as a ``worker.finished`` event.
+FactFinder per question), ``draft_tasks`` (Drafter then Assessor) and
+``execute_task`` (Executor then Reviewer). Every subagent starts with only the
+worker's goal and its brief. There is no report tool: each agent's last
+message is its result, and the files it changed are appended automatically.
+When the Digester's loop ends, its last message is published as the worker's
+report in a ``worker.finished`` event.
 
 Example:
     >>> workers = Workers(host, contexts, WorkStore(db))
@@ -18,11 +19,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from tinycua_sdk import Tool, tool
 
-from tinycua.roles import RoleContext, RoleError, build_spec
+from tinycua.roles import ROLES, RoleContext, RoleError, build_spec, sandbox_upper
 from tinycua.runtime.agents import AgentHost, AgentSpec
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.work import (
@@ -32,12 +34,9 @@ from tinycua.runtime.work import (
     goal_tools,
     task_tools,
 )
+from tinycua.tools.workspace import Workspace
 
 ContextFor = Callable[[str], Awaitable[RoleContext]]
-
-FINISH_STATUSES = ("done", "needs_input", "failed")
-_FACT_ROLES = ("fact_finder", "executor")
-_STOP = "Finished ({status}). Stop now: reply with one short line, no tool calls."
 
 
 def _user(text: str) -> dict[str, str]:
@@ -56,7 +55,6 @@ class Workers:
             store: Goal, fact and task store.
         """
         self.host, self.contexts, self.store = host, contexts, store
-        self._outcomes: dict[str, dict[str, Any]] = {}
         self._watchers: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
 
     async def start_worker(self, session_id: str, goal: str, parent_id: str) -> str:
@@ -100,14 +98,13 @@ class Workers:
         """
         spec = await self.spec_for(worker_id)
         await self.host.start(worker_id, spec, [_user(message)])
-        self._outcomes.pop(worker_id, None)
         self._watchers[worker_id] = asyncio.create_task(self._watch(worker_id))
 
     async def wait(self, worker_id: str) -> dict[str, Any] | None:
         """Wait for the current Digester run and return its published outcome.
 
         Returns:
-            ``{worker_id, status, summary, question}``, or ``None`` when the
+            ``{worker_id, status, summary}``, or ``None`` when the
             run was cancelled or no run was started in this process.
         """
         watcher = self._watchers.get(worker_id)
@@ -134,30 +131,25 @@ class Workers:
                 ),
                 *self._delegation_tools(row["session_id"], wid),
             ]
-        elif role in _FACT_ROLES and wid:
+        elif wid:
             extra = fact_tools(self.store, wid, agent_id)
         return build_spec(ctx, role, agent_id, extra_tools=extra)
 
     async def _watch(self, wid: str) -> dict[str, Any] | None:
-        """After the Digester's loop ends, store and publish the worker outcome."""
+        """Publish the Digester's final message as the worker's report.
+
+        There is no report tool: the last assistant message is the summary
+        (a question in it is for the user, relayed by the main agent).
+        """
         await self.host.wait(wid)
         row = await self.host.get(wid)
-        outcome = self._outcomes.pop(wid, None)
-        if outcome is None:
-            if row["status"] == "cancelled":
-                return None
-            done = row["status"] == "done"
-            outcome = {
-                "worker_id": wid,
-                "status": "done" if done else "failed",
-                "summary": row["result"] or row["error"] or "",
-                "question": None,
-            }
-        else:
-            failed = outcome["status"] == "failed"
-            await self.host.finish(
-                wid, "failed" if failed else "done", outcome["summary"], None
-            )
+        if row["status"] == "cancelled":
+            return None
+        outcome = {
+            "worker_id": wid,
+            "status": "done" if row["status"] == "done" else "failed",
+            "summary": row["result"] or row["error"] or "",
+        }
         await self.host.bus.publish(
             row["session_id"], "worker.finished", outcome, agent_run_id=wid
         )
@@ -182,19 +174,38 @@ class Workers:
             return aid, f"error: {exc}"
         await self.host.start(aid, spec, [_user(brief_with_goal(goal, brief))])
         answer = await self.host.wait(aid)
-        if answer:
-            return aid, answer
-        row = await self.host.get(aid)
-        return aid, f"error: {role} {row['status']}: {row['error'] or 'no answer'}"
+        if not answer:
+            row = await self.host.get(aid)
+            answer = f"error: {role} {row['status']}: {row['error'] or 'no answer'}"
+        return aid, f"{answer}\n{await self._touched(session_id, role, aid)}"
 
-    async def _file_changes(self, session_id: str, aid: str) -> str:
-        """Return the paths an agent changed in the real workdir, or ``none``."""
-        rows = await self.host.db.fetch_all(
-            "SELECT DISTINCT path FROM file_changes WHERE session_id = ?"
-            " AND agent_run_id = ? ORDER BY path",
-            (session_id, aid),
+    async def _touched(self, session_id: str, role: str, aid: str) -> str:
+        """List the files an agent changed, so it need not report them itself.
+
+        Sandboxed agents: the files in their sandbox upper layer. Real-workdir
+        agents: their recorded ``file_changes`` rows.
+
+        Returns:
+            ``files changed: a, b`` (``(sandbox only)`` when sandboxed), with a
+            ``deleted:`` part for sandbox deletions, or ``files changed: none``.
+        """
+        if not ROLES[role].sandboxed:
+            rows = await self.host.db.fetch_all(
+                "SELECT DISTINCT path FROM file_changes WHERE session_id = ?"
+                " AND agent_run_id = ? ORDER BY path",
+                (session_id, aid),
+            )
+            paths = ", ".join(r["path"] for r in rows) or "none"
+            return f"files changed: {paths}"
+        ctx = await self.contexts(session_id)
+        upper = sandbox_upper(ctx, aid)
+        changes = Workspace(Path(ctx.session["workdir"]), upper=upper).sandbox_changes()
+        text = (
+            f"files changed (sandbox only): {', '.join(changes['changed']) or 'none'}"
         )
-        return ", ".join(r["path"] for r in rows) or "none"
+        if changes["deleted"]:
+            text += f"; deleted: {', '.join(changes['deleted'])}"
+        return text
 
     async def _task_text(self, wid: str, task_id: int) -> str:
         task = next(t for t in await self.store.list_tasks(wid) if t["id"] == task_id)
@@ -202,7 +213,7 @@ class Workers:
         return f"{text} - {task['description']}" if task["description"] else text
 
     def _delegation_tools(self, session_id: str, wid: str) -> list[Tool]:
-        """Build the Digester's delegation and ``finish`` tools for one worker."""
+        """Build the Digester's delegation tools for one worker."""
         run = self._delegate
 
         @tool(name="find_facts")
@@ -253,46 +264,13 @@ class Workers:
             executor, report = await run(
                 session_id, wid, "executor", f"Task {task}\n{instructions}"
             )
-            files = await self._file_changes(session_id, executor)
             review = (
                 f"Review the work on task {task}.\nInstructions: {instructions}\n\n"
-                f"Executor report:\n{report}\n\nFiles changed: {files}"
+                f"Executor's last message:\n{report}"
             )
             reviewer, verdict = await run(session_id, wid, "reviewer", review)
             return (
-                f"[{executor}] report:\n{report}\nfiles changed: {files}\n\n"
-                f"[{reviewer}] review:\n{verdict}"
+                f"[{executor}] executor:\n{report}\n\n[{reviewer}] reviewer:\n{verdict}"
             )
 
-        @tool(name="finish")
-        async def finish(status: str, summary: str, question: str | None = None) -> str:
-            """End the worker and report to the main agent.
-
-            Args:
-                status: done, needs_input or failed.
-                summary: What was done, or why it failed.
-                question: The one question for the user (needs_input only).
-            """
-            error = _finish_error(status, summary, question)
-            if error:
-                return error
-            self._outcomes[wid] = {
-                "worker_id": wid,
-                "status": status,
-                "summary": summary.strip(),
-                "question": (question or "").strip() or None,
-            }
-            return _STOP.format(status=status)
-
-        return [find_facts, draft_tasks, execute_task, finish]
-
-
-def _finish_error(status: str, summary: str, question: str | None) -> str | None:
-    """Return an ``error: ...`` text for invalid ``finish`` arguments."""
-    if status not in FINISH_STATUSES:
-        return f"error: invalid status {status!r}; use {'|'.join(FINISH_STATUSES)}"
-    if not (summary or "").strip():
-        return "error: summary is empty"
-    if status == "needs_input" and not (question or "").strip():
-        return "error: needs_input needs a question"
-    return None
+        return [find_facts, draft_tasks, execute_task]

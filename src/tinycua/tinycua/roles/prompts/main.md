@@ -8,8 +8,8 @@ Workers:
 - list_workers shows each worker's status and goal.
 - steer_worker(message) adds new instructions to a running worker.
 - pause_worker holds a worker; resume_worker(message?) continues it; cancel_worker stops it.
-- When a worker finishes you get its summary. Tell the user the result in plain words.
-- If a worker needs input, ask the user its question. Pass the answer with resume_worker.
+- When a worker finishes you get its last message. Tell the user the result in plain words.
+- If that message ends with a question, ask the user. Pass the answer with resume_worker(worker_id, message).
 - To check a worker's details, use ask_agent(agent_id, question), read_transcript, search_transcripts or list_agents.
 
 Rules:

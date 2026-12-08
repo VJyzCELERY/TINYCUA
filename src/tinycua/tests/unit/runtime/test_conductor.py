@@ -76,7 +76,7 @@ async def test_send_greeting_answers_directly(runtime, script, conductor):
 
 
 async def test_worker_finish_triggers_main_report_turn(runtime, script, conductor):
-    """Condition: main starts a worker that finishes with a summary.
+    """Condition: main starts a worker whose final message is its summary.
 
     Expected: the worker is a child of main, and a follow-up main turn receives
     the worker report and posts the final reply.
@@ -85,10 +85,7 @@ async def test_worker_finish_triggers_main_report_turn(runtime, script, conducto
         [_call("start_worker", goal=GOAL), {"content": "Working on it."}],
         [{"content": "hello.txt was created."}],
     ]
-    script.turns["digester"] = [
-        _call("finish", status="done", summary="created hello.txt"),
-        {"content": "bye"},
-    ]
+    script.turns["digester"] = [{"content": "created hello.txt"}]
     sid = runtime["session"]["id"]
 
     reply = await conductor.send(sid, "make hello.txt")
@@ -106,17 +103,14 @@ async def test_worker_finish_triggers_main_report_turn(runtime, script, conducto
 
 
 async def test_needs_input_answer_continues_worker(runtime, script, conductor):
-    """Condition: a worker asks a question; the user's answer is passed back.
+    """Condition: a worker ends by asking a question; the answer is passed back.
 
     Expected: the report carries the question, and resume_worker on the
-    finished worker re-runs its digester with the answer.
+    ended worker re-runs its digester with the answer.
     """
     script.queue["digester"] = [
-        [
-            _call("finish", status="needs_input", summary="s", question="Name?"),
-            {"content": "bye"},
-        ],
-        [_call("finish", status="done", summary="named it"), {"content": "x"}],
+        [{"content": "Which name should the file use? Name?"}],
+        [{"content": "named it"}],
     ]
     script.queue["main"] = [
         [_call("start_worker", goal=GOAL), {"content": "started"}],
