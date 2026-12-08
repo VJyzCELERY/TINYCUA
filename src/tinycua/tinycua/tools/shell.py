@@ -1,0 +1,143 @@
+"""``bash`` tool: run shell commands in the workspace, sandboxed when needed.
+
+Sandboxed workspaces run under bubblewrap with an overlay mount: the session
+directory appears writable, but changes land in the sandbox ``upper`` dir and
+the rest of the filesystem (``$HOME`` included) is read-only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import re
+import shutil
+import signal
+
+from tinycua_sdk import Tool, tool
+
+from tinycua.tools.workspace import Workspace
+
+MAX_TIMEOUT = 600
+MAX_OUTPUT = 50_000
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_BLOCKED = [
+    re.compile(p)
+    for p in (
+        r"\brm\s+-[a-z]*r[a-z]*f?\s+/(\s|$)",
+        r"\bmkfs\b",
+        r"\bdd\b.*\bof=/dev/",
+        r":\(\)\s*\{\s*:\|:&\s*\};:",
+        r"\bsudo\b",
+        r"\bshutdown\b",
+        r"\breboot\b",
+    )
+]
+
+
+def sandbox_argv(ws: Workspace, command: str) -> list[str]:
+    """Build the bubblewrap argv that runs ``command`` over the overlay.
+
+    Raises:
+        RuntimeError: If bubblewrap is not installed.
+    """
+    if shutil.which("bwrap") is None:
+        raise RuntimeError("bubblewrap (bwrap) is required for sandboxed commands")
+    assert ws.upper is not None  # noqa: S101 - caller checks ws.sandboxed
+    work = ws.upper.parent / "work"
+    ws.upper.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    root = str(ws.root)
+    return [
+        "bwrap",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        "--overlay-src",
+        root,
+        "--overlay",
+        str(ws.upper),
+        str(work),
+        root,
+        "--chdir",
+        root,
+        "--die-with-parent",
+        "/bin/bash",
+        "-c",
+        command,
+    ]
+
+
+def _clip(text: str) -> str:
+    text = _ANSI.sub("", text)
+    if len(text) <= MAX_OUTPUT:
+        return text
+    half = MAX_OUTPUT // 2
+    return f"{text[:half]}\n[... {len(text) - MAX_OUTPUT} chars omitted ...]\n{text[-half:]}"
+
+
+async def run_command(ws: Workspace, command: str, timeout: int = 120) -> dict:
+    """Run ``command`` and return its exit code and combined output.
+
+    Args:
+        ws: Workspace (sandboxed workspaces run under bubblewrap).
+        command: Shell command.
+        timeout: Seconds before the process group is killed (max 600).
+
+    Returns:
+        ``{"exit_code", "output"}``, plus ``timed_out`` or ``error`` when relevant.
+    """
+    if any(p.search(command) for p in _BLOCKED):
+        return {"error": "command blocked by safety policy"}
+    timeout = max(1, min(int(timeout), MAX_TIMEOUT))
+    argv = sandbox_argv(ws, command) if ws.sandboxed else ["/bin/bash", "-c", command]
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        cwd=ws.root,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        start_new_session=True,
+        env={**os.environ, "TERM": "dumb"},
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        _kill_group(proc)
+        with contextlib.suppress(Exception):
+            await proc.wait()
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        return {
+            "exit_code": None,
+            "timed_out": True,
+            "output": f"command timed out after {timeout}s",
+        }
+    return {"exit_code": proc.returncode, "output": _clip(out.decode(errors="replace"))}
+
+
+def _kill_group(proc: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+def bash_tool(ws: Workspace) -> Tool:
+    """Return the ``bash`` tool bound to ``ws``."""
+
+    @tool(name="bash")
+    async def bash(command: str, timeout: int = 120) -> dict:
+        """Run a bash command in the session directory.
+
+        Args:
+            command: Command line to run.
+            timeout: Seconds before it is killed (max 600).
+        """
+        return await run_command(ws, command, timeout)
+
+    return bash
