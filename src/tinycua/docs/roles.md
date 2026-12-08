@@ -11,14 +11,16 @@ tool kinds and a sandbox flag, defined in `tinycua/roles/registry.py`.
 There is no report or finish tool and no forced final call. An agent ends
 when it replies without calling tools; that last message is its result
 (`agent_runs.result`). The report formats in the prompts (for example
-`DONE`/`FAILED`/`NEEDS_INPUT`, `READY`/`REVISE`, `APPROVED`/`NEEDS_FIX`) are
-guidance for the model, not enforced or parsed by the runtime. The only
+`DONE`/`FAILED`/`NEEDS_INPUT`, `READY`, `APPROVED`) are guidance for the
+model, not enforced or parsed by the runtime. Inside delegation chains,
+checkers decide by calling a handoff tool or not (see below), never by a
+verdict word. The only
 runtime stops besides a normal end are the SDK safety stops (`no_progress`,
 `max_iterations`, default 50 turns per start), which mark the agent
 `failed`.
 
-When the Information Digester delegates, the runtime appends the files each subagent
-changed to its result:
+When the Information Digester delegates to a FactFinder, and when a chain
+passes a Task Executor's message on, the runtime appends the files changed:
 
 - Sandboxed roles: `files changed (sandbox only): a, b` (plus `deleted: ...`),
   read from the sandbox upper layer.
@@ -45,9 +47,9 @@ changed to its result:
 | `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
 | `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
 | `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts` |
-| `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts` |
-| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts` |
-| `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts` |
+| `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `revise_plan` |
+| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
+| `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `request_fix`, `request_replan` |
 
 Every role gets full read access. Sandboxed roles may write, but only to
 their private overlay (`<data>/sandboxes/<agent_run_id>/upper`), so their file
@@ -90,8 +92,9 @@ It uses the LLM gate's priority lane.
 ### information_digester (Information Digester)
 
 The worker itself: one Information Digester per worker; its `worker_id` is its own id.
-It plans, delegates and judges, and is re-entered after every delegation
-(it is the worker's loop).
+It plans and delegates, and is re-entered after every delegation (it is the
+worker's loop). It does not judge review rounds: chains return an approved
+result or a replan proposal.
 
 - **Goal tools:** `set_goal(content)`, `update_goal(content)`. Each write is
   a new version; the latest is injected into every subagent's first message.
@@ -102,20 +105,22 @@ It plans, delegates and judges, and is re-entered after every delegation
 - **Delegation** (`runtime/worker.py`):
   - `find_facts(questions)`: one FactFinder per question, run concurrently;
     answers come back together, each prefixed with the agent id.
-  - `draft_tasks(brief)`: the Task Analyzer writes a plan, then the Task
-    Assessor reviews it.
-  - `execute_task(task_id, instructions)`: marks the task `in_progress`, the
-    Task Executor does it, then the Result Reviewer checks it given the Task
-    Executor's last message. The Information Digester sets the final task
-    status itself with `update_task`.
-  - **Fix loop (both pairs):** when the checker's answer starts with `REVISE`
-    (Task Assessor) or `NEEDS_FIX` (Result Reviewer), the same maker agent
-    gets the feedback in its own session and revises, then the same checker
-    checks again — at most 2 rounds (`MAX_FIX_ROUNDS`). The Information
-    Digester then gets both last messages plus a note (`revised N times`, or
-    `still REVISE/NEEDS_FIX after 2 fix rounds; you decide`) and judges.
-    The verdict word is read from the first word of the checker's answer;
-    any other answer ends the loop.
+  - `draft_tasks(brief)`: a plan chain (Task Analyzer -> Task Assessor,
+    fresh pairs on `revise_plan`, at most 3 rounds). Returns
+    `PLAN approved (rounds: N)` or `PLAN not approved after 3 rounds`, the
+    final plan, the final review and the agent ids.
+  - `execute_task(task_id, instructions)`: marks the task `in_progress` and
+    runs an execution chain (Task Executor -> Result Reviewer, fresh pairs on
+    `request_fix`, at most 3 fix rounds; `request_replan` or
+    `declare_blocker` runs a plan chain on the failed task). Returns
+    `APPROVED ...` (task set `done`) or `REPLAN ...` (task set `failed`,
+    with the proposed plan); the Information Digester then creates new
+    tasks or decides otherwise.
+  - `task_trace(task_id)`: one line per agent of that task's chain,
+    indented by depth (role, status, round, first result line, id); use
+    `read_transcript` for details. Only the worker's own tasks.
+  - See [architecture.md](architecture.md#delegation-chains) for the chain
+    rules (parents, briefs, caps, stop guard).
 - **Supervision:** all four tools, over every agent in the session (main
   included).
 - **Last message:** the worker report, published as `worker.finished` and
@@ -137,20 +142,29 @@ changes happen only through `execute_task`.
 ### task_analyzer (Task Analyzer)
 
 - **Purpose:** write a task plan for the goal; it does not do the tasks.
+  In a replan it gets the failed task, the last executor message, the
+  reviews and the reason, and proposes replacement tasks.
 - **Last message (guidance):** the plan; per task a short title, what to do
-  with exact paths, and how to check it.
+  with exact paths, and how to check it. It must not add limits the user did
+  not ask for (for example word counts).
 
 ### task_assessor (Task Assessor)
 
 - **Purpose:** review the Task Analyzer's plan (given in its brief) against the
   goal.
-- **Last message (guidance):** first line `READY` or `REVISE`; for
-  `REVISE`, each problem and its fix.
+- **Handoff:** if the plan needs changes it calls `revise_plan(feedback)`
+  and stops; a fresh Task Analyzer revises. Finishing without it approves.
+  At the cap `revise_plan` refuses and it gives its final review.
+- **Last message (guidance):** its review (first line `READY`; at the cap,
+  `READY` or `REVISE` plus remaining problems).
 
 ### task_executor (Task Executor)
 
 - **Purpose:** do one task in the real session directory; the only role
   whose writes, commands and GUI actions are real. It also explores.
+- **Handoff:** if it cannot do the task as given it calls
+  `declare_blocker(reason)` and stops; no reviewer runs and the task is
+  re-planned.
 - **Last message (guidance):** what it did and the commands it ran, how it
   checked the result, and anything it could not do. It need not list
   changed files; the runtime appends them.
@@ -160,8 +174,12 @@ changes happen only through `execute_task`.
 - **Purpose:** check the Task Executor's work on one task by reading files and
   running a few targeted checks itself (no testing beyond the task); it
   does not fix anything.
-- **Last message (guidance):** first line `APPROVED` or `NEEDS_FIX`; what it
-  checked and saw; for `NEEDS_FIX`, each problem and its fix.
+- **Handoff:** finishing approves; `request_fix(findings)` sends fixable
+  problems to a fresh Task Executor; `request_replan(reason)` when the task
+  is too big or wrong. It stops after handing off. At the fix cap
+  `request_fix` refuses; it can still approve or `request_replan`.
+- **Last message (guidance):** its review: first line `APPROVED`, what it
+  checked and saw.
 
 ## Supervision
 

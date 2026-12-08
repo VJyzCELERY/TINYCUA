@@ -2,8 +2,9 @@
 
 TinyCUA decomposes *context exposure*: every model call sees only what one
 role needs. A persistent **main agent** talks to the user and controls
-long-running **workers**. Each worker is an **Information Digester** loop that plans,
-delegates to short-lived subagents, and judges their results. See
+long-running **workers**. Each worker is an **Information Digester** loop that plans
+and delegates to short-lived subagents; checkers inside delegation chains
+judge the work and hand it to fresh agents. See
 [roles.md](roles.md) for the roles and their tools.
 
 ```text
@@ -26,7 +27,8 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. |
 | `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a `Workers:` status block (stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
 | `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
-| `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and appends the files each subagent changed to its result. |
+| `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and delegation chains (rounds, caps, task status), appends the files each subagent changed to its result, and answers `task_trace`. |
+| Handoff tools | `runtime/handoff.py` | `revise_plan`, `request_fix`, `request_replan`, `declare_blocker` for agents inside a chain; they record a request that the chain runner reads after the run. `stop_guard` refuses tool calls after a handoff and otherwise defers to the approval guard. |
 | `WorkStore` | `runtime/work.py` | Worker goal versions, facts and tasks, plus the tools that edit them. |
 | Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
 | Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
@@ -112,13 +114,13 @@ label ranges with `mark`.
    its own id, stores goal version 1, and starts the Information Digester with the goal.
    The tool returns at once; the main turn continues.
 4. **Subagents.** The Information Digester calls `find_facts` (one FactFinder per
-   question, run concurrently and gated by `LLMGate`), `draft_tasks`
-   (Task Analyzer, then Task Assessor on the draft) and `execute_task` (Task Executor, then
-   Result Reviewer on the Task Executor's last message). Each subagent's first message is
-   the worker's current goal plus its brief. When it ends, its last message is
+   question, run concurrently and gated by `LLMGate`), `draft_tasks` (a
+   plan chain) and `execute_task` (an execution chain); see
+   [Delegation chains](#delegation-chains). Each subagent's first message is
+   the worker's current goal plus its brief. A FactFinder's last message is
    returned to the Information Digester with `files changed: ...` appended (sandbox
    upper-layer files for sandboxed roles, `file_changes` rows for the
-   Task Executor).
+   Task Executor); a chain returns one short summary.
 5. **Auto-resume.** When the main turn ends, the reply is returned to the
    caller and every agent paused in step 1 resumes unless it was held in the
    meantime (by `pause_worker` or a UI/API pause).
@@ -143,6 +145,80 @@ label ranges with `mark`.
 Agents in a worker only see the goal and their brief. Supervisors get more
 detail through the supervision tools rather than through forced reports.
 
+## Delegation chains
+
+The Information Digester never decides "iterate again": it gets an approved
+result or a replan proposal. Every round runs in a **fresh** agent (new
+context); a checker hands the work on with a handoff tool, and the worker
+code (`Workers` in `runtime/worker.py`) spawns the next agents, counts rounds
+and enforces the caps. Agents cannot spawn agents or exceed a cap.
+
+**Plan chain** (`draft_tasks(brief)`): Task Analyzer (child of the Information Digester) ->
+Task Assessor (child of that analyzer). If the assessor calls
+`revise_plan(feedback)`, a fresh Task Analyzer (child of that assessor; brief:
+original brief, previous plan, feedback) and a fresh Task Assessor (child of
+that analyzer) run. At most 3 revision rounds; after that `revise_plan`
+refuses and the assessor must finish with its final review. Result:
+`PLAN approved (rounds: N)` or `PLAN not approved after 3 rounds` (the
+last assessor tried to revise past the cap), the final plan, the final
+review and the agent ids.
+
+**Execution chain** (`execute_task(task_id, instructions)`): the task is set
+`in_progress`; Task Executor (child of the Information Digester) -> Result Reviewer (child of
+that executor).
+
+- The reviewer finishes without a handoff tool: **APPROVED**. The task is
+  set `done` (result: the executor's last message). The Information Digester gets the final
+  executor message, the files changed by all executors of the chain, the
+  final review, the fix-round count and the agent ids.
+- `request_fix(findings)`: a fresh Task Executor (child of that reviewer;
+  brief: task, instructions, findings, previous executor message with its
+  files changed) and a fresh Result Reviewer (child of it). At most 3 fix
+  rounds (4 executions); after that `request_fix` refuses and the reviewer
+  must approve or call `request_replan`.
+- `request_replan(reason)` (reviewer) or `declare_blocker(reason)`
+  (executor; no reviewer runs): a fresh Task Analyzer (child of the
+  requesting agent) gets the task, instructions, last executor message,
+  all reviews and the reason, and a plan chain runs on it. The task is set
+  `failed` (result: the reason) and the Information Digester gets **REPLAN**: the failure
+  point (agent id and reason), the last review, the fix-round count, the
+  proposed plan with its approval state, the assessor's final word and the
+  agent ids. It decides what to do (for example `create_tasks`). There is
+  one replan per `execute_task` call: the replan's plan chain returns to the
+  Information Digester.
+- A chain agent that ends without an answer or a handoff (failed, for
+  example by a model error or safety stop) stops the chain: the Information Digester gets
+  `error: <role> <id> <status>: <error>` and the task stays `in_progress`.
+
+**Governance.**
+
+| Role | Handoff tools (only inside a chain) |
+|---|---|
+| `task_assessor` | `revise_plan(feedback)` |
+| `result_reviewer` | `request_fix(findings)`, `request_replan(reason)` |
+| `task_executor` | `declare_blocker(reason)` |
+
+- `spec_for` adds the handoff tools only while the agent runs inside a chain
+  (the chain context is kept in memory for that run). Other roles, agents
+  outside chains, and a chain agent rebuilt later (for example by
+  `ask_agent`) have none.
+- A handoff tool records the request and answers `Handed off. Stop now:
+  reply with one short line, no tool calls.` Blank text is refused. From
+  then on the stop guard refuses every tool call of that run (`error: you
+  already handed off; stop ...`); otherwise it defers to the approval guard,
+  so approvals still apply to chain agents.
+- No forced retries: finishing without a handoff tool is the agent's
+  approval or final word. A handoff is honored even if the run later ends
+  by a safety stop.
+
+**Inspection.** Every agent of an `execute_task` chain (including its replan
+plan chain) has `agent_runs.task_id`; `draft_tasks` agents have none. The
+Information Digester's `task_trace(task_id)` lists that task's chain agents, one line each,
+indented by depth: `role [status] round N: first result line (id)` (round:
+how many ancestors of the same role it has; the first line is cut to 100
+characters), and points to `read_transcript` for details. It only covers
+tasks of the caller's own worker (`error: no task #N` otherwise).
+
 ## Data model
 
 SQLite (WAL, foreign keys on) at `<data>/tinycua.db`. Migrations are the
@@ -150,14 +226,15 @@ numbered files in `tinycua/store/schema/` applied at startup through
 `PRAGMA user_version`; opening a database from a newer schema fails.
 `003_role_names.sql` renames the early beta role names (`digester`,
 `drafter`, `assessor`, `executor`, `reviewer`) in `agent_runs.role` to the
-current ones; agent ids keep their old prefix.
+current ones; agent ids keep their old prefix. `004_agent_task.sql` adds the
+nullable `agent_runs.task_id`.
 
 | Table | Key columns | Notes |
 |---|---|---|
 | `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`. |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
-| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `ended_at` | Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
+| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
 | `messages` | `agent_run_id`, `seq`, `role`, `content_json`, `text` | Full LLM-bound history per agent, unique per `(agent_run_id, seq)`. |
 | `messages_fts` | `text` | FTS5 index kept in sync by triggers; used by `recall` and `search_transcripts`. |
 | `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only; SSE replay source. |
