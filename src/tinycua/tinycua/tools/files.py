@@ -12,6 +12,7 @@ from __future__ import annotations
 import difflib
 import fnmatch
 import re
+from pathlib import PurePosixPath
 
 from tinycua_sdk import ContentPart, FileAttachment, Tool, tool
 
@@ -44,11 +45,7 @@ def _mime_for(rel: str) -> str | None:
     Returns:
         The image MIME type, or ``None`` when the extension is not an image.
     """
-    name = rel.rsplit("/", 1)[-1]
-    dot = name.find(".")
-    if dot == -1:
-        return None
-    return _IMAGE_MIME.get(name[dot:])
+    return _IMAGE_MIME.get(PurePosixPath(rel).suffix.lower())
 
 
 def _render_read_lines(
@@ -225,6 +222,8 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
         lines = data.decode("utf-8", errors="replace").split("\n")
         if lines and lines[-1] == "":
             lines.pop()
+        if not lines:
+            return ""
         text, remaining, next_offset = _render_read_lines(lines, offset, limit)
         if offset > len(lines):
             return {
@@ -248,22 +247,14 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
         """
         try:
             rel = ws.rel(path)
-            created = not ws.exists(path)
-            if not created and ws.reads.get(rel) is None:
-                return {
-                    "path": rel,
-                    "created": False,
-                    "diff": "",
-                    "error": f"read {rel} first",
-                }
-            old = ws.read_bytes(path) if not created else None
+            old = ws.peek_bytes(rel) if ws.exists(rel) else None
             await ws.write_bytes(rel, content.encode("utf-8"))
         except WorkspaceError as exc:
-            return {"path": rel, "created": created, "diff": "", "error": str(exc)}
+            return {"path": path, "error": str(exc)}
         old_text = (old or b"").decode("utf-8", errors="replace")
         return {
             "path": rel,
-            "created": created,
+            "created": old is None,
             "diff": _unified_diff(old_text, content, rel),
         }
 
@@ -292,6 +283,8 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
             data = ws.read_bytes(path)
         except WorkspaceError as exc:
             return {"path": path, "replacements": 0, "diff": "", "error": str(exc)}
+        if not old_text:
+            return {"path": rel, "error": "old_text must not be empty"}
         content = data.decode("utf-8", errors="replace")
         matches = _find_exact_matches(content, old_text)
         if not matches:
@@ -409,7 +402,7 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
                     fnmatch.fnmatch(rel, glob) or fnmatch.fnmatch(base, glob)
                 ):
                     continue
-                data = ws.read_bytes(rel)
+                data = ws.peek_bytes(rel)
                 if not _is_text_file(data):
                     continue
                 text = data.decode("utf-8", errors="replace")

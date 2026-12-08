@@ -86,9 +86,7 @@ async def test_write_replace_requires_prior_read(ws):
     """Condition: write an unread existing file.
     Expected: error, then success after read."""
     result = await _invoke(ws, "write", path="notes.txt", content="x\n")
-    assert result["created"] is False
-    assert result["error"] is not None
-    assert "read" in result["error"]
+    assert "read notes.txt first" in result["error"]
     ws.read_bytes("notes.txt")
     result = await _invoke(ws, "write", path="notes.txt", content="x\n")
     assert result["created"] is False
@@ -267,3 +265,47 @@ async def test_read_error_message_matches_workspace_error(ws):
     Expected: WorkspaceError message surfaced."""
     result = await _invoke(ws, "read", path="../x")
     assert result == {"error": "path is outside the workspace: ../x"}
+
+
+async def test_write_refuses_file_changed_since_read(ws):
+    """Condition: agent reads, someone else changes the file, agent writes.
+    Expected: refused; the other change survives."""
+    await _invoke(ws, "read", path="notes.txt")
+    (ws.root / "notes.txt").write_text("changed by user\n")
+    result = await _invoke(ws, "write", path="notes.txt", content="agent\n")
+    assert "read notes.txt first" in result["error"]
+    assert (ws.root / "notes.txt").read_text() == "changed by user\n"
+
+
+async def test_grep_does_not_count_as_reading(ws):
+    """Condition: grep touches a file, then write without read. Expected: refused."""
+    assert "notes.txt:1:" in await _invoke(ws, "grep", pattern="one")
+    result = await _invoke(ws, "write", path="notes.txt", content="x\n")
+    assert "read notes.txt first" in result["error"]
+
+
+async def test_write_outside_workspace_returns_error(ws):
+    """Condition: path escapes the workspace. Expected: error dict, no raise."""
+    result = await _invoke(ws, "write", path="../escape.txt", content="x")
+    assert "outside the workspace" in result["error"]
+
+
+async def test_read_empty_file_returns_empty_text(ws):
+    """Condition: empty file. Expected: empty string, not an error."""
+    (ws.root / "empty.txt").write_text("")
+    assert await _invoke(ws, "read", path="empty.txt") == ""
+
+
+async def test_edit_rejects_empty_old_text(ws):
+    """Condition: old_text is empty. Expected: error; file unchanged."""
+    result = await _invoke(ws, "edit", path="notes.txt", old_text="", new_text="x")
+    assert "old_text must not be empty" in result["error"]
+    assert (ws.root / "notes.txt").read_text().startswith("line one")
+
+
+@pytest.mark.parametrize("name", ["shot.v2.png", "SHOT.PNG"])
+async def test_read_detects_images_by_last_suffix_any_case(ws, name):
+    """Condition: multi-dot or upper-case image name. Expected: image content."""
+    (ws.root / name).write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+    result = await _invoke(ws, "read", path=name)
+    assert result["content"][1].type == "file"

@@ -100,13 +100,21 @@ class Workspace:
         Raises:
             WorkspaceError: If it is missing or a directory.
         """
+        data = self.peek_bytes(path)
+        self.reads[self.rel(path)] = digest(data)
+        return data
+
+    def peek_bytes(self, path: str) -> bytes:
+        """Read a file without counting it as read (search, diffs).
+
+        Raises:
+            WorkspaceError: If it is missing or a directory.
+        """
         rel = self.rel(path)
         found = self._layer(rel)
         if found is None or not found.is_file():
             raise WorkspaceError(f"file not found: {rel}")
-        data = found.read_bytes()
-        self.reads[rel] = digest(data)
-        return data
+        return found.read_bytes()
 
     async def write_bytes(
         self, path: str, data: bytes, *, create_only: bool = False
