@@ -97,8 +97,21 @@ class Workers:
             RuntimeError: If the Digester is still running.
         """
         spec = await self.spec_for(worker_id)
+        await self._cancel_orphans(worker_id)
         await self.host.start(worker_id, spec, [_user(message)])
         self._watchers[worker_id] = asyncio.create_task(self._watch(worker_id))
+
+    async def _cancel_orphans(self, worker_id: str) -> None:
+        """Cancel subagents a restart left interrupted under this worker.
+
+        Their delegating tool call died with the old process, so nothing can
+        resume them; the Digester delegates again if it still needs the work.
+        """
+        row = await self.host.get(worker_id)
+        for agent in await self.host.list(row["session_id"]):
+            orphan = agent["worker_id"] == worker_id and agent["id"] != worker_id
+            if orphan and agent["status"] == "interrupted":
+                await self.host.finish(agent["id"], "cancelled", None, None)
 
     async def wait(self, worker_id: str) -> dict[str, Any] | None:
         """Wait for the current Digester run and return its published outcome.

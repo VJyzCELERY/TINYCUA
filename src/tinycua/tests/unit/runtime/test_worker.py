@@ -298,3 +298,23 @@ async def test_failed_subagent_comes_back_as_error_text(runtime, workers, script
     (result,) = await _tool_results(runtime["host"], wid)
     assert "error: fact_finder failed" in result
     assert "model down" in result
+
+
+async def test_continue_worker_cancels_orphaned_subagents(runtime, workers, script):
+    """Condition: a restart left a subagent interrupted under an ended worker.
+
+    Expected: continuing the worker marks that orphan cancelled (its delegating
+    tool call is gone); finished subagents keep their status.
+    """
+    _, wid, _ = await _start(runtime, workers, script)
+    host, sid = runtime["host"], runtime["session"]["id"]
+    orphan = await host.create(sid, "reviewer", parent_id=wid, worker_id=wid)
+    await host.set_status(orphan, "interrupted")
+    done = await host.create(sid, "executor", parent_id=wid, worker_id=wid)
+    await host.set_status(done, "done")
+
+    await workers.continue_worker(wid, "go on")
+    await workers.wait(wid)
+
+    assert (await host.get(orphan))["status"] == "cancelled"
+    assert (await host.get(done))["status"] == "done"
