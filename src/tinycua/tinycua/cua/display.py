@@ -30,7 +30,7 @@ from Xlib import display as xdisplay
 from Xlib import error as xerror
 
 from tinycua.tools.python import ManagedPython
-from tinycua.tools.shell import sandbox_argv
+from tinycua.tools.shell import agent_env, sandbox_argv
 from tinycua.tools.workspace import Workspace
 
 log = logging.getLogger(__name__)
@@ -75,11 +75,11 @@ class Display:
         return f":{self.number}"
 
     def env(self, *, sandboxed: bool = False) -> dict[str, str]:
-        """Return the environment for apps: ours minus user display variables.
+        """Return the environment for apps: the agent allowlist plus ``DISPLAY``.
 
         With :attr:`python` ready, its interpreter comes first on ``PATH``.
         """
-        env = {k: v for k, v in os.environ.items() if k not in _UNSAFE_ENV}
+        env = agent_env(sandboxed=sandboxed)
         if self.python is not None:
             env = self.python.env(env, sandboxed=sandboxed)
         env["DISPLAY"] = self.name

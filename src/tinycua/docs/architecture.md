@@ -53,7 +53,10 @@ agent sees the session directory, but its writes land in
   to `upper`. Deletions are overlay whiteouts.
 - `bash` runs under `bwrap` with `/` bound read-only, a private `/tmp`, and an
   overlay of the session directory (`--overlay-src <workdir> --overlay <upper>
-  <work> <workdir>`). `$HOME` and the rest of the filesystem are read-only.
+  <work> <workdir>`). The real `$HOME` and the rest of the filesystem are
+  read-only; `HOME` is `/tmp/home` inside the private `/tmp`, with
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` under it, so tools
+  that write to their home (browsers, npm, pip caches) work.
 - `screen_launch` runs the app under the same `bwrap` command (same overlay
   view, read-only `/`, private `/tmp`), with `DISPLAY` set to the session's
   Xvfb and only that display's socket (`/tmp/.X11-unix/X<N>`) bound in
@@ -70,6 +73,16 @@ in `Runtime.sandbox_unavailable` and sandboxed roles cannot be built
 (`RoleError`). There is no copy fallback, so without a working sandbox no
 worker can start.
 
+### Agent environment
+
+`bash` and `screen_launch` commands (host or sandboxed) do not inherit the
+server's environment. `agent_env` (`tools/shell.py`) keeps only `PATH` (minus
+the server's own virtualenv), `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+`LANGUAGE`, `LC_*`, `TZ`, the proxy variables and `SSL_CERT_FILE`/`SSL_CERT_DIR`;
+API keys, tokens and the user's session variables are dropped. `bash` adds
+`TERM=dumb`, `screen_launch` adds the session's `DISPLAY`, and the managed
+Python adds its variables (below).
+
 ### Agent Python
 
 Agent commands run on TinyCUA's own CPython, not the system one.
@@ -84,14 +97,14 @@ the install, then run with `<data>/python/bin` first on `PATH`, the server's
 own `VIRTUAL_ENV` (and its `bin`) removed, and `UV_PYTHON=<data>/python/bin/python3`,
 `UV_PYTHON_DOWNLOADS=never`, `UV_LINK_MODE=copy`, `PIP_REQUIRE_VIRTUALENV=1`
 and `PYTHONNOUSERSITE=1`. `UV_CACHE_DIR` is `<data>/python/cache` on the host
-and `/tmp/tinycua-cache/uv` (the private tmpfs) in the sandbox, where `$HOME`
-and the data directory are read-only. So `python3 -m venv` and `uv venv`
+and `/tmp/tinycua-cache/uv` (the private tmpfs) in the sandbox, where the
+data directory is read-only. So `python3 -m venv` and `uv venv`
 build on the managed interpreter, and a bare `pip install` is refused. The
 `bash` tool description tells agents to install packages in a venv.
 
 If `uv` is not on `PATH` or the install fails, a WARNING is logged,
-`Runtime.python.status` is `unavailable: <reason>`, and commands keep the
-inherited environment (system Python).
+`Runtime.python.status` is `unavailable: <reason>`, and commands run on the
+system Python from the allowlisted `PATH`.
 
 ### Real writes and the change log
 

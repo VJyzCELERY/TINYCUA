@@ -37,6 +37,55 @@ _BLOCKED = [
         r"\breboot\b",
     )
 ]
+# Variables agent commands inherit from the server; everything else (API keys,
+# tokens, the server's virtualenv, the user's session bus) is dropped.
+_ENV_KEEP = frozenset(
+    (
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "LANG",
+        "LANGUAGE",
+        "TZ",
+        "http_proxy",
+        "https_proxy",
+        "no_proxy",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "NO_PROXY",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    )
+)
+# Inside the sandbox's private tmpfs: the real $HOME is read-only there.
+SANDBOX_HOME = "/tmp/home"  # noqa: S108
+
+
+def agent_env(*, sandboxed: bool) -> dict[str, str]:
+    """Return the environment for agent commands: an allowlist of the server's.
+
+    Keeps :data:`_ENV_KEEP` and ``LC_*``, minus the server's own virtualenv on
+    ``PATH``. Sandboxed commands get a writable ``HOME`` (and XDG dirs) in
+    their private ``/tmp`` so browsers, npm and pip caches work.
+
+    Args:
+        sandboxed: The command runs under bubblewrap.
+    """
+    env = {k: v for k, v in os.environ.items() if k in _ENV_KEEP or k.startswith("LC_")}
+    venv = os.environ.get("VIRTUAL_ENV")
+    if venv:
+        path = env.get("PATH", "").split(os.pathsep)
+        env["PATH"] = os.pathsep.join(p for p in path if p != f"{venv}/bin")
+    if sandboxed:
+        env.update(
+            HOME=SANDBOX_HOME,
+            XDG_CACHE_HOME=f"{SANDBOX_HOME}/.cache",
+            XDG_CONFIG_HOME=f"{SANDBOX_HOME}/.config",
+            XDG_DATA_HOME=f"{SANDBOX_HOME}/.local/share",
+        )
+    return env
 
 
 def sandbox_argv(ws: Workspace, command: str, extra: Sequence[str] = ()) -> list[str]:
@@ -69,6 +118,8 @@ def sandbox_argv(ws: Workspace, command: str, extra: Sequence[str] = ()) -> list
         "/proc",
         "--tmpfs",
         "/tmp",  # noqa: S108 - private tmpfs inside the sandbox
+        "--dir",
+        SANDBOX_HOME,
         *extra,
         "--overlay-src",
         root,
@@ -129,7 +180,7 @@ async def run_command(
         return {"error": "command blocked by safety policy"}
     timeout = max(1, min(int(timeout), MAX_TIMEOUT))
     argv = sandbox_argv(ws, command) if ws.sandboxed else ["/bin/bash", "-c", command]
-    env = {**os.environ, "TERM": "dumb"}
+    env = {**agent_env(sandboxed=ws.sandboxed), "TERM": "dumb"}
     if python is not None:
         await python.wait()
         env = python.env(env, sandboxed=ws.sandboxed)

@@ -1,11 +1,12 @@
 import asyncio
 import shutil
 import time
+from pathlib import Path
 
 import pytest
 
 from tinycua.tools import shell
-from tinycua.tools.shell import probe_sandbox, run_command
+from tinycua.tools.shell import SANDBOX_HOME, probe_sandbox, run_command
 from tinycua.tools.workspace import Workspace
 
 
@@ -50,7 +51,9 @@ async def test_sandboxed_command_cannot_change_workspace(tmp_path):
     (root / "gone.txt").write_text("x")
     ws = Workspace(root, upper=tmp_path / "sb" / "upper")
     result = await run_command(
-        ws, "echo new > keep.txt; echo n > made.txt; rm gone.txt; touch ~/escape-probe"
+        ws,
+        "echo new > keep.txt; echo n > made.txt; rm gone.txt; "
+        f"touch {Path.home()}/escape-probe",
     )
     assert (root / "keep.txt").read_text() == "orig"
     assert (root / "gone.txt").exists()
@@ -76,3 +79,28 @@ async def test_probe_sandbox_reports_missing_bwrap(tmp_path, monkeypatch):
     """Condition: bwrap not on PATH. Expected: readable reason."""
     monkeypatch.setattr(shell.shutil, "which", lambda _name: None)
     assert "bubblewrap" in await probe_sandbox(tmp_path / "probe")
+
+
+async def test_command_env_keeps_only_allowlisted_variables(tmp_path, monkeypatch):
+    """Condition: the server's env holds a secret and normal shell variables.
+    Expected: the agent command sees PATH and LANG but not the secret."""
+    monkeypatch.setenv("TINYCUA_TEST_SECRET", "s3cret")
+    monkeypatch.setenv("LANG", "C.UTF-8")
+    result = await run_command(Workspace(tmp_path), "env")
+    assert "s3cret" not in result["output"]
+    assert "LANG=C.UTF-8" in result["output"]
+    assert "PATH=" in result["output"]
+
+
+@pytest.mark.skipif(shutil.which("bwrap") is None, reason="needs bubblewrap")
+async def test_sandboxed_command_gets_a_private_writable_home(tmp_path):
+    """Condition: a sandboxed command writes to $HOME and its XDG cache dir.
+    Expected: both writes succeed inside the sandbox's /tmp, not the real home."""
+    root = tmp_path / "w"
+    root.mkdir()
+    ws = Workspace(root, upper=tmp_path / "sb" / "upper")
+    result = await run_command(
+        ws, 'touch "$HOME/probe" && mkdir -p "$XDG_CACHE_HOME/x" && echo "$HOME"'
+    )
+    assert result["exit_code"] == 0, result["output"]
+    assert result["output"].strip() == SANDBOX_HOME
