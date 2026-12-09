@@ -8,9 +8,10 @@ from conftest import PROFILE
 async def test_settings_defaults_then_partial_update_applies_live(client, app):
     """Condition: read defaults, then PUT a subset.
 
-    Expected: defaults match the contract (``max_iterations`` 0 = no limit);
-    the update returns full settings, the LLM gate follows
-    ``max_parallel_llm`` and new agent runs follow ``max_iterations``.
+    Expected: defaults match the contract (``max_iterations`` 0 = no limit,
+    ``max_fix_rounds`` 3); the update returns full settings, the LLM gate
+    follows ``max_parallel_llm``, new agent runs follow ``max_iterations`` and
+    review chains follow ``max_fix_rounds``.
     """
     defaults = (await client.get("/api/settings")).json()
     assert defaults == {
@@ -20,6 +21,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         "retention_days": 7,
         "retention_max_gb": 2,
         "max_iterations": 0,
+        "max_fix_rounds": 3,
     }
 
     response = await client.put(
@@ -28,6 +30,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
             "max_parallel_llm": 3,
             "searxng_url": "http://127.0.0.1:18080",
             "max_iterations": 40,
+            "max_fix_rounds": 0,
         },
     )
 
@@ -37,8 +40,10 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         "max_parallel_llm": 3,
         "searxng_url": "http://127.0.0.1:18080",
         "max_iterations": 40,
+        "max_fix_rounds": 0,
     }
     assert app.state.runtime.gate.limit == 3
+    assert app.state.runtime.workers.max_fix_rounds == 0
     assert app.state.runtime.host.max_iterations == 40
 
 
@@ -52,6 +57,8 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         {"max_iterations": -1},
         {"max_iterations": 1.5},
         {"max_iterations": "many"},
+        {"max_fix_rounds": -1},
+        {"max_fix_rounds": 1.5},
     ],
 )
 async def test_settings_invalid_values_are_rejected(client, body):

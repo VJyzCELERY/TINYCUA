@@ -102,6 +102,16 @@ export function SettingsDialog({ profiles, onProfilesChanged, onClose }: Props) 
               onChange={(e) => set({ max_iterations: Number(e.target.value) })}
             />
           </Field>
+          <Field label="Max fix rounds per task" hint="Times a Result Reviewer may send a task back for fixes before it must approve or replan. 0 = no limit.">
+            <input
+              className="input w-24"
+              type="number"
+              min={0}
+              step={1}
+              value={settings.max_fix_rounds}
+              onChange={(e) => set({ max_fix_rounds: Number(e.target.value) })}
+            />
+          </Field>
           <Field label="SearXNG URL" hint="Empty disables web search.">
             <input
               className="input font-mono"

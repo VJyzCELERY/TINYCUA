@@ -164,3 +164,16 @@ async def test_runtime_starts_managed_python_and_browser(tmp_path, script, monke
         assert ctx.python is rt.python is rt.displays.python
     finally:
         await rt.close()
+
+
+async def test_apply_settings_sets_the_fix_round_limit(tmp_path, script):
+    """Condition: max_fix_rounds stored as 0, then settings applied.
+    Expected: the workers' fix-round limit is 0 (default before was 3)."""
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        assert rt.workers.max_fix_rounds == 3
+        await rt.db.set_setting("max_fix_rounds", 0)
+        await rt.apply_settings()
+        assert rt.workers.max_fix_rounds == 0
+    finally:
+        await rt.close()

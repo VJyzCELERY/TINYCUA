@@ -67,7 +67,7 @@ server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
 | Screen | Each agent has its own virtual display. Shows the latest frame of the agent that captured last, with a "Screen of" picker for the other agents with frames. |
 
 - **Dialogs:** Settings (model profiles with "Fetch models", max parallel LLM
-  calls, SearXNG URL, private fetch, retention) and New session (title,
+  calls, max agent iterations, max fix rounds per task, SearXNG URL, private fetch, retention) and New session (title,
   workdir, profile, approval mode; server-side workdir errors are shown
   inline). Esc closes dialogs.
 

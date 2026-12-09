@@ -286,9 +286,11 @@ that executor). Every brief of the chain uses the stored task:
   final review, the fix-round count and the agent ids.
 - `request_fix(findings)`: a fresh Task Executor (child of that reviewer;
   brief: stored task and notes, findings, previous executor message with its
-  files changed) and a fresh Result Reviewer (child of it). At most 3 fix
-  rounds (4 executions); after that `request_fix` refuses and the reviewer
-  must call `approve_result` or `request_replan`.
+  files changed) and a fresh Result Reviewer (child of it). At most
+  `max_fix_rounds` fix rounds (setting, default 3, so 4 executions; `0` = no
+  limit); after that `request_fix` refuses and the reviewer must call
+  `approve_result` or `request_replan`. Plan revisions keep their own fixed
+  limit of 3.
 - `request_replan(reason)` (reviewer) or `declare_blocker(reason)`
   (executor; no reviewer runs): a fresh Task Analyzer (child of the
   requesting agent) gets the stored task and notes, last executor message,
@@ -381,7 +383,7 @@ nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies). |
+| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies), `max_fix_rounds` (review fix rounds per task, default `3`, `0` = no limit). |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
 | `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |

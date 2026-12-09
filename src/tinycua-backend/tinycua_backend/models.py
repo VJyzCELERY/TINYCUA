@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt
 from tinycua.runtime.agents import DEFAULT_MAX_ITERATIONS
+from tinycua.runtime.worker import DEFAULT_MAX_FIX_ROUNDS
 
 DEFAULT_SETTINGS = {
     "max_parallel_llm": 1,
@@ -15,6 +16,7 @@ DEFAULT_SETTINGS = {
     "retention_days": 7,
     "retention_max_gb": 2,
     "max_iterations": DEFAULT_MAX_ITERATIONS,
+    "max_fix_rounds": DEFAULT_MAX_FIX_ROUNDS,
 }
 
 
@@ -38,6 +40,7 @@ class SettingsUpdate(BaseModel):
     retention_days: float = Field(default=None, gt=0)
     retention_max_gb: float = Field(default=None, gt=0)
     max_iterations: StrictInt = Field(default=None, ge=0)  # 0 = no limit
+    max_fix_rounds: StrictInt = Field(default=None, ge=0)  # 0 = no limit
 
 
 class ProfileIn(BaseModel):

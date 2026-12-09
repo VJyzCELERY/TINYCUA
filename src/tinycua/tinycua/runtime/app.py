@@ -36,7 +36,7 @@ from tinycua.runtime.events import EventBus
 from tinycua.runtime.gate import LLMGate
 from tinycua.runtime.sessions import Sessions
 from tinycua.runtime.work import WorkStore
-from tinycua.runtime.worker import Workers
+from tinycua.runtime.worker import DEFAULT_MAX_FIX_ROUNDS, Workers
 from tinycua.store.db import Database
 from tinycua.tools.browser import ManagedBrowser
 from tinycua.tools.python import ManagedPython
@@ -156,11 +156,15 @@ class Runtime:
         """Apply live-updatable settings.
 
         ``max_parallel_llm`` resizes the LLM gate; ``max_iterations`` (``0`` =
-        no limit) caps the LLM turns of agent runs started from now on.
+        no limit) caps the LLM turns of agent runs started from now on;
+        ``max_fix_rounds`` (``0`` = no limit) caps review fix rounds per task.
         """
         self.gate.set_limit(int(await self.db.get_setting("max_parallel_llm", 1)))
         self.host.max_iterations = int(
             await self.db.get_setting("max_iterations", DEFAULT_MAX_ITERATIONS)
+        )
+        self.workers.max_fix_rounds = int(
+            await self.db.get_setting("max_fix_rounds", DEFAULT_MAX_FIX_ROUNDS)
         )
 
     async def close(self) -> None:
