@@ -157,7 +157,8 @@ class Runtime:
         )
 
     async def close(self) -> None:
-        """Stop every virtual display and a running install; close the database."""
+        """Stop agents' processes, displays and a running install; close the db."""
+        await self.host.end_all()
         self.displays.stop_all()
         await self.python.close()
         await self.db.close()

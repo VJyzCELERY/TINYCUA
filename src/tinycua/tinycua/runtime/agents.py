@@ -13,6 +13,7 @@ Example:
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 import time
 import uuid
@@ -30,6 +31,8 @@ from tinycua.store.db import Database
 
 ToolGuard = Callable[[RunContext, dict[str, Any]], Awaitable[Any | None]]
 ViewBuilder = Callable[[str, list[dict[str, Any]]], Awaitable[list[dict[str, Any]]]]
+
+log = logging.getLogger(__name__)
 AgentFactory = Callable[["AgentSpec", LanguageModel], Agent]
 
 TERMINAL = frozenset({"done", "failed", "cancelled"})
@@ -69,6 +72,8 @@ class AgentSpec:
         before_tool: Optional guard; a non-``None`` return replaces the call.
         max_iterations: LLM turn cap per start; ``None`` uses the host's
             ``max_iterations`` (the global setting); ``0`` means no limit.
+        on_end: Awaited once when this start's run ends (done, failed or
+            cancelled), e.g. to stop the agent's background processes.
     """
 
     role: str
@@ -77,6 +82,7 @@ class AgentSpec:
     priority: bool = False
     before_tool: ToolGuard | None = None
     max_iterations: int | None = None
+    on_end: Callable[[], Awaitable[None]] | None = None
 
 
 def default_agent_factory(spec: AgentSpec, model: LanguageModel) -> Agent:
@@ -246,6 +252,7 @@ class AgentHost:
         self._factory = agent_factory
         self._runs: dict[str, AgentRun] = {}
         self._done: dict[str, asyncio.Event] = {}
+        self._on_end: dict[str, Callable[[], Awaitable[None]]] = {}
         self.view_builder: ViewBuilder | None = None
         self.max_iterations = DEFAULT_MAX_ITERATIONS
 
@@ -381,6 +388,8 @@ class AgentHost:
         # must never leave a registered run that never starts (wait would hang).
         self._runs[agent_run_id] = run
         self._done[agent_run_id] = asyncio.Event()
+        if spec.on_end is not None:
+            self._on_end[agent_run_id] = spec.on_end
         run.start()
         return run
 
@@ -481,8 +490,24 @@ class AgentHost:
         done = self._done.get(agent_run_id)
         if run is not None:
             await run.agent.close()
+        await self._run_on_end(agent_run_id)
         if done is not None:
             done.set()
+
+    async def end_all(self) -> None:
+        """Run every pending ``on_end`` hook (server shutdown)."""
+        for agent_run_id in list(self._on_end):
+            await self._run_on_end(agent_run_id)
+
+    async def _run_on_end(self, agent_run_id: str) -> None:
+        """Await and drop ``agent_run_id``'s ``on_end`` hook, logging failures."""
+        on_end = self._on_end.pop(agent_run_id, None)
+        if on_end is None:
+            return
+        try:
+            await on_end()
+        except Exception:
+            log.exception("agent on_end failed agent=%s", agent_run_id)
 
     async def recover(self) -> int:
         """Mark agents left active by a previous process as interrupted (held).

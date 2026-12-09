@@ -212,3 +212,46 @@ async def test_image_tool_results_roundtrip_through_store(runtime, script):
     part = (await host.messages(aid))[2]["content"][0]
     assert isinstance(part, ContentPart)
     assert part.file.mime_type == "image/png"
+
+
+async def test_on_end_runs_once_when_the_agent_finishes(runtime, script):
+    """Condition: a spec with an on_end hook; the agent finishes its run.
+    Expected: the hook ran exactly once (agent processes are cleaned up)."""
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["main"] = [{"content": "done"}]
+    calls = []
+
+    async def on_end():
+        calls.append(1)
+
+    aid = await host.create(sid, "main")
+    spec = AgentSpec("main", "sys", [], on_end=on_end)
+    await host.start(aid, spec, [{"role": "user", "content": "go"}])
+    await host.wait(aid)
+    assert calls == [1]
+
+
+async def test_end_all_runs_pending_on_end_hooks(runtime, script):
+    """Condition: an agent is still running when the server shuts down.
+    Expected: end_all runs its on_end hook once (its processes are stopped)."""
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.turns["main"] = [{"tool_calls": [{"name": "block", "arguments": {}}]}]
+    calls, entered = [], asyncio.Event()
+
+    @tool
+    async def block() -> str:
+        """Block until cancelled."""
+        entered.set()
+        await asyncio.Event().wait()
+        return ""
+
+    async def on_end():
+        calls.append(1)
+
+    aid = await host.create(sid, "main")
+    await host.start(aid, AgentSpec("main", "sys", [block], on_end=on_end), [])
+    await asyncio.wait_for(entered.wait(), 5)
+    await host.end_all()
+    await host.cancel(aid)
+    await host.wait(aid)
+    assert calls == [1]

@@ -42,6 +42,7 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `web` | `fetch_url`; `web_search` only when the `searxng_url` setting is set |
 | `memory` | `recall`, `pin`, `mark` |
 | `read_output` | `read_output` (pages through clipped `bash` output) |
+| `process` | `process_start` (detached command, optional `wait_port`), `process_output`, `process_stop`, `process_list`; at most 4 running per agent, all stopped when the agent's run ends |
 | `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (one shared screen per session) |
 
 ## Role table
@@ -49,11 +50,11 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | Role | Sandboxed | Built-in tool kinds | Extra tools |
 |---|---|---|---|
 | `main` | no (no file write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
-| `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
+| `information_digester` | yes | `files`, `bash`, `process`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
 | `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
 | `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts`; in a plan chain `propose_tasks` |
 | `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `approve_plan`, `revise_plan` |
-| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
+| `task_executor` | no (real writes) | `files`, `bash`, `process`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
 | `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `approve_result`, `request_fix`, `request_replan` |
 
 Every role gets full read access. Sandboxed roles may write, but only to

@@ -36,6 +36,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `ChangeLog` | `runtime/changes.py` | Content-addressed before/after blobs plus a unified diff for every real file change; revert. |
 | `Workspace` | `tools/workspace.py` | Path confinement to the session directory, the fresh-read rule (an existing file must be read before it is overwritten), and the copy-on-write sandbox view. |
 | `bash`, sandbox | `tools/shell.py` | Shell commands; sandboxed agents run under a bubblewrap overlay. `probe_sandbox` runs at startup. |
+| Process tools | `tools/process.py` | `AgentProcesses`: an agent's background processes (`process_start/output/stop/list`), logged to `<data>/outputs/<agent>/proc-<n>.log`. Its `close` is the agent spec's `on_end`. |
 | `OutputStore` | `tools/results.py` | Saves clipped `bash` output in full; `read_output(handle)` pages it back. |
 | Web tools | `tools/web.py` | `fetch_url` (http(s) only, public addresses unless `allow_private_fetch`, checked on every redirect hop) and `web_search` (SearXNG, only when `searxng_url` is set). |
 | Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
@@ -82,6 +83,23 @@ the server's own virtualenv), `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
 API keys, tokens and the user's session variables are dropped. `bash` adds
 `TERM=dumb`, `screen_launch` adds the session's `DISPLAY`, and the managed
 Python adds its variables (below).
+
+### Agent processes
+
+`process_start` runs a command detached in its own process group and returns
+at once (with `wait_port`, after up to 30 s for that local port to accept).
+A sandboxed agent's process runs in its own long-lived `bwrap` over the
+agent's overlay, so it sees the same files as the agent's `bash` calls and
+keeps running between them; it shares the host network, so `curl
+localhost:PORT` reaches it. `process_start` is approval-gated like `bash`.
+
+Every agent command (`bash`, `process_start`) carries `TINYCUA_AGENT=<agent
+id>` in its environment. When the agent's run ends (done, failed or
+cancelled), `AgentHost.finish` awaits the spec's `on_end` hook,
+`AgentProcesses.close`: it kills each started process group, then every
+process whose environment still carries the agent's tag, so servers a `bash`
+call detached with `nohup` or `setsid` die too. `Runtime.close` runs the
+hooks of agents still running (`AgentHost.end_all`).
 
 ### Agent Python
 
