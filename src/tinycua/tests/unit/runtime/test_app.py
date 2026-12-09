@@ -7,6 +7,7 @@ from tinycua_sdk import tool
 
 from tinycua.runtime.agents import AgentSpec
 from tinycua.runtime.app import Runtime
+from tinycua.tools.browser import ManagedBrowser
 from tinycua.tools.python import ManagedPython
 
 
@@ -131,31 +132,48 @@ async def test_runtime_wires_screen_and_stops_displays_on_close(tmp_path, script
     try:
         session = await rt.sessions.create(title="s", workdir=str(tmp_path))
         ctx = await rt.context(session["id"])
-        disp = await rt.displays.ensure(session["id"])
-        frame_id = await rt.frames.save(session["id"], b"png", 1, 1)
+        aid = await rt.host.create(session["id"], "task_executor")
+        disp = await rt.displays.ensure(aid, session_id=session["id"])
+        frame_id = await rt.frames.save(session["id"], aid, b"png", 1, 1)
 
         assert (ctx.displays, ctx.frames) == (rt.displays, rt.frames)
-        rows = await rt.db.fetch_all("SELECT type FROM events")
-        assert "screen.frame" in [r["type"] for r in rows]
+        rows = await rt.db.fetch_all("SELECT type, agent_run_id FROM events")
+        assert ("screen.frame", aid) in [(r["type"], r["agent_run_id"]) for r in rows]
         assert rt.frames.latest(session["id"]) == rt.frames.path(frame_id)
     finally:
         await rt.close()
     assert disp.process.poll() is not None
-    assert rt.displays.get(session["id"]) is None
+    assert rt.displays.get(aid) is None
 
 
-async def test_runtime_starts_managed_python(tmp_path, script, monkeypatch):
+async def test_runtime_starts_managed_python_and_browser(tmp_path, script, monkeypatch):
     """Condition: open a runtime.
     Expected: its managed Python install starts in the background, under the
     data dir, and is shared by role contexts and the display manager."""
     started = []
     monkeypatch.setattr(ManagedPython, "start", lambda self: started.append(self))
+    monkeypatch.setattr(ManagedBrowser, "start", lambda self: started.append(self))
     rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
     try:
         session = await rt.sessions.create(title="s", workdir=str(tmp_path))
         ctx = await rt.context(session["id"])
-        assert started == [rt.python]
+        assert started == [rt.python, rt.browser]
         assert rt.python.root == tmp_path / "data" / "python"
+        assert rt.browser.root == tmp_path / "data" / "browser"
+        assert rt.browser.bin_dir == rt.python.bin_dir
         assert ctx.python is rt.python is rt.displays.python
+    finally:
+        await rt.close()
+
+
+async def test_apply_settings_sets_the_fix_round_limit(tmp_path, script):
+    """Condition: max_fix_rounds stored as 0, then settings applied.
+    Expected: the workers' fix-round limit is 0 (default before was 3)."""
+    rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
+    try:
+        assert rt.workers.max_fix_rounds == 3
+        await rt.db.set_setting("max_fix_rounds", 0)
+        await rt.apply_settings()
+        assert rt.workers.max_fix_rounds == 0
     finally:
         await rt.close()

@@ -50,11 +50,11 @@ def test_tool_sets_follow_can_act(manager, frames, workdir):
 
 async def test_launch_runs_app_on_virtual_display_in_workdir(tools, manager, workdir):
     """Condition: user DISPLAY/WAYLAND_DISPLAY set; launch the test client.
-    Expected: it runs on the session display with cwd=workdir, no Wayland,
+    Expected: it runs on the agent's display with cwd=workdir, no Wayland,
     and screen_windows reports its title and geometry."""
     result, log, win = await launch_client(tools, workdir)
 
-    name = manager.get("s1").name
+    name = manager.get("a1").name
     assert result == {"pid": result["pid"], "display": name}
     assert log.read_text().splitlines()[0] == f"env {name} None cwd={workdir}"
     assert (win["x"], win["y"], win["width"], win["height"]) == (50, 60, 300, 200)
@@ -78,6 +78,7 @@ async def test_capture_returns_png_and_stores_frame(tools, frames, bus, workdir)
         "s1",
         "screen.frame",
         {"frame_id": frame_id, "width": 1280, "height": 800},
+        "a1",
     )
     assert frames.latest("s1") == frames.path(frame_id)
 
@@ -217,3 +218,26 @@ async def test_tools_report_display_failure(tmp_path, frames, workdir):
     tools = make_tools(manager, frames, workdir)
     assert "could not start" in (await call(tools, "screen_capture"))["error"]
     assert "error" in await call(tools, "screen_windows")
+
+
+async def test_type_empty_text_explains_how_to_clear_a_field(tools):
+    """Condition: screen_type with empty text (an agent trying to clear a field).
+    Expected: an error that names the key combo that clears a field."""
+    result = await call(tools, "screen_type", text="")
+    assert "ctrl+a" in result["error"]
+
+
+async def test_each_agent_has_its_own_screen(manager, frames, workdir, bus):
+    """Condition: agent a1 launches an app; agent a2 of the same session lists
+    windows and captures. Expected: a2 does not see a1's window, the displays
+    differ, and a2's frame event is tagged with a2."""
+    one = make_tools(manager, frames, workdir, agent_id="a1")
+    two = make_tools(manager, frames, workdir, agent_id="a2")
+    await launch_client(one, workdir, title="Only A1")
+
+    names = [w["name"] for w in (await call(two, "screen_windows"))["windows"]]
+    await call(two, "screen_capture")
+
+    assert "Only A1" not in names
+    assert manager.get("a1").name != manager.get("a2").name
+    assert bus.events[-1][3] == "a2"

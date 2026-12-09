@@ -1474,3 +1474,45 @@ async def test_chain_agents_get_full_goal_or_summary_by_role(runtime, workers, s
     for role in ("fact_finder", "task_executor", "result_reviewer"):
         assert briefs[role].startswith(SUMMARY_LABEL), role
         assert "ZZ-UI-CHECK" not in briefs[role], role
+
+
+async def test_exec_chain_fix_round_limit_follows_the_setting(runtime, workers, script):
+    """Condition: max_fix_rounds is 1; the first Result Reviewer calls
+    request_fix, the second calls it too, then approve_result.
+
+    Expected: 2 executions and 2 reviews; the second request_fix is refused.
+    """
+    workers.max_fix_rounds = 1
+    host, sid = runtime["host"], runtime["session"]["id"]
+    fix = _call("request_fix", findings="again")
+    script.queue["result_reviewer"] = [
+        _handoff("request_fix", findings="again"),
+        [fix, _call("approve_result", review="ok"), UNREACHED],
+    ]
+    wid, _, result, _ = await _execute(runtime, workers, script)
+    rows = await _chain(host, sid, wid)
+    assert [r["role"] for r in rows.values()] == [
+        "task_executor",
+        "result_reviewer",
+    ] * 2
+    refused, _ = await _tool_results(host, list(rows)[-1])
+    assert refused.startswith("error:")
+    assert "fix rounds: 1" in result
+
+
+async def test_exec_chain_zero_fix_round_limit_means_no_limit(runtime, workers, script):
+    """Condition: max_fix_rounds is 0; four Result Reviewers call request_fix,
+    the fifth approves. Expected: 5 executions, 4 fix rounds, none refused."""
+    workers.max_fix_rounds = 0
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.queue["result_reviewer"] = [
+        *[_handoff("request_fix", findings="again")] * 4,
+        _handoff("approve_result", review="ok"),
+    ]
+    wid, _, result, _ = await _execute(runtime, workers, script)
+    rows = await _chain(host, sid, wid)
+    assert [r["role"] for r in rows.values()] == [
+        "task_executor",
+        "result_reviewer",
+    ] * 5
+    assert "fix rounds: 4" in result

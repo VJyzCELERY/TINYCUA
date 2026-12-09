@@ -20,6 +20,8 @@ export interface Settings {
   retention_max_gb: number
   /** LLM turns per agent run; 0 = no limit. */
   max_iterations: number
+  /** Review fix rounds per task; 0 = no limit. */
+  max_fix_rounds: number
 }
 
 export interface ModelProfile {

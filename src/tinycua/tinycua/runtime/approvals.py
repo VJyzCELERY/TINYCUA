@@ -27,6 +27,7 @@ from tinycua.store.db import Database
 GATED_TOOLS = frozenset(
     {
         "bash",
+        "process_start",
         "write",
         "edit",
         "screen_launch",

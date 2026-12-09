@@ -302,7 +302,7 @@ async def delete_session(session_id: str, request: Request) -> Response:
     for aid in live:
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(rt.host.wait(aid), 10)
-    rt.displays.stop(session_id)
+    rt.displays.stop_session(session_id)
     await rt.sessions.delete(session_id)
     return Response(status_code=204)
 
@@ -317,11 +317,13 @@ def _png(path: Path | None, what: str) -> FileResponse:
 
 
 @sessions.get("/{session_id}/screen.png")
-async def screen_png(session_id: str, request: Request) -> FileResponse:
-    """Return the session's latest screen frame."""
+async def screen_png(
+    session_id: str, request: Request, agent: str | None = None
+) -> FileResponse:
+    """Return the session's latest screen frame, or one agent's with ``agent``."""
     rt = _rt(request)
     await _session(rt, session_id)
-    return _png(rt.frames.latest(session_id), "screen frame yet")
+    return _png(rt.frames.latest(session_id, agent), "screen frame yet")
 
 
 # --- chat and control -------------------------------------------------------
@@ -610,10 +612,9 @@ async def _sweep_once(rt: Runtime) -> None:
         base = rt.data_dir / name
         if not base.is_dir():
             continue
+        shown = rt.displays.sessions()
         active = {
-            p.name
-            for p in base.iterdir()
-            if rt.host.live(p.name) or rt.displays.get(p.name)
+            p.name for p in base.iterdir() if rt.host.live(p.name) or p.name in shown
         }
         await asyncio.to_thread(retention.sweep, base, days, max_bytes, active)
     logs = rt.data_dir / "displays"

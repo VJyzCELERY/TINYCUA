@@ -85,8 +85,8 @@ class ManagedPython:
         env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV"}
         env["UV_PYTHON_INSTALL_DIR"] = str(self.root / "install")
         try:
-            await _uv(uv, env, "python", "install", PYTHON_VERSION, "--no-bin")
-            found = await _uv(
+            await run_uv(uv, env, "python", "install", PYTHON_VERSION, "--no-bin")
+            found = await run_uv(
                 uv,
                 env,
                 "python",
@@ -150,7 +150,7 @@ class ManagedPython:
         return False
 
 
-async def _uv(uv: str, env: dict[str, str], *args: str) -> str:
+async def run_uv(uv: str, env: dict[str, str], *args: str) -> str:
     """Run ``uv *args``; return stdout or raise ``RuntimeError`` with its error."""
     proc = await asyncio.create_subprocess_exec(
         uv,

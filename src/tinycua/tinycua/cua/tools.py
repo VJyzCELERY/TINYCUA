@@ -1,4 +1,4 @@
-"""Agent tools for a session's virtual display.
+"""Agent tools for an agent's own virtual display.
 
 View tools (``screen_capture``, ``screen_windows``) and act tools
 (``screen_launch`` and XTEST input) are for every role; act tools need
@@ -9,7 +9,9 @@ capture, including the one returned after each input action, is stored as a
 frame.
 
 Example:
-    >>> tools = screen_tools(displays, session_id, workdir, frames, can_act=True)
+    >>> tools = screen_tools(
+    ...     displays, session_id, workdir, frames, agent_id=aid, can_act=True
+    ... )
 """
 
 from __future__ import annotations
@@ -26,7 +28,7 @@ from tinycua_sdk import ContentPart, FileAttachment, Tool, tool
 from Xlib import error as xerror
 
 from tinycua.cua import screen
-from tinycua.cua.display import DisplayError, DisplayManager
+from tinycua.cua.display import Display, DisplayError, DisplayManager
 from tinycua.cua.frames import FrameStore
 from tinycua.tools.workspace import Workspace
 
@@ -47,13 +49,18 @@ _SANDBOX_NOTE = (
 
 @dataclass
 class _Screen:
-    """One session's display, as seen by its tools."""
+    """One agent's display, as seen by its tools."""
 
     manager: DisplayManager
     session_id: str
+    agent_id: str
     workdir: Path
     frames: FrameStore
     sandbox: Workspace | None = None
+
+    async def display(self) -> Display:
+        """Return this agent's display, starting it on first use."""
+        return await self.manager.ensure(self.agent_id, session_id=self.session_id)
 
     async def run(self, work: Awaitable[dict]) -> dict:
         """Await a tool body, turning expected failures into error results."""
@@ -68,13 +75,15 @@ class _Screen:
         """Capture the screen (stored as a frame), or a zoomed window or region."""
         if window_id is not None and region is not None:
             raise ValueError("give window_id or a region, not both")
-        conn = (await self.manager.ensure(self.session_id)).conn
+        conn = (await self.display()).conn
         img = screen.grab(conn)
         if window_id is not None:
             return self._window(conn, img, window_id)
         if region is not None:
             return _zoomed(img, region.box(img.size), "region")
-        frame_id = await self.frames.save(self.session_id, _png(img), *img.size)
+        frame_id = await self.frames.save(
+            self.session_id, self.agent_id, _png(img), *img.size
+        )
         full = conn.screen()
         text = (
             f"Screen {full.width_in_pixels}x{full.height_in_pixels} shown as a"
@@ -96,14 +105,14 @@ class _Screen:
 
     async def windows(self) -> dict:
         """List top-level windows."""
-        conn = (await self.manager.ensure(self.session_id)).conn
+        conn = (await self.display()).conn
         return {"windows": screen.windows(conn)}
 
     async def launch(self, command: str) -> dict:
         """Start an app on the display."""
         if not command.strip():
             raise ValueError("command is empty")
-        disp = await self.manager.ensure(self.session_id)
+        disp = await self.display()
         pid = disp.launch(command, self.workdir, self.sandbox)
         result: dict[str, Any] = {"pid": pid, "display": disp.name}
         if self.sandbox is not None:
@@ -112,7 +121,7 @@ class _Screen:
 
     async def point(self, x: int, y: int) -> tuple[Any, int, int]:
         """Return the connection and screen pixels of image pixel ``(x, y)``."""
-        conn = (await self.manager.ensure(self.session_id)).conn
+        conn = (await self.display()).conn
         scale = screen.scale_of(conn)
         full = conn.screen()
         width, height = full.width_in_pixels, full.height_in_pixels
@@ -130,14 +139,19 @@ class _Screen:
 
     async def type(self, text: str) -> dict:
         """Type ``text`` into the focused window."""
-        if not text or len(text) > _MAX_TEXT:
+        if not text:
+            raise ValueError(
+                "text is empty; to clear a field use screen_key ctrl+a, "
+                "then screen_key BackSpace"
+            )
+        if len(text) > _MAX_TEXT:
             raise ValueError(f"text must be 1-{_MAX_TEXT} characters")
-        screen.type_text((await self.manager.ensure(self.session_id)).conn, text)
+        screen.type_text((await self.display()).conn, text)
         return await self.after_input()
 
     async def key(self, combo: str) -> dict:
         """Press a key combo."""
-        screen.key_combo((await self.manager.ensure(self.session_id)).conn, combo)
+        screen.key_combo((await self.display()).conn, combo)
         return await self.after_input()
 
     async def scroll(self, x: int, y: int, dy: int) -> dict:
@@ -236,6 +250,7 @@ def screen_tools(
     workdir: Path,
     frames: FrameStore,
     *,
+    agent_id: str,
     can_act: bool,
     sandbox: Workspace | None = None,
 ) -> list[Tool]:
@@ -243,7 +258,8 @@ def screen_tools(
 
     Args:
         manager: Display manager (displays start lazily on first use).
-        session_id: Session whose display the tools use.
+        session_id: The agent's session (frames and events are filed under it).
+        agent_id: The agent whose own display the tools use.
         workdir: Working directory of launched apps.
         frames: Store for captured frames.
         can_act: Include ``screen_launch`` and the input tools.
@@ -253,7 +269,7 @@ def screen_tools(
     Returns:
         ``screen_capture`` and ``screen_windows``, plus the act tools.
     """
-    s = _Screen(manager, session_id, Path(workdir), frames, sandbox)
+    s = _Screen(manager, session_id, agent_id, Path(workdir), frames, sandbox)
     view = _view_tools(s)
     return [*view, *_act_tools(s)] if can_act else view
 

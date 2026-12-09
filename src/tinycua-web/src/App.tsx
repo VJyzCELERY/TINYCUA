@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, errorMessage } from './api/client'
 import type { ModelProfile, Session, SessionInput } from './api/types'
+import { AgentLinks } from './components/AgentRef'
 import { ChatView } from './components/chat/ChatView'
 import { NewSessionDialog } from './components/dialogs/NewSessionDialog'
 import { SettingsDialog } from './components/dialogs/SettingsDialog'
@@ -14,8 +15,10 @@ const hashId = () => decodeURIComponent(window.location.hash.replace(/^#\/?s\//,
 
 function Workspace({ session, panelOpen, header }: { session: Session; panelOpen: boolean; header: (stream: ReturnType<typeof useSessionState>['stream']) => React.ReactNode }) {
   const { state, dispatch, stream } = useSessionState(session.id)
+  const [focus, setFocus] = useState<{ id: string; n: number } | null>(null)
+  const select = useCallback((id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })), [])
   return (
-    <>
+    <AgentLinks agents={state.agents} select={select}>
       {header(stream)}
       <div className="flex min-h-0 flex-1">
         <main className="min-w-0 flex-1">
@@ -23,11 +26,11 @@ function Workspace({ session, panelOpen, header }: { session: Session; panelOpen
         </main>
         {panelOpen && (
           <div className="w-[28rem] max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800">
-            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} workdir={session.workdir} />
+            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} workdir={session.workdir} focus={focus} />
           </div>
         )}
       </div>
-    </>
+    </AgentLinks>
   )
 }
 

@@ -42,18 +42,19 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `web` | `fetch_url`; `web_search` only when the `searxng_url` setting is set |
 | `memory` | `recall`, `pin`, `mark` |
 | `read_output` | `read_output` (pages through clipped `bash` output) |
-| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (one shared screen per session) |
+| `process` | `process_start` (detached command, optional `wait_port`), `process_output`, `process_stop`, `process_list`; at most 4 running per agent, all stopped when the agent's run ends |
+| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (each agent has its own screen) |
 
 ## Role table
 
 | Role | Sandboxed | Built-in tool kinds | Extra tools |
 |---|---|---|---|
 | `main` | no (no file write tools) | `read_files`, `web`, `memory`, `screen` | worker control, supervision (scope: its workers) |
-| `information_digester` | yes | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
+| `information_digester` | yes | `files`, `bash`, `process`, `web`, `memory`, `read_output`, `screen` | goal, facts, tasks, supervision (scope: whole session), delegation |
 | `fact_finder` | yes | same as information_digester | `record_fact`, `list_facts` |
 | `task_analyzer` | yes | same as information_digester | `record_fact`, `list_facts`; in a plan chain `propose_tasks` |
 | `task_assessor` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `approve_plan`, `revise_plan` |
-| `task_executor` | no (real writes) | `files`, `bash`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
+| `task_executor` | no (real writes) | `files`, `bash`, `process`, `web`, `memory`, `read_output`, `screen` | `record_fact`, `list_facts`; in a chain `declare_blocker` |
 | `result_reviewer` | yes | same as information_digester | `record_fact`, `list_facts`; in a chain `approve_result`, `request_fix`, `request_replan` |
 
 Every role gets full read access. Sandboxed roles may write, but only to
@@ -63,7 +64,7 @@ runs the app inside its own bwrap sandbox (same overlay view as its file
 tools, private `/tmp`, only the session's X socket bound in), so the app
 sees the agent's sandbox view and cannot change the user's files; main and
 the Task Executor launch apps on the host. Screen input (click, type, key,
-scroll) acts on the shared screen, so in `ask` sessions `screen_launch` and
+scroll) reaches apps outside the sandbox, so in `ask` sessions `screen_launch` and
 the input tools need approval for every role. The Task Executor's `bash`, `write` and `edit` also
 need approval in `ask` sessions.
 

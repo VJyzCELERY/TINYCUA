@@ -81,10 +81,14 @@ Every error has the body:
 | `PUT /api/settings` | Any subset of Settings | Settings (applied live) |
 
 Settings: `{"max_parallel_llm": 1, "searxng_url": null, "allow_private_fetch":
-false, "retention_days": 7, "retention_max_gb": 2, "max_iterations": 0}`.
+false, "retention_days": 7, "retention_max_gb": 2, "max_iterations": 0,
+"max_fix_rounds": 3}`.
 Validation: `max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
-`allow_private_fetch` a boolean, retention values > 0, `max_iterations` an
-integer >= 0. `max_parallel_llm` and `max_iterations` are applied live:
+`allow_private_fetch` a boolean, retention values > 0, `max_iterations` and
+`max_fix_rounds` integers >= 0. `max_parallel_llm`, `max_iterations` and
+`max_fix_rounds` are applied live. `max_fix_rounds` caps how often a Result
+Reviewer may send a task back with `request_fix` (`0` = no limit; a chain
+already past the new cap is capped at its next review).
 `max_iterations` caps the LLM turns of every agent run started afterwards
 (`0`, the default, = no limit, though the `no_progress` safety stop still
 applies; runs already going keep their cap); an agent that reaches
@@ -175,7 +179,7 @@ delegation chain the agent belongs to (`null` otherwise). Build the tree from `p
 
 | Method and path | Response |
 |---|---|
-| `GET /api/sessions/{id}/screen.png` | Latest frame of the session (`404` until a capture exists) |
+| `GET /api/sessions/{id}/screen.png` | Latest frame of the session, or of one agent with `?agent=<agent id>` (`404` until a capture exists) |
 | `GET /api/frames/{frame_id}.png` | One stored frame |
 
 ### Event stream (SSE)

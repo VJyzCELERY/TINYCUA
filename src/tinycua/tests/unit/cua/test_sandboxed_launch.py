@@ -47,7 +47,7 @@ async def test_sandboxed_launch_writes_only_to_the_sandbox(
     assert (ws.upper / "marker").read_text() == "hi\n"
     assert not (workdir / "marker").exists()
     assert not outside.exists()
-    assert result["display"] == manager.get("s1").name
+    assert result["display"] == manager.get("a1").name
     assert "sandbox" in result["sandbox"]
 
 

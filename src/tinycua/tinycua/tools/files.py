@@ -191,7 +191,7 @@ def file_tools(ws: Workspace) -> list[Tool]:  # noqa: C901 - nested tool closure
 
     @tool(name="read")
     def read(path: str, offset: int = 1, limit: int = 2000) -> str | dict:
-        """Read a file: numbered text lines or an image content part.
+        """Read a text file, or view an image file (png, jpg, webp, gif).
 
         Args:
             path: Workspace-relative path to the file.

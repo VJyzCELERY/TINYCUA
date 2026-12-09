@@ -5,6 +5,7 @@ import threading
 import httpx
 import pytest
 import uvicorn
+from tinycua.tools.browser import ManagedBrowser
 from tinycua.tools.python import ManagedPython
 from tinycua_sdk.testing import scripted_agent
 
@@ -41,8 +42,9 @@ PROFILE = {"name": "local", "base_url": "http://127.0.0.1:9/v1", "model": "m"}
 
 @pytest.fixture(autouse=True)
 def no_python_install(monkeypatch):
-    """Never download TinyCUA's managed Python in API tests."""
+    """Never download TinyCUA's managed Python or browser in API tests."""
     monkeypatch.setattr(ManagedPython, "start", lambda self: None)
+    monkeypatch.setattr(ManagedBrowser, "start", lambda self: None)
 
 
 @pytest.fixture

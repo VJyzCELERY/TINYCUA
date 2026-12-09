@@ -36,12 +36,13 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `ChangeLog` | `runtime/changes.py` | Content-addressed before/after blobs plus a unified diff for every real file change; revert. |
 | `Workspace` | `tools/workspace.py` | Path confinement to the session directory, the fresh-read rule (an existing file must be read before it is overwritten), and the copy-on-write sandbox view. |
 | `bash`, sandbox | `tools/shell.py` | Shell commands; sandboxed agents run under a bubblewrap overlay. `probe_sandbox` runs at startup. |
+| Process tools | `tools/process.py` | `AgentProcesses`: an agent's background processes (`process_start/output/stop/list`), logged to `<data>/outputs/<agent>/proc-<n>.log`. Its `close` is the agent spec's `on_end`. |
 | `OutputStore` | `tools/results.py` | Saves clipped `bash` output in full; `read_output(handle)` pages it back. |
 | Web tools | `tools/web.py` | `fetch_url` (http(s) only, public addresses unless `allow_private_fetch`, checked on every redirect hop) and `web_search` (SearXNG, only when `searxng_url` is set). |
 | Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
-| `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
-| `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
-| Screen tools | `cua/tools.py`, `cua/screen.py` | One shared screen per session. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because input acts on the shared screen. `screen_launch` of a sandboxed role runs the app inside that agent's bwrap sandbox (see [Sandbox](#sandbox)); main and the Task Executor launch on the host. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
+| `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per agent, keyed by agent id and remembering its session; apps launched with an explicit `DISPLAY`. An agent's display stops when its run ends (main's when its session is deleted); `stop_session` stops a session's displays. |
+| `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames per agent and publishes `screen.frame` with the agent's id. |
+| Screen tools | `cua/tools.py`, `cua/screen.py` | Each agent has its own screen: a window one agent opened is never on another's, and parallel workers cannot click into each other's apps. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because input reaches apps outside the sandbox. `screen_launch` of a sandboxed role runs the app inside that agent's bwrap sandbox (see [Sandbox](#sandbox)); main and the Task Executor launch on the host. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
 
 ### Sandbox
 
@@ -53,7 +54,10 @@ agent sees the session directory, but its writes land in
   to `upper`. Deletions are overlay whiteouts.
 - `bash` runs under `bwrap` with `/` bound read-only, a private `/tmp`, and an
   overlay of the session directory (`--overlay-src <workdir> --overlay <upper>
-  <work> <workdir>`). `$HOME` and the rest of the filesystem are read-only.
+  <work> <workdir>`). The real `$HOME` and the rest of the filesystem are
+  read-only; `HOME` is `/tmp/home` inside the private `/tmp`, with
+  `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` under it, so tools
+  that write to their home (browsers, npm, pip caches) work.
 - `screen_launch` runs the app under the same `bwrap` command (same overlay
   view, read-only `/`, private `/tmp`), with `DISPLAY` set to the session's
   Xvfb and only that display's socket (`/tmp/.X11-unix/X<N>`) bound in
@@ -70,6 +74,33 @@ in `Runtime.sandbox_unavailable` and sandboxed roles cannot be built
 (`RoleError`). There is no copy fallback, so without a working sandbox no
 worker can start.
 
+### Agent environment
+
+`bash` and `screen_launch` commands (host or sandboxed) do not inherit the
+server's environment. `agent_env` (`tools/shell.py`) keeps only `PATH` (minus
+the server's own virtualenv), `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`,
+`LANGUAGE`, `LC_*`, `TZ`, the proxy variables and `SSL_CERT_FILE`/`SSL_CERT_DIR`;
+API keys, tokens and the user's session variables are dropped. `bash` adds
+`TERM=dumb`, `screen_launch` adds the session's `DISPLAY`, and the managed
+Python adds its variables (below).
+
+### Agent processes
+
+`process_start` runs a command detached in its own process group and returns
+at once (with `wait_port`, after up to 30 s for that local port to accept).
+A sandboxed agent's process runs in its own long-lived `bwrap` over the
+agent's overlay, so it sees the same files as the agent's `bash` calls and
+keeps running between them; it shares the host network, so `curl
+localhost:PORT` reaches it. `process_start` is approval-gated like `bash`.
+
+Every agent command (`bash`, `process_start`) carries `TINYCUA_AGENT=<agent
+id>` in its environment. When the agent's run ends (done, failed or
+cancelled), `AgentHost.finish` awaits the spec's `on_end` hook,
+`AgentProcesses.close`: it kills each started process group, then every
+process whose environment still carries the agent's tag, so servers a `bash`
+call detached with `nohup` or `setsid` die too. `Runtime.close` runs the
+hooks of agents still running (`AgentHost.end_all`).
+
 ### Agent Python
 
 Agent commands run on TinyCUA's own CPython, not the system one.
@@ -84,14 +115,33 @@ the install, then run with `<data>/python/bin` first on `PATH`, the server's
 own `VIRTUAL_ENV` (and its `bin`) removed, and `UV_PYTHON=<data>/python/bin/python3`,
 `UV_PYTHON_DOWNLOADS=never`, `UV_LINK_MODE=copy`, `PIP_REQUIRE_VIRTUALENV=1`
 and `PYTHONNOUSERSITE=1`. `UV_CACHE_DIR` is `<data>/python/cache` on the host
-and `/tmp/tinycua-cache/uv` (the private tmpfs) in the sandbox, where `$HOME`
-and the data directory are read-only. So `python3 -m venv` and `uv venv`
+and `/tmp/tinycua-cache/uv` (the private tmpfs) in the sandbox, where the
+data directory is read-only. So `python3 -m venv` and `uv venv`
 build on the managed interpreter, and a bare `pip install` is refused. The
 `bash` tool description tells agents to install packages in a venv.
 
 If `uv` is not on `PATH` or the install fails, a WARNING is logged,
-`Runtime.python.status` is `unavailable: <reason>`, and commands keep the
-inherited environment (system Python).
+`Runtime.python.status` is `unavailable: <reason>`, and commands run on the
+system Python from the allowlisted `PATH`.
+
+### Agent browser
+
+`Runtime.open` also starts `ManagedBrowser.install` (`tools/browser.py`): when
+no `<data>/browser/chromium-*/chrome-linux64/chrome` exists yet, `uv tool run
+playwright install chromium --no-shell` downloads Playwright's Chromium there
+(about 400 MB, once). It then writes `chromium`, `chromium-browser`,
+`google-chrome` and `chrome` shell shims into `<data>/python/bin`, which agent
+commands already have first on `PATH`, so these names mean TinyCUA's browser
+in `bash`, `process_start` and `screen_launch`. Snap browsers cannot start
+inside bubblewrap; this one can. Sandboxed commands carry
+`TINYCUA_SANDBOXED=1`, and the shim then adds `--no-sandbox` (bubblewrap is
+the sandbox; Chrome's own cannot nest in it). Its profile lives under the
+sandbox's private `HOME`. The `bash` description tells agents how to take a
+headless screenshot and read it.
+
+Commands do not wait for the browser download. If it fails or `uv` is
+missing, a WARNING is logged, `Runtime.browser.status` is
+`unavailable: <reason>`, and the names resolve to whatever the system has.
 
 ### Real writes and the change log
 
@@ -236,9 +286,11 @@ that executor). Every brief of the chain uses the stored task:
   final review, the fix-round count and the agent ids.
 - `request_fix(findings)`: a fresh Task Executor (child of that reviewer;
   brief: stored task and notes, findings, previous executor message with its
-  files changed) and a fresh Result Reviewer (child of it). At most 3 fix
-  rounds (4 executions); after that `request_fix` refuses and the reviewer
-  must call `approve_result` or `request_replan`.
+  files changed) and a fresh Result Reviewer (child of it). At most
+  `max_fix_rounds` fix rounds (setting, default 3, so 4 executions; `0` = no
+  limit); after that `request_fix` refuses and the reviewer must call
+  `approve_result` or `request_replan`. Plan revisions keep their own fixed
+  limit of 3.
 - `request_replan(reason)` (reviewer) or `declare_blocker(reason)`
   (executor; no reviewer runs): a fresh Task Analyzer (child of the
   requesting agent) gets the stored task and notes, last executor message,
@@ -331,7 +383,7 @@ nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies). |
+| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies), `max_fix_rounds` (review fix rounds per task, default `3`, `0` = no limit). |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
 | `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
@@ -356,7 +408,7 @@ nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
 | `workspaces/<session_id>/` | Default session directory when none is given | no |
 | `sandboxes/<agent_run_id>/{upper,work}` | Sandbox overlays | yes |
 | `outputs/<agent_run_id>/` | Full text of clipped `bash` output | yes |
-| `frames/<session_id>/<frame_id>.png` | Screen frames | yes |
+| `frames/<session_id>/<agent_id>/<frame_id>.png` | Screen frames | yes |
 | `displays/<session_id>.log` | Xvfb and launched-app logs | by age only |
 
 The backend sweeps `sandboxes`, `outputs` and `frames` at startup and then
@@ -387,7 +439,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
 | `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Information Digester loop ended, or a stored worker was cancelled |
-| `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is `null` | each stored capture |
+| `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is the agent whose screen it is | each stored capture |
 
 ## Restart recovery
 

@@ -102,7 +102,21 @@ async def test_ensure_fails_when_xvfb_cannot_start(tmp_path):
     assert manager.get("s1") is None
 
 
-async def test_ensure_rejects_unsafe_session_id(manager):
-    """Condition: a path-like session id. Expected: DisplayError, nothing started."""
-    with pytest.raises(DisplayError, match="invalid session id"):
+async def test_ensure_rejects_unsafe_key(manager):
+    """Condition: a path-like display key. Expected: DisplayError, nothing started."""
+    with pytest.raises(DisplayError, match="invalid display key"):
         await manager.ensure("../x")
+
+
+async def test_stop_session_stops_every_display_of_that_session(manager):
+    """Condition: two agents' displays in s1 and one in s2; stop_session(s1).
+    Expected: only s2's display remains; sessions() reports it."""
+    await manager.ensure("a1", session_id="s1")
+    await manager.ensure("a2", session_id="s1")
+    await manager.ensure("b1", session_id="s2")
+    assert manager.sessions() == {"s1", "s2"}
+    manager.stop_session("s1")
+    assert manager.get("a1") is None
+    assert manager.get("a2") is None
+    assert manager.get("b1") is not None
+    assert manager.sessions() == {"s2"}

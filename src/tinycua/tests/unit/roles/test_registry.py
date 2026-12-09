@@ -23,6 +23,10 @@ SUBAGENT_TOOLS = {
     "find",
     "grep",
     "bash",
+    "process_start",
+    "process_output",
+    "process_stop",
+    "process_list",
     "fetch_url",
     "recall",
     "pin",
@@ -127,10 +131,10 @@ def test_build_spec_gives_role_tool_set(make_ctx, role, expected):
 
 
 @pytest.mark.parametrize("role", sorted(ROLES))
-def test_every_role_can_view_and_act_on_the_shared_screen(make_ctx, tmp_path, role):
+def test_every_role_can_view_and_act_on_its_screen(make_ctx, tmp_path, role):
     """Condition: a display manager and frame store in the context.
     Expected: every role gets the view tools and the launch and input tools
-    (all agents of a session share one screen)."""
+    (each agent has its own screen)."""
     data = tmp_path / "data"
     ctx = make_ctx(displays=DisplayManager(data), frames=FrameStore(data))
     screen = {n for n in _names(build_spec(ctx, role, f"{role}-1")) if "screen" in n}
@@ -167,6 +171,30 @@ async def test_screen_launch_follows_the_role_sandbox(
             await asyncio.sleep(0.05)
         assert expected.read_text() == "hi\n"
         assert real.exists() is not sandboxed
+    finally:
+        displays.stop_all()
+
+
+@pytest.mark.skipif(shutil.which("Xvfb") is None, reason="needs Xvfb")
+@pytest.mark.parametrize(
+    ("role", "stopped"), [("task_executor", True), ("main", False)]
+)
+async def test_run_end_stops_the_agent_display_except_main(
+    make_ctx, tmp_path, role, stopped
+):
+    """Condition: an agent used its screen, then its run ends (on_end).
+    Expected: its display is stopped; main's stays for the session (main's run
+    ends after every turn)."""
+    data = tmp_path / "data"
+    displays = DisplayManager(data)
+    ctx = make_ctx(displays=displays, frames=FrameStore(data))
+    aid = f"{role}-1"
+    spec = build_spec(ctx, role, aid)
+    try:
+        await _call(spec, "screen_windows")
+        assert displays.get(aid) is not None
+        await spec.on_end()
+        assert (displays.get(aid) is None) is stopped
     finally:
         displays.stop_all()
 

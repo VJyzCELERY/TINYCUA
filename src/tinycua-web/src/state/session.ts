@@ -55,7 +55,10 @@ export interface SessionState {
   pendingUser: string[]
   approvals: Record<string, PendingApproval>
   usage: Record<string, Usage>
-  frameId: string | null
+  /** Latest screen frame id per agent (each agent has its own display). */
+  frames: Record<string, string>
+  /** Agent whose screen produced the newest frame. */
+  frameAgent: string | null
   /** Per-agent counter, bumped whenever its run settles (refetch its messages). */
   settled: Record<string, number>
   /** Increments on every status change per agent (refetch its trace). */
@@ -105,7 +108,8 @@ export function initialSessionState(): SessionState {
     pendingUser: [],
     approvals: {},
     usage: {},
-    frameId: null,
+    frames: {},
+    frameAgent: null,
     settled: {},
     agentVersion: {},
     changesVersion: 0,
@@ -256,7 +260,12 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
     case 'approval.decided':
       return decideApproval(state, String(payload.id), String(payload.status))
     case 'screen.frame':
-      return { ...state, frameId: String(payload.frame_id) }
+      if (!agentId) return state
+      return {
+        ...state,
+        frames: { ...state.frames, [agentId]: String(payload.frame_id) },
+        frameAgent: agentId,
+      }
     default:
       return state
   }

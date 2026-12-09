@@ -14,7 +14,7 @@ Example:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -29,20 +29,22 @@ from tinycua.runtime.agents import AgentSpec, ToolGuard
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.memory import memory_tools
 from tinycua.store.db import Database
+from tinycua.tools.browser import BROWSER_HINT
 from tinycua.tools.files import file_tools
+from tinycua.tools.process import AgentProcesses, process_tools
 from tinycua.tools.python import PYTHON_HINT, ManagedPython
 from tinycua.tools.results import OutputStore, read_output_tool
-from tinycua.tools.shell import bash_tool, run_command
+from tinycua.tools.shell import PROCESS_HINT, bash_tool, run_command
 from tinycua.tools.web import web_tools
 from tinycua.tools.workspace import Workspace
 
 READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
-_WORKER_KINDS = ("files", "bash", "web", "memory", "read_output")
+_WORKER_KINDS = ("files", "bash", "process", "web", "memory", "read_output")
 _SUBAGENT_KINDS = (*_WORKER_KINDS, "screen")
-# Every role may view and act on the session's one shared screen. Input acts
-# outside the sandbox, so approvals gate the act tools for every role; a
-# sandboxed agent's screen_launch runs the app inside its own sandbox.
+# Every role may view and act on its own screen (one display per agent). Input
+# reaches apps outside the sandbox, so approvals gate the act tools for every
+# role; a sandboxed agent's screen_launch runs the app inside its own sandbox.
 
 
 class RoleError(ValueError):
@@ -140,11 +142,12 @@ class _Parts:
     aid: str
     ws: Workspace
     store: OutputStore
+    procs: AgentProcesses
 
 
 def _bash(p: _Parts) -> list[Tool]:
     if p.ws.sandboxed:
-        return [bash_tool(p.ws, p.store, p.ctx.python)]
+        return [bash_tool(p.ws, p.store, env=p.procs.env)]
     return [_recorded_bash(p)]
 
 
@@ -154,7 +157,9 @@ def _screen(p: _Parts) -> list[Tool]:
         return []
     sid = p.ctx.session["id"]
     sandbox = p.ws if p.ws.sandboxed else None
-    return screen_tools(displays, sid, p.ws.root, frames, can_act=True, sandbox=sandbox)
+    return screen_tools(
+        displays, sid, p.ws.root, frames, agent_id=p.aid, can_act=True, sandbox=sandbox
+    )
 
 
 _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
@@ -166,6 +171,7 @@ _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
     "web": lambda p: web_tools(p.ctx.searxng_url, p.ctx.allow_private),
     "memory": lambda p: memory_tools(p.ctx.db, p.aid),
     "read_output": lambda p: [read_output_tool(p.store)],
+    "process": lambda p: process_tools(p.procs),
     "screen": _screen,
 }
 
@@ -197,12 +203,10 @@ def build_spec(
         raise RoleError(f"invalid agent run id: {agent_run_id!r}")
     if role.sandboxed and ctx.sandbox_unavailable:
         raise RoleError(f"role {role.name} is unavailable: {ctx.sandbox_unavailable}")
-    parts = _Parts(
-        ctx,
-        agent_run_id,
-        _workspace(ctx, role, agent_run_id),
-        OutputStore(ctx.data_dir / "outputs" / agent_run_id),
-    )
+    ws = _workspace(ctx, role, agent_run_id)
+    out_dir = ctx.data_dir / "outputs" / agent_run_id
+    procs = AgentProcesses(ws, out_dir, agent_id=agent_run_id, python=ctx.python)
+    parts = _Parts(ctx, agent_run_id, ws, OutputStore(out_dir), procs)
     tools = [t for kind in role.tools for t in _KINDS[kind](parts)]
     return AgentSpec(
         role=role.name,
@@ -210,7 +214,25 @@ def build_spec(
         tools=[*tools, *extra_tools],
         priority=role.priority,
         before_tool=ctx.approvals.guard(ctx.session["id"], sandboxed=role.sandboxed),
+        on_end=_on_end(ctx, role, procs, agent_run_id),
     )
+
+
+def _on_end(
+    ctx: RoleContext, role: Role, procs: AgentProcesses, aid: str
+) -> Callable[[], Awaitable[None]]:
+    """Return the run-end hook: stop the agent's processes and its display.
+
+    Main's display is kept: main's run ends after every turn, and its screen
+    belongs to the session (stopped when the session is deleted).
+    """
+
+    async def on_end() -> None:
+        await procs.close()
+        if ctx.displays is not None and role.name != "main":
+            ctx.displays.stop(aid)
+
+    return on_end
 
 
 def sandbox_upper(ctx: RoleContext, agent_run_id: str) -> Path:
@@ -238,11 +260,12 @@ def _recorded_bash(p: _Parts) -> Tool:
             timeout: Seconds before it is killed (max 600).
         """
         before = changes.snapshot(p.ws.root)
-        result = await run_command(p.ws, command, timeout, p.store, python=p.ctx.python)
+        env = await p.procs.env()
+        result = await run_command(p.ws, command, timeout, p.store, env=env)
         result["files_changed"] = await changes.record_snapshot_diff(
             session_id, p.aid, p.ws.root, before
         )
         return result
 
-    bash.description = f"{bash.description} {PYTHON_HINT}"
+    bash.description = f"{bash.description} {PYTHON_HINT} {PROCESS_HINT} {BROWSER_HINT}"
     return bash

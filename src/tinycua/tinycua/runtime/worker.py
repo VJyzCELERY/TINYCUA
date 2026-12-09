@@ -14,7 +14,8 @@ by the runner: top-level for ``draft_tasks``, children of the failed task for
 a replan. Execution chain: Task Executor -> Result Reviewer
 (``approve_result``, ``request_fix`` or ``request_replan``), briefed from the
 stored task; ``request_fix`` runs a fresh executor/reviewer pair (at most
-``MAX_ROUNDS`` times); ``request_replan`` or the executor's
+``Workers.max_fix_rounds`` times: the ``max_fix_rounds`` setting, 0 = no
+limit); ``request_replan`` or the executor's
 ``declare_blocker`` runs a plan chain on the failed task. The runner, not the
 agents, counts rounds and enforces caps. Approval is explicit: only
 ``approve_plan`` / ``approve_result`` approve. The task is marked ``done``
@@ -64,6 +65,8 @@ ContextFor = Callable[[str], Awaitable[RoleContext]]
 
 
 MAX_ROUNDS = 3
+# Default for the ``max_fix_rounds`` setting (review fix rounds per task).
+DEFAULT_MAX_FIX_ROUNDS = 3
 """Revision rounds of a plan chain and fix rounds of an execution chain."""
 
 FULL_GOAL_ROLES = frozenset({"information_digester", "task_analyzer", "task_assessor"})
@@ -217,6 +220,8 @@ class Workers:
             store: Goal, fact and task store.
         """
         self.host, self.contexts, self.store = host, contexts, store
+        # Review fix rounds per task (the ``max_fix_rounds`` setting); 0 = no limit.
+        self.max_fix_rounds = DEFAULT_MAX_FIX_ROUNDS
         self._watchers: dict[str, asyncio.Task[dict[str, Any] | None]] = {}
         self._links: dict[str, Handoff] = {}
 
@@ -692,7 +697,7 @@ class Workers:
                 "result_reviewer",
                 _REVIEW.format(task=chain.brief, report=executor.text),
                 executor.aid,
-                capped=chain.rounds >= MAX_ROUNDS,
+                capped=0 < self.max_fix_rounds <= chain.rounds,
             )
             if reviewer.error:
                 return self._stopped(chain, reviewer.error)
