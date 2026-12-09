@@ -15,6 +15,7 @@ from Xlib import XK, X
 from Xlib import display as xdisplay
 from Xlib import error as xerror
 from Xlib.ext import xtest
+from Xlib.protocol import event as xevent
 
 MAX_WIDTH = 1280
 _ALIASES = {
@@ -65,6 +66,51 @@ def window_rect(conn: xdisplay.Display, window_id: int) -> tuple[int, int, int, 
     geo = win.get_geometry()
     pos = root.translate_coords(win, 0, 0)
     return pos.x, pos.y, geo.width, geo.height
+
+
+def fit_windows(conn: xdisplay.Display) -> None:
+    """Move (and if needed shrink) top-level windows so each fits on the screen.
+
+    Xvfb has no window manager, so apps place windows themselves and often
+    leave edges off screen, where they cannot be seen or clicked.
+    """
+    scr = conn.screen()
+    width, height = scr.width_in_pixels, scr.height_in_pixels
+    for win in scr.root.query_tree().children:
+        try:
+            if win.get_attributes().map_state != X.IsViewable:
+                continue
+            geo = win.get_geometry()
+            w, h = min(geo.width, width), min(geo.height, height)
+            x, y = min(max(geo.x, 0), width - w), min(max(geo.y, 0), height - h)
+            if (x, y, w, h) != (geo.x, geo.y, geo.width, geo.height):
+                win.configure(x=x, y=y, width=w, height=h)
+        except xerror.XError:
+            continue  # destroyed meanwhile
+    conn.sync()
+
+
+def close_window(conn: xdisplay.Display, window_id: int) -> None:
+    """Ask a top-level window to close (``WM_DELETE_WINDOW``), else disconnect its app.
+
+    Raises:
+        ValueError: ``window_id`` is not a shown top-level window.
+    """
+    if window_id not in {w["id"] for w in windows(conn)}:
+        raise ValueError(f"no window {window_id}; see screen_windows")
+    win = conn.create_resource_object("window", window_id)
+    delete = conn.intern_atom("WM_DELETE_WINDOW")
+    if delete in (win.get_wm_protocols() or []):
+        protocols = conn.intern_atom("WM_PROTOCOLS")
+        event = xevent.ClientMessage(
+            window=win,
+            client_type=protocols,
+            data=(32, [delete, X.CurrentTime, 0, 0, 0]),
+        )
+        win.send_event(event)
+    else:
+        win.kill_client()
+    conn.sync()
 
 
 def windows(conn: xdisplay.Display) -> list[dict[str, Any]]:

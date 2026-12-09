@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 from xhelpers import (
     call,
+    client_command,
     launch_client,
     log_lines,
     make_tools,
@@ -39,12 +40,14 @@ async def _settled(log, prefix, count):
 
 def test_tool_sets_follow_can_act(manager, frames, workdir):
     """Condition: build with and without can_act. Expected: view tools only,
-    or view plus act tools; every act tool is approval-gated."""
+    or view plus act tools; every act tool except screen_close (own screen
+    only) is approval-gated."""
     view = make_tools(manager, frames, workdir, can_act=False)
     act = make_tools(manager, frames, workdir, can_act=True)
     assert set(view) == VIEW_TOOLS == {"screen_capture", "screen_windows"}
     assert set(act) == VIEW_TOOLS | ACT_TOOLS
-    assert ACT_TOOLS <= GATED_TOOLS
+    assert ACT_TOOLS - {"screen_close"} <= GATED_TOOLS
+    assert "screen_close" not in GATED_TOOLS
     assert not VIEW_TOOLS & GATED_TOOLS
 
 
@@ -241,3 +244,33 @@ async def test_each_agent_has_its_own_screen(manager, frames, workdir, bus):
     assert "Only A1" not in names
     assert manager.get("a1").name != manager.get("a2").name
     assert bus.events[-1][3] == "a2"
+
+
+async def test_windows_past_the_screen_edge_are_moved_on_screen(tools, workdir):
+    """Condition: an app opens a 600x300 window at (1000, 700) on the 1280x800
+    screen. Expected: screen_windows reports it moved fully on screen, same size."""
+    command = f"X_CLIENT_GEOMETRY=1000,700,600,300 {client_command('Edge App')}"
+    await call(tools, "screen_launch", command=command)
+
+    async def edge():
+        listed = (await call(tools, "screen_windows"))["windows"]
+        win = next((w for w in listed if w["name"] == "Edge App"), None)
+        return win if win and win["x"] == 680 else None
+
+    win = await wait_for(edge)
+    assert (win["x"], win["y"], win["width"], win["height"]) == (680, 500, 600, 300)
+
+
+async def test_screen_close_removes_the_window(tools, workdir):
+    """Condition: an app window is open; screen_close it.
+    Expected: the window is gone from screen_windows; an unknown id is an error."""
+    _, _, win = await launch_client(tools, workdir, title="Closable")
+
+    await call(tools, "screen_close", window_id=win["id"])
+
+    async def gone():
+        names = [w["name"] for w in (await call(tools, "screen_windows"))["windows"]]
+        return "Closable" not in names
+
+    await wait_for(gone)
+    assert "error" in await call(tools, "screen_close", window_id=999999)
