@@ -86,8 +86,15 @@ It uses the LLM gate's priority lane.
   left off."), or continue an ended one with a message),
   `steer_worker(worker_id, message)` (queue instructions for a running
   worker), `cancel_worker(worker_id)` (the worker and every subagent of it
-  that has not ended, running or not, also after a restart). They only act
-  on workers this main agent started.
+  that has not ended, running or not, also after a restart). They act on
+  workers this main agent started and, except `cancel_worker`, on any agent
+  working for one of them (its `worker_id`): `steer_worker(<agent id>, ...)`
+  queues the message straight into that agent's run (read at its next step,
+  or when it resumes if paused), `pause_worker` holds it, `resume_worker`
+  releases a held one (an ended chain agent cannot be resumed; the result
+  names its worker). `cancel_worker` on a chain agent is refused and names
+  the worker to cancel. Steering a worker that is waiting for chain agents
+  says so and names them, so main does not claim the message reached them.
 - **Guards:** a successful `start_worker` starts every goal and ends main's
   turn right after the tool (no further LLM turn; later calls of that model
   turn are not run). The reply shown to the user is generated: `Started N

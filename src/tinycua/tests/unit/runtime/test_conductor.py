@@ -3,6 +3,7 @@
 import pytest
 
 from tinycua.roles import RoleContext
+from tinycua.runtime.agents import AgentSpec
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.conductor import Conductor
 from tinycua.runtime.control import SessionControl
@@ -683,3 +684,66 @@ async def test_main_status_block_names_the_working_folder(runtime, script, condu
     system = script.clients[-1].calls[0][0]["content"]
     assert f"Working folder: {runtime['session']['workdir']}" in system
     assert "relative to the working folder" in system
+
+
+async def _worker_with_chain_agent(runtime, script, conductor):
+    """A running worker plus a running Task Executor working for it."""
+    host, sid = runtime["host"], runtime["session"]["id"]
+    script.queue["main"] = [[_call("start_worker", goals=[GOAL]), {"content": "s"}]]
+    script.turns["information_digester"] = [
+        {"content": "word " * 300, "chunk_delay": 0.02}
+    ]
+    script.turns["task_executor"] = [{"content": "word " * 300, "chunk_delay": 0.02}]
+    await conductor.send(sid, "go")
+    [worker] = await _workers(runtime)
+    wid = worker["id"]
+    eid = await host.create(sid, "task_executor", parent_id=wid, worker_id=wid)
+    await host.start(
+        eid, AgentSpec("task_executor", "sys"), [{"role": "user", "content": "do"}]
+    )
+    return sid, wid, eid
+
+
+async def test_main_controls_an_agent_working_for_its_worker(
+    runtime, script, conductor
+):
+    """Condition: a worker's Task Executor is running; main steers it, holds it,
+    resumes it, tries to cancel it, and steers the worker itself.
+
+    Expected: the steer reaches the executor's transcript and the result names
+    it; the hold survives main's turn; resume releases it; cancel is refused and
+    names the worker; the worker steer says the worker is waiting for the
+    executor and names it.
+    """
+    host = runtime["host"]
+    sid, wid, eid = await _worker_with_chain_agent(runtime, script, conductor)
+    script.queue["main"] = [
+        [
+            _call("steer_worker", worker_id=eid, message="skip the screenshots"),
+            _call("pause_worker", worker_id=eid),
+            _call("cancel_worker", worker_id=eid),
+            _call("steer_worker", worker_id=wid, message="hurry"),
+            {"content": "done"},
+        ],
+        [_call("resume_worker", worker_id=eid), {"content": "resumed"}],
+    ]
+    await conductor.send(sid, "nudge the executor")
+    main = await conductor.main_id(sid)
+    steer, pause, cancel, worker_steer = (await _tool_results(host, main))[-4:]
+    assert eid in steer
+    assert "queued" in steer
+    assert pause == f"agent {eid} held"
+    assert cancel.startswith("error:")
+    assert wid in cancel
+    assert eid in worker_steer
+    row = await host.get(eid)
+    assert (row["status"], row["hold"]) == ("paused", 1)
+
+    await conductor.send(sid, "let it go on")
+    assert (await _tool_results(host, main))[-1] == f"agent {eid} resumed"
+    await host.wait(eid)
+    texts = [str(m["content"]) for m in await host.messages(eid)]
+    assert any("skip the screenshots" in t for t in texts)
+    script.turns["main"] = [{"content": "reported"}]
+    await conductor.cancel_worker(wid)
+    await conductor.drain()
