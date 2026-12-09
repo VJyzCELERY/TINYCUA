@@ -255,3 +255,28 @@ async def test_end_all_runs_pending_on_end_hooks(runtime, script):
     await host.cancel(aid)
     await host.wait(aid)
     assert calls == [1]
+
+
+async def test_turn_budget_nudges_at_n_and_2n_turns(runtime, script):
+    """Condition: a spec with turn_budget 2 runs five tool turns, then answers.
+    Expected: a nudge naming the turn count arrives after turn 2 and after
+    turn 4, and the run still finishes normally (no hard stop)."""
+    host, sid = runtime["host"], runtime["session"]["id"]
+    turns = [
+        {"tool_calls": [{"name": "echo", "arguments": {"text": f"step {i}"}}]}
+        for i in range(5)
+    ]
+    script.turns["main"] = [*turns, {"content": "final"}]
+    aid = await host.create(sid, "main")
+    spec = AgentSpec("main", "sys", [echo], turn_budget=2, budget_note="Wrap up now.")
+    await host.start(aid, spec, [{"role": "user", "content": "go"}])
+    assert await host.wait(aid) == "final"
+    nudges = [
+        m["content"]
+        for m in await host.messages(aid)
+        if m["role"] == "user" and "Wrap up now." in str(m["content"])
+    ]
+    assert nudges == [
+        "You have used 2 turns. Wrap up now.",
+        "You have used 4 turns. Wrap up now.",
+    ]

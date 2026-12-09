@@ -74,6 +74,10 @@ class AgentSpec:
             ``max_iterations`` (the global setting); ``0`` means no limit.
         on_end: Awaited once when this start's run ends (done, failed or
             cancelled), e.g. to stop the agent's background processes.
+        turn_budget: Soft LLM-turn budget per start: after ``turn_budget``
+            and ``2 * turn_budget`` turns the run is steered with "You have
+            used N turns. <budget_note>"; ``0`` = no nudges. Never stops it.
+        budget_note: What the nudge asks the agent to do.
     """
 
     role: str
@@ -83,6 +87,8 @@ class AgentSpec:
     before_tool: ToolGuard | None = None
     max_iterations: int | None = None
     on_end: Callable[[], Awaitable[None]] | None = None
+    turn_budget: int = 0
+    budget_note: str = ""
 
 
 def default_agent_factory(spec: AgentSpec, model: LanguageModel) -> Agent:
@@ -104,6 +110,7 @@ class _HostHooks(LoopHooks):
         self._tool_calls: list[tuple[str, dict[str, Any]]] = []
         self._pending: dict[str, Any] | None = None
         self._flushed_at = 0.0
+        self._turns = 0
 
     def llm_slot(self, ctx: RunContext) -> AbstractAsyncContextManager[Any]:  # noqa: ARG002
         return self.host.gate.slot(priority=self.spec.priority)
@@ -122,6 +129,11 @@ class _HostHooks(LoopHooks):
 
     async def on_turn_end(self, ctx: RunContext, messages: list[dict]) -> None:
         await self.persist(ctx.agent_id, messages)
+        self._turns += 1
+        budget = self.spec.turn_budget
+        run = self.host.live(ctx.agent_id)
+        if budget and self._turns in (budget, 2 * budget) and run is not None:
+            run.steer(f"You have used {self._turns} turns. {self.spec.budget_note}")
 
     async def persist(self, agent_run_id: str, messages: list[dict]) -> None:
         for seq in range(self.persisted, len(messages)):

@@ -43,7 +43,7 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `memory` | `recall`, `pin`, `mark` |
 | `read_output` | `read_output` (pages through clipped `bash` output) |
 | `process` | `process_start` (detached command, optional `wait_port`), `process_output`, `process_stop`, `process_list`; at most 4 running per agent, all stopped when the agent's run ends |
-| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (each agent has its own screen) |
+| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll`, `screen_close` (each agent has its own screen) |
 
 ## Role table
 
@@ -86,8 +86,15 @@ It uses the LLM gate's priority lane.
   left off."), or continue an ended one with a message),
   `steer_worker(worker_id, message)` (queue instructions for a running
   worker), `cancel_worker(worker_id)` (the worker and every subagent of it
-  that has not ended, running or not, also after a restart). They only act
-  on workers this main agent started.
+  that has not ended, running or not, also after a restart). They act on
+  workers this main agent started and, except `cancel_worker`, on any agent
+  working for one of them (its `worker_id`): `steer_worker(<agent id>, ...)`
+  queues the message straight into that agent's run (read at its next step,
+  or when it resumes if paused), `pause_worker` holds it, `resume_worker`
+  releases a held one (an ended chain agent cannot be resumed; the result
+  names its worker). `cancel_worker` on a chain agent is refused and names
+  the worker to cancel. Steering a worker that is waiting for chain agents
+  says so and names them, so main does not claim the message reached them.
 - **Guards:** a successful `start_worker` starts every goal and ends main's
   turn right after the tool (no further LLM turn; later calls of that model
   turn are not run). The reply shown to the user is generated: `Started N
@@ -234,25 +241,35 @@ changes happen only through `execute_task`.
   prompt keeps it to this task: change only the files the task names, run
   the task's own check (not the goal's acceptance), and add only the smallest
   stub (or say so) when the check needs another task's work; visual checks
-  apply only when the task is visual work.
+  apply only when the task is visual work. It checks with the cheapest
+  evidence (no self-built test tools or browser automation unless the task
+  asks), starts servers with `process_start` and stops them before
+  reporting, reads image files instead of opening them on screen, and does
+  not debug the environment. A fix-round brief says "Fix these findings
+  only; do not add other work."
 - **Handoff:** finishing with a short report means the work is ready for
   review. If it cannot do the task as given it calls
   `declare_blocker(reason)`, which ends its run; no reviewer runs and the
   task is re-planned.
 - **Last message (guidance):** what it did and the commands it ran, how it
-  checked the result, and anything it could not do. It need not list
+  checked the result, how to start and check the app (the reviewer has its
+  own screen and starts it itself), and anything it could not do. It need not list
   changed files; the runtime appends them.
 
 ### result_reviewer (Result Reviewer)
 
 - **Purpose:** check the Task Executor's work on one task itself; it does
-  not fix anything. The prompt makes it a gap-hunter: the executor's report
-  is claims to verify, every requirement of the task is checked one by one
-  (the goal summary is context only), changes outside the task's scope are
-  flagged with `request_fix`, it keeps looking for gaps after the first checks pass, and
-  for visual results it states what the zoomed screenshot shows against the
-  expected value. It approves only after actively looking for problems;
-  when in doubt it requests a fix.
+  not fix anything. It judges only the task's listed requirements (the goal
+  summary is context only): the executor's report is claims to verify, each
+  requirement is checked with the cheapest reliable evidence, reusing the
+  executor's commands and tests instead of building new test tools, then it
+  looks once more for gaps the user would notice. It approves when every
+  requirement is met and mentions extra or out-of-scope work in the review
+  instead of requesting a fix for it; `request_fix` findings quote the
+  requirement they are about. It does not debug the environment: when a
+  check is blocked it uses another way or reports what it could not check.
+  For visual results it starts the app itself and states what the zoomed
+  screenshot shows against the expected value.
 - **Verdict:** exactly one of `approve_result(review)`,
   `request_fix(findings)` (a fresh Task Executor fixes) or
   `request_replan(reason)` (the task is too big or wrong); each ends its

@@ -38,7 +38,11 @@ from tinycua.runtime.worker import Workers
 logger = logging.getLogger(__name__)
 
 _WORKER = "information_digester"
-_NOT_YOURS = "error: no worker {} of yours; use list_workers"
+_NOT_YOURS = "error: no worker or agent {} of yours; use list_workers or list_agents"
+_ONLY_WORKERS = (
+    "error: cancel_worker stops whole workers; {aid} works for worker {wid}."
+    " Steer or pause {aid}, or cancel_worker('{wid}')"
+)
 CONTINUE_MESSAGE = "Continue where you left off."
 _STALE_HINT = (
     "Stale workers above: ask the user, then resume_worker(worker_id, message)"
@@ -160,6 +164,9 @@ class Conductor:
         """Wait until every watched worker and its report turn has finished."""
         while self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
+            # Finished tasks leave the set in their done callbacks; awaiting
+            # already-done tasks never yields, so let those callbacks run.
+            await asyncio.sleep(0)
 
     async def continue_worker(
         self, session_id: str, worker_id: str, message: str | None = None
@@ -413,7 +420,55 @@ class Conductor:
                 return r["id"]
         return None
 
+    async def _subagent(
+        self, session_id: str, mid: str, aid: str
+    ) -> dict[str, Any] | None:
+        """Row of an agent working for one of main's workers (not a worker)."""
+        workers = {r["id"] for r in await self._workers_of(session_id, mid)}
+        if aid in workers:
+            return None
+        rows = await self.host.list(session_id)
+        row = next((r for r in rows if r["id"] == aid), None)
+        return row if row is not None and row["worker_id"] in workers else None
+
+    async def _steer_subagent(self, row: dict[str, Any], message: str) -> str:
+        """Queue a message straight into an agent of a worker's chain."""
+        aid = row["id"]
+        if not await self.host.steer(aid, message):
+            return f"error: agent {aid} is not running; it has ended"
+        when = "when it resumes" if row["status"] == "paused" else "at its next step"
+        return f"message queued for agent {aid} ({row['role']}); it reads it {when}"
+
+    async def _resume_subagent(self, row: dict[str, Any], message: str | None) -> str:
+        """Release a held agent of a worker's chain (ended ones cannot resume)."""
+        aid, wid = row["id"], row["worker_id"]
+        if self.host.live(aid) is None:
+            return (
+                f"error: agent {aid} has ended; only a worker can be continued"
+                f" (resume_worker('{wid}', message))"
+            )
+        if not row["hold"]:
+            return (
+                f"error: agent {aid} is not held; use steer_worker to add instructions"
+            )
+        await self.control.release(aid, message)
+        return f"agent {aid} resumed"
+
+    async def _busy_note(self, session_id: str, wid: str) -> str:
+        """Tell main which chain agents a worker is waiting for, if any."""
+        busy = [a for a in await self._live_tree(session_id, wid) if a != wid]
+        if not busy:
+            return ""
+        return (
+            f"; it is waiting for {', '.join(busy)} and reads your message after"
+            f" that finishes. To reach that agent now, steer_worker('{busy[0]}', ...)"
+        )
+
     async def _pause(self, session_id: str, mid: str, wid: str) -> str:
+        if (sub := await self._subagent(session_id, mid, wid)) is not None:
+            if not await self.control.hold(sub["id"]):
+                return f"error: agent {wid} is not running"
+            return f"agent {wid} held"
         if error := await self._not_yours(session_id, mid, wid):
             return error
         if not await self._for_tree(session_id, wid, self.control.hold):
@@ -423,6 +478,8 @@ class Conductor:
     async def _resume(
         self, session_id: str, mid: str, wid: str, message: str | None, by_user: bool
     ) -> str:
+        if (sub := await self._subagent(session_id, mid, wid)) is not None:
+            return await self._resume_subagent(sub, message)
         if error := await self._not_yours(session_id, mid, wid):
             return error
         if not by_user and await self._cancelled_by_user(wid):
@@ -445,13 +502,18 @@ class Conductor:
         return f"worker {wid} continued"
 
     async def _steer(self, session_id: str, mid: str, wid: str, message: str) -> str:
+        if (sub := await self._subagent(session_id, mid, wid)) is not None:
+            return await self._steer_subagent(sub, message)
         if error := await self._not_yours(session_id, mid, wid):
             return error
         if not await self.host.steer(wid, message):
             return f"error: worker {wid} is not running; use resume_worker"
-        return f"message queued for worker {wid}"
+        note = await self._busy_note(session_id, wid)
+        return f"message queued for worker {wid}{note}"
 
     async def _cancel(self, session_id: str, mid: str, wid: str) -> str:
+        if (sub := await self._subagent(session_id, mid, wid)) is not None:
+            return _ONLY_WORKERS.format(aid=wid, wid=sub["worker_id"])
         if error := await self._not_yours(session_id, mid, wid):
             return error
         if not await self.cancel_worker(wid):
@@ -496,29 +558,30 @@ class Conductor:
 
         @tool(name="pause_worker")
         async def pause_worker(worker_id: str) -> str:
-            """Hold a running worker until you resume it.
+            """Hold a running worker, or one agent working for it, until resumed.
 
             Args:
-                worker_id: Worker to hold.
+                worker_id: Worker id, or the id of an agent working for it.
             """
             return await self._pause(session_id, mid, worker_id)
 
         @tool(name="resume_worker")
         async def resume_worker(worker_id: str, message: str | None = None) -> str:
-            """Resume a held or interrupted worker, or continue an ended one.
+            """Resume a held worker or agent, or continue an ended worker.
 
             Args:
-                worker_id: Worker to resume.
+                worker_id: Worker id, or the id of an agent working for it.
                 message: New instructions or the user's answer to its question.
             """
             return await self._resume(session_id, mid, worker_id, message, by_user)
 
         @tool(name="steer_worker")
         async def steer_worker(worker_id: str, message: str) -> str:
-            """Add instructions to a running worker.
+            """Add instructions to a running worker or to one agent working for it.
 
             Args:
-                worker_id: Worker to steer.
+                worker_id: Worker id, or the id of an agent working for it
+                    (from list_agents) to reach that agent directly.
                 message: The new instructions.
             """
             return await self._steer(session_id, mid, worker_id, message)

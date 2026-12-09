@@ -34,7 +34,14 @@ from tinycua.tools.workspace import Workspace
 
 VIEW_TOOLS = frozenset({"screen_capture", "screen_windows"})
 ACT_TOOLS = frozenset(
-    {"screen_launch", "screen_click", "screen_type", "screen_key", "screen_scroll"}
+    {
+        "screen_launch",
+        "screen_click",
+        "screen_type",
+        "screen_key",
+        "screen_scroll",
+        "screen_close",
+    }
 )
 _SETTLE = 0.3
 _MAX_TEXT = 2000
@@ -76,6 +83,7 @@ class _Screen:
         if window_id is not None and region is not None:
             raise ValueError("give window_id or a region, not both")
         conn = (await self.display()).conn
+        screen.fit_windows(conn)
         img = screen.grab(conn)
         if window_id is not None:
             return self._window(conn, img, window_id)
@@ -104,9 +112,16 @@ class _Screen:
         return _zoomed(img, tuple(box), f"window-{window_id}")
 
     async def windows(self) -> dict:
-        """List top-level windows."""
+        """List top-level windows (moved on screen first)."""
         conn = (await self.display()).conn
+        screen.fit_windows(conn)
         return {"windows": screen.windows(conn)}
+
+    async def close(self, window_id: int) -> dict:
+        """Close one window."""
+        screen.close_window((await self.display()).conn, window_id)
+        await asyncio.sleep(_SETTLE)
+        return {"closed": window_id}
 
     async def launch(self, command: str) -> dict:
         """Start an app on the display."""
@@ -316,10 +331,12 @@ def _view_tools(s: _Screen) -> list[Tool]:
 def _act_tools(s: _Screen) -> list[Tool]:
     @tool(name="screen_launch")
     async def screen_launch(command: str) -> dict:
-        """Start a GUI app on the virtual display (detached, in the session dir).
+        """Start a GUI app on your virtual display (detached, in the session dir).
 
-        If you are sandboxed, the app runs inside your sandbox and sees your
-        sandbox view of the files.
+        Launch a browser once and reuse its window (ctrl+l, type the URL,
+        Return; F5 reloads) instead of launching it again; close windows you
+        no longer need with screen_close. If you are sandboxed, the app runs
+        inside your sandbox and sees your sandbox view of the files.
 
         Args:
             command: Shell command line, e.g. ``gedit notes.txt``.
@@ -368,4 +385,20 @@ def _act_tools(s: _Screen) -> list[Tool]:
         """
         return await s.run(s.scroll(x, y, dy))
 
-    return [screen_launch, screen_click, screen_type, screen_key, screen_scroll]
+    @tool(name="screen_close")
+    async def screen_close(window_id: int) -> dict:
+        """Close a window on your screen (ids from screen_windows).
+
+        Args:
+            window_id: Window id from screen_windows.
+        """
+        return await s.run(s.close(window_id))
+
+    return [
+        screen_launch,
+        screen_click,
+        screen_type,
+        screen_key,
+        screen_scroll,
+        screen_close,
+    ]

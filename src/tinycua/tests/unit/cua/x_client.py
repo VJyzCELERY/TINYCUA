@@ -1,6 +1,7 @@
 """Tiny X client for CUA tests: a titled window that logs input to a file.
 
-Usage: ``python x_client.py <log-file> <title>``. Writes ``env DISPLAY
+Usage: ``python x_client.py <log-file> <title>`` (``X_CLIENT_GEOMETRY=x,y,w,h``
+optionally sets the window rectangle). Writes ``env DISPLAY
 WAYLAND_DISPLAY`` once, then one line per key press (``key <keysym> <state>``)
 and button press (``button <n> <x> <y>``).
 """
@@ -18,11 +19,14 @@ def main() -> None:
     log = Path(sys.argv[1])
     d = display.Display()
     screen = d.screen()
+    x, y, w, h = map(
+        int, os.environ.get("X_CLIENT_GEOMETRY", "50,60,300,200").split(",")
+    )
     win = screen.root.create_window(
-        50,
-        60,
-        300,
-        200,
+        x,
+        y,
+        w,
+        h,
         0,
         screen.root_depth,
         background_pixel=screen.white_pixel,

@@ -98,8 +98,9 @@ _REVIEW = (
     "Review the work on this task.\n{task}\n\nTask Executor's last message:\n{report}"
 )
 _FIX = (
-    "{task}\n\nThe Result Reviewer asked for fixes:\n"
-    "{findings}\n\nPrevious Task Executor's last message:\n{report}"
+    "{task}\n\nThe Result Reviewer asked for fixes:\n{findings}\n\n"
+    "Fix these findings only; do not add other work. The rest of the task is"
+    " already done.\n\nPrevious Task Executor's last message:\n{report}"
 )
 _REPLAN = (
     "This task failed and needs a new plan.\n{task}\n\n"
