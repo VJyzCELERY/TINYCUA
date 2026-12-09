@@ -130,7 +130,12 @@ class _Screen:
 
     async def type(self, text: str) -> dict:
         """Type ``text`` into the focused window."""
-        if not text or len(text) > _MAX_TEXT:
+        if not text:
+            raise ValueError(
+                "text is empty; to clear a field use screen_key ctrl+a, "
+                "then screen_key BackSpace"
+            )
+        if len(text) > _MAX_TEXT:
             raise ValueError(f"text must be 1-{_MAX_TEXT} characters")
         screen.type_text((await self.manager.ensure(self.session_id)).conn, text)
         return await self.after_input()

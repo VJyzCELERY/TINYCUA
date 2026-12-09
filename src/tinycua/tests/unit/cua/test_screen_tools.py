@@ -217,3 +217,10 @@ async def test_tools_report_display_failure(tmp_path, frames, workdir):
     tools = make_tools(manager, frames, workdir)
     assert "could not start" in (await call(tools, "screen_capture"))["error"]
     assert "error" in await call(tools, "screen_windows")
+
+
+async def test_type_empty_text_explains_how_to_clear_a_field(tools):
+    """Condition: screen_type with empty text (an agent trying to clear a field).
+    Expected: an error that names the key combo that clears a field."""
+    result = await call(tools, "screen_type", text="")
+    assert "ctrl+a" in result["error"]
