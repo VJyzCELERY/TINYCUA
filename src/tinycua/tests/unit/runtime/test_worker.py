@@ -683,6 +683,7 @@ async def test_exec_chain_fix_runs_fresh_executor_and_reviewer(
         "keep it small",
         "wrong text",
         "did v1",
+        "Fix these findings only",
     ):
         assert text in brief
     assert result.startswith("APPROVED task #")
