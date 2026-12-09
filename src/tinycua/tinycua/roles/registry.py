@@ -71,6 +71,8 @@ class Role:
             launch and input on the session's shared screen).
         sandboxed: Writes go to a sandbox overlay instead of the workdir.
         priority: Use the LLM gate's priority lane (main agent only).
+        turn_budget: Soft turn budget (see ``AgentSpec.turn_budget``).
+        budget_note: What the budget nudge asks for.
     """
 
     name: str
@@ -78,6 +80,8 @@ class Role:
     tools: tuple[str, ...]
     sandboxed: bool
     priority: bool = False
+    turn_budget: int = 0
+    budget_note: str = ""
 
     def instructions(self) -> str:
         """Return the role's system prompt text."""
@@ -97,8 +101,22 @@ ROLES: dict[str, Role] = {
         _role("fact_finder", _SUBAGENT_KINDS, True),
         _role("task_analyzer", _SUBAGENT_KINDS, True),
         _role("task_assessor", _SUBAGENT_KINDS, True),
-        _role("task_executor", _SUBAGENT_KINDS, False),
-        _role("result_reviewer", _SUBAGENT_KINDS, True),
+        _role(
+            "task_executor",
+            _SUBAGENT_KINDS,
+            False,
+            turn_budget=60,
+            budget_note="Finish the current check, stop your processes and"
+            " write your report now.",
+        ),
+        _role(
+            "result_reviewer",
+            _SUBAGENT_KINDS,
+            True,
+            turn_budget=30,
+            budget_note="Finish the current check and give your verdict now;"
+            " say in the review what you could not check.",
+        ),
     )
 }
 
@@ -215,6 +233,8 @@ def build_spec(
         priority=role.priority,
         before_tool=ctx.approvals.guard(ctx.session["id"], sandboxed=role.sandboxed),
         on_end=_on_end(ctx, role, procs, agent_run_id),
+        turn_budget=role.turn_budget,
+        budget_note=role.budget_note,
     )
 
 

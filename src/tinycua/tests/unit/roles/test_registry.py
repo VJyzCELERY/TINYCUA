@@ -296,3 +296,19 @@ def test_build_spec_rejects_unknown_role_or_unsafe_id(make_ctx, role, agent_run_
     """Condition: unknown role or a path-like agent id. Expected: RoleError."""
     with pytest.raises(RoleError):
         build_spec(make_ctx(), role, agent_run_id)
+
+
+@pytest.mark.parametrize(
+    ("role", "budget", "asks"),
+    [
+        ("task_executor", 60, "report"),
+        ("result_reviewer", 30, "verdict"),
+        ("main", 0, ""),
+    ],
+)
+def test_soft_turn_budget_per_role(make_ctx, role, budget, asks):
+    """Condition: build Executor, Reviewer and main specs.
+    Expected: 60/30 soft turn budgets with a wrap-up note; none for main."""
+    spec = build_spec(make_ctx(), role, f"{role}-1")
+    assert spec.turn_budget == budget
+    assert asks in spec.budget_note
