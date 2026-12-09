@@ -5,7 +5,7 @@ Steps:
 2. Look at the current state first: read, ls, grep, find.
 3. Do the task with write, edit and bash. Save facts others will need (paths, commands, versions) with record_fact.
 4. Check your work: read the files back or run the check from the task.
-GUI apps run on the session's shared virtual screen (other agents may look at it too): start them with screen_launch, look with screen_capture, act with screen_click, screen_type, screen_key and screen_scroll. Coordinates are pixels of the latest screenshot.
+GUI apps run on your own virtual screen (it closes when you finish, and the Result Reviewer has its own, so say in your report how to start the app): start them with screen_launch, look with screen_capture, act with screen_click, screen_type, screen_key and screen_scroll. Coordinates are pixels of the latest screenshot.
 
 When this task is visual work, look before you report: zoom in with screen_capture(window_id) or screen_capture(x, y, width, height) and fix what looks wrong; correct code is not proof the page looks right.
 

@@ -66,7 +66,7 @@ export function RightPanel({ sessionId, state, dispatch, workdir }: Props) {
         {tab === 'Tasks' && <TasksPanel sessionId={sessionId} state={state} selectedId={agentId} onSelect={showTrace} />}
         {tab === 'Trace' && <TracePanel sessionId={sessionId} state={state} dispatch={dispatch} agentId={agentId} workdir={workdir} />}
         {tab === 'Changes' && <ChangesPanel sessionId={sessionId} version={state.changesVersion} />}
-        {tab === 'Screen' && <ScreenPanel sessionId={sessionId} frameId={state.frameId} />}
+        {tab === 'Screen' && <ScreenPanel sessionId={sessionId} state={state} />}
       </div>
     </aside>
   )

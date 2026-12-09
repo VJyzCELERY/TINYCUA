@@ -43,7 +43,7 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `memory` | `recall`, `pin`, `mark` |
 | `read_output` | `read_output` (pages through clipped `bash` output) |
 | `process` | `process_start` (detached command, optional `wait_port`), `process_output`, `process_stop`, `process_list`; at most 4 running per agent, all stopped when the agent's run ends |
-| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (one shared screen per session) |
+| `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll` (each agent has its own screen) |
 
 ## Role table
 
@@ -64,7 +64,7 @@ runs the app inside its own bwrap sandbox (same overlay view as its file
 tools, private `/tmp`, only the session's X socket bound in), so the app
 sees the agent's sandbox view and cannot change the user's files; main and
 the Task Executor launch apps on the host. Screen input (click, type, key,
-scroll) acts on the shared screen, so in `ask` sessions `screen_launch` and
+scroll) reaches apps outside the sandbox, so in `ask` sessions `screen_launch` and
 the input tools need approval for every role. The Task Executor's `bash`, `write` and `edit` also
 need approval in `ask` sessions.
 

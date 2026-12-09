@@ -14,7 +14,7 @@ Example:
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -42,9 +42,9 @@ READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _WORKER_KINDS = ("files", "bash", "process", "web", "memory", "read_output")
 _SUBAGENT_KINDS = (*_WORKER_KINDS, "screen")
-# Every role may view and act on the session's one shared screen. Input acts
-# outside the sandbox, so approvals gate the act tools for every role; a
-# sandboxed agent's screen_launch runs the app inside its own sandbox.
+# Every role may view and act on its own screen (one display per agent). Input
+# reaches apps outside the sandbox, so approvals gate the act tools for every
+# role; a sandboxed agent's screen_launch runs the app inside its own sandbox.
 
 
 class RoleError(ValueError):
@@ -157,7 +157,9 @@ def _screen(p: _Parts) -> list[Tool]:
         return []
     sid = p.ctx.session["id"]
     sandbox = p.ws if p.ws.sandboxed else None
-    return screen_tools(displays, sid, p.ws.root, frames, can_act=True, sandbox=sandbox)
+    return screen_tools(
+        displays, sid, p.ws.root, frames, agent_id=p.aid, can_act=True, sandbox=sandbox
+    )
 
 
 _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
@@ -212,8 +214,25 @@ def build_spec(
         tools=[*tools, *extra_tools],
         priority=role.priority,
         before_tool=ctx.approvals.guard(ctx.session["id"], sandboxed=role.sandboxed),
-        on_end=procs.close,
+        on_end=_on_end(ctx, role, procs, agent_run_id),
     )
+
+
+def _on_end(
+    ctx: RoleContext, role: Role, procs: AgentProcesses, aid: str
+) -> Callable[[], Awaitable[None]]:
+    """Return the run-end hook: stop the agent's processes and its display.
+
+    Main's display is kept: main's run ends after every turn, and its screen
+    belongs to the session (stopped when the session is deleted).
+    """
+
+    async def on_end() -> None:
+        await procs.close()
+        if ctx.displays is not None and role.name != "main":
+            ctx.displays.stop(aid)
+
+    return on_end
 
 
 def sandbox_upper(ctx: RoleContext, agent_run_id: str) -> Path:

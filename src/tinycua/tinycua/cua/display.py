@@ -1,13 +1,13 @@
-"""Per-session virtual X displays (Xvfb) and the apps launched on them.
+"""Per-agent virtual X displays (Xvfb) and the apps launched on them.
 
-Each session lazily gets its own ``Xvfb :N`` on a free display number. Apps
+Each agent lazily gets its own ``Xvfb :N`` on a free display number. Apps
 run with an explicit ``DISPLAY=:N`` and no Wayland or X auth variables, so
 nothing ever reaches the user's real screen. Every process runs in its own
-process group and is killed when the session's display stops.
+process group and is killed when the agent's display stops.
 
 Example:
     >>> displays = DisplayManager(data_dir)
-    >>> disp = await displays.ensure(session_id)
+    >>> disp = await displays.ensure(agent_id, session_id=session_id)
     >>> disp.launch("gedit", workdir)
     >>> displays.stop_all()
 """
@@ -129,7 +129,11 @@ class Display:
 
 
 class DisplayManager:
-    """Start, look up and stop the virtual display of each session."""
+    """Start, look up and stop the virtual display of each agent.
+
+    Displays are keyed by agent run id; each remembers its session so a
+    deleted session's displays can be stopped together.
+    """
 
     def __init__(
         self,
@@ -150,51 +154,67 @@ class DisplayManager:
         self.log_dir = data_dir / "displays"
         self.xvfb, self.size, self.python = xvfb, size, python
         self._displays: dict[str, Display] = {}
+        self._session: dict[str, str] = {}
         self._lock = asyncio.Lock()
 
-    def get(self, session_id: str) -> Display | None:
-        """Return the session's running display, or ``None``."""
-        return self._displays.get(session_id)
+    def get(self, key: str) -> Display | None:
+        """Return the running display of ``key`` (an agent id), or ``None``."""
+        return self._displays.get(key)
 
-    async def ensure(self, session_id: str) -> Display:
-        """Return the session's display, starting a fresh one if needed.
+    def sessions(self) -> set[str]:
+        """Return the sessions that have a running display."""
+        return {self._session[k] for k in self._displays}
+
+    async def ensure(self, key: str, *, session_id: str | None = None) -> Display:
+        """Return ``key``'s display, starting a fresh one if needed.
+
+        Args:
+            key: Owner of the display (an agent run id).
+            session_id: The owner's session (defaults to ``key``).
 
         Raises:
-            DisplayError: Unsafe session id, or Xvfb did not start.
+            DisplayError: Unsafe key, or Xvfb did not start.
         """
-        if not _SAFE_ID.fullmatch(session_id):
-            raise DisplayError(f"invalid session id: {session_id!r}")
+        if not _SAFE_ID.fullmatch(key):
+            raise DisplayError(f"invalid display key: {key!r}")
         async with self._lock:
-            current = self._displays.get(session_id)
+            current = self._displays.get(key)
             if current is not None and current.process.poll() is None:
                 return current
-            self.stop(session_id)
-            self._displays[session_id] = await self._start(session_id)
-            return self._displays[session_id]
+            self.stop(key)
+            self._displays[key] = await self._start(key)
+            self._session[key] = session_id or key
+            return self._displays[key]
 
-    def stop(self, session_id: str) -> None:
-        """Kill the session's apps and display (no-op when none runs)."""
-        disp = self._displays.pop(session_id, None)
+    def stop(self, key: str) -> None:
+        """Kill ``key``'s apps and display (no-op when none runs)."""
+        disp = self._displays.pop(key, None)
+        self._session.pop(key, None)
         if disp is not None:
             disp.close()
-            log.info("display stopped session=%s display=%s", session_id, disp.name)
+            log.info("display stopped key=%s display=%s", key, disp.name)
+
+    def stop_session(self, session_id: str) -> None:
+        """Stop every display that belongs to ``session_id``."""
+        for key in [k for k, sid in self._session.items() if sid == session_id]:
+            self.stop(key)
 
     def stop_all(self) -> None:
-        """Stop every session's display."""
-        for session_id in list(self._displays):
-            self.stop(session_id)
+        """Stop every display."""
+        for key in list(self._displays):
+            self.stop(key)
 
-    async def _start(self, session_id: str) -> Display:
+    async def _start(self, key: str) -> Display:
         """Launch Xvfb on a free display number, retrying on collisions."""
         self.log_dir.mkdir(parents=True, exist_ok=True)
-        log_file = (self.log_dir / f"{session_id}.log").open("ab")
+        log_file = (self.log_dir / f"{key}.log").open("ab")
         tried: set[int] = set()
         for _ in range(_ATTEMPTS):
             number = self._free_number(tried)
             tried.add(number)
             disp = await self._try_start(number, log_file)
             if disp is not None:
-                log.info("display started session=%s display=:%d", session_id, number)
+                log.info("display started key=%s display=:%d", key, number)
                 return disp
         log_file.close()
         raise DisplayError(f"could not start {self.xvfb} after {_ATTEMPTS} attempts")

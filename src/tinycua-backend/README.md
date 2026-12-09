@@ -175,7 +175,7 @@ delegation chain the agent belongs to (`null` otherwise). Build the tree from `p
 
 | Method and path | Response |
 |---|---|
-| `GET /api/sessions/{id}/screen.png` | Latest frame of the session (`404` until a capture exists) |
+| `GET /api/sessions/{id}/screen.png` | Latest frame of the session, or of one agent with `?agent=<agent id>` (`404` until a capture exists) |
 | `GET /api/frames/{frame_id}.png` | One stored frame |
 
 ### Event stream (SSE)

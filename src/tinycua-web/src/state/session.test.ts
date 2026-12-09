@@ -211,10 +211,13 @@ describe('other events', () => {
     const state = apply([
       ev('llm.usage', { input_tokens: 10, output_tokens: 2, total_tokens: 12 }, 'w1'),
       ev('llm.usage', { input_tokens: 5, output_tokens: 1, total_tokens: 6 }, 'w1'),
-      ev('screen.frame', { frame_id: 'f7', width: 10, height: 10 }, null),
+      ev('screen.frame', { frame_id: 'f7', width: 10, height: 10 }, 'a1'),
+      ev('screen.frame', { frame_id: 'f8', width: 10, height: 10 }, 'a2'),
+      ev('screen.frame', { frame_id: 'f9', width: 10, height: 10 }, 'a1'),
     ])
     expect(state.usage.w1).toEqual({ input: 15, output: 3, total: 18 })
-    expect(state.frameId).toBe('f7')
+    expect(state.frames).toEqual({ a1: 'f9', a2: 'f8' })
+    expect(state.frameAgent).toBe('a1')
   })
 })
 

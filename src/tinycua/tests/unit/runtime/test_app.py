@@ -132,17 +132,18 @@ async def test_runtime_wires_screen_and_stops_displays_on_close(tmp_path, script
     try:
         session = await rt.sessions.create(title="s", workdir=str(tmp_path))
         ctx = await rt.context(session["id"])
-        disp = await rt.displays.ensure(session["id"])
-        frame_id = await rt.frames.save(session["id"], b"png", 1, 1)
+        aid = await rt.host.create(session["id"], "task_executor")
+        disp = await rt.displays.ensure(aid, session_id=session["id"])
+        frame_id = await rt.frames.save(session["id"], aid, b"png", 1, 1)
 
         assert (ctx.displays, ctx.frames) == (rt.displays, rt.frames)
-        rows = await rt.db.fetch_all("SELECT type FROM events")
-        assert "screen.frame" in [r["type"] for r in rows]
+        rows = await rt.db.fetch_all("SELECT type, agent_run_id FROM events")
+        assert ("screen.frame", aid) in [(r["type"], r["agent_run_id"]) for r in rows]
         assert rt.frames.latest(session["id"]) == rt.frames.path(frame_id)
     finally:
         await rt.close()
     assert disp.process.poll() is not None
-    assert rt.displays.get(session["id"]) is None
+    assert rt.displays.get(aid) is None
 
 
 async def test_runtime_starts_managed_python_and_browser(tmp_path, script, monkeypatch):

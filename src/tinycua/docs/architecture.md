@@ -40,9 +40,9 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `OutputStore` | `tools/results.py` | Saves clipped `bash` output in full; `read_output(handle)` pages it back. |
 | Web tools | `tools/web.py` | `fetch_url` (http(s) only, public addresses unless `allow_private_fetch`, checked on every redirect hop) and `web_search` (SearXNG, only when `searxng_url` is set). |
 | Retention | `runtime/retention.py` | `sweep` removes expired, then oldest, per-agent directories; `expire_files` removes old display logs; the backend runs both hourly. |
-| `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per session; apps launched with an explicit `DISPLAY`. |
-| `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames and publishes `screen.frame`. |
-| Screen tools | `cua/tools.py`, `cua/screen.py` | One shared screen per session. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because input acts on the shared screen. `screen_launch` of a sandboxed role runs the app inside that agent's bwrap sandbox (see [Sandbox](#sandbox)); main and the Task Executor launch on the host. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
+| `DisplayManager` | `cua/display.py` | One lazily started `Xvfb :N` (1280x800, N in 100..999) per agent, keyed by agent id and remembering its session; apps launched with an explicit `DISPLAY`. An agent's display stops when its run ends (main's when its session is deleted); `stop_session` stops a session's displays. |
+| `FrameStore` | `cua/frames.py` | Stores screen captures as PNG frames per agent and publishes `screen.frame` with the agent's id. |
+| Screen tools | `cua/tools.py`, `cua/screen.py` | Each agent has its own screen: a window one agent opened is never on another's, and parallel workers cannot click into each other's apps. Every role gets `screen_capture`, `screen_windows`, `screen_launch` and XTEST input (click, type, key, scroll); the input and launch tools are approval-gated in `ask` mode for every role, sandboxed or not, because input reaches apps outside the sandbox. `screen_launch` of a sandboxed role runs the app inside that agent's bwrap sandbox (see [Sandbox](#sandbox)); main and the Task Executor launch on the host. Captures are at most 1280 px wide and every full-screen capture is stored as a frame. `screen_capture(window_id)` or `screen_capture(x, y, width, height)` crops a window or region and zooms it by a whole factor (up to 4x, within 1280x800) so small details get more image tokens; the text gives the offset and zoom for mapping clicks back. |
 
 ### Sandbox
 
@@ -406,7 +406,7 @@ nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
 | `workspaces/<session_id>/` | Default session directory when none is given | no |
 | `sandboxes/<agent_run_id>/{upper,work}` | Sandbox overlays | yes |
 | `outputs/<agent_run_id>/` | Full text of clipped `bash` output | yes |
-| `frames/<session_id>/<frame_id>.png` | Screen frames | yes |
+| `frames/<session_id>/<agent_id>/<frame_id>.png` | Screen frames | yes |
 | `displays/<session_id>.log` | Xvfb and launched-app logs | by age only |
 
 The backend sweeps `sandboxes`, `outputs` and `frames` at startup and then
@@ -437,7 +437,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
 | `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Information Digester loop ended, or a stored worker was cancelled |
-| `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is `null` | each stored capture |
+| `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is the agent whose screen it is | each stored capture |
 
 ## Restart recovery
 

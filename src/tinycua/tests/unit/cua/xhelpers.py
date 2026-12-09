@@ -24,15 +24,28 @@ class RecordingBus:
     def __init__(self):
         self.events = []
 
-    async def publish(self, session_id, type_, payload, **_kw):
-        self.events.append((session_id, type_, payload))
+    async def publish(self, session_id, type_, payload, agent_run_id=None):
+        self.events.append((session_id, type_, payload, agent_run_id))
 
 
 def make_tools(
-    manager, frames, workdir, *, can_act=True, session_id="s1", sandbox=None
+    manager,
+    frames,
+    workdir,
+    *,
+    can_act=True,
+    session_id="s1",
+    agent_id="a1",
+    sandbox=None,
 ):
     tools = screen_tools(
-        manager, session_id, workdir, frames, can_act=can_act, sandbox=sandbox
+        manager,
+        session_id,
+        workdir,
+        frames,
+        agent_id=agent_id,
+        can_act=can_act,
+        sandbox=sandbox,
     )
     return {t.name: t for t in tools}
 
