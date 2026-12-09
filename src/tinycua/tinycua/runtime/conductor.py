@@ -389,8 +389,14 @@ class Conductor:
         if len(active) + len(texts) > cap:
             return (
                 f"error: at most {cap} worker(s) may run at once (max_parallel_llm);"
-                f" {len(active)} active, {len(texts)} asked; nothing started."
-                " Wait for a report, or cancel_worker one."
+                f" {len(active)} active, {len(texts)} asked; nothing started. "
+                + (
+                    "Wait for a report, or cancel_worker one."
+                    if active
+                    else "If these are parts of one request, start one goal that"
+                    " lists every requirement the user gave (do not drop any;"
+                    " the worker plans the parts itself)."
+                )
             )
         started = []
         for goal in texts:

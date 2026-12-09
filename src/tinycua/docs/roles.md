@@ -105,7 +105,9 @@ It uses the LLM gate's priority lane.
   goal, two equal goals, a goal one of main's active workers already has
   (whitespace and case ignored), or more workers than the cap. The cap is
   the `max_parallel_llm` setting (the LLM gate's limit): main's active
-  (not ended) workers plus the new goals may not exceed it, and the tool's
+  (not ended) workers plus the new goals may not exceed it (with no active
+  worker the error tells main to put the parts of one request into one goal
+  that keeps every requirement), and the tool's
   description states it ("Start up to N worker(s) at once"). `resume_worker` refuses a worker that is
   running and not held (use `steer_worker`); an interrupt-paused worker
   during main's turn can still be resumed.

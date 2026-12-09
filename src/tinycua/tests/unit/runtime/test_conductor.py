@@ -747,3 +747,20 @@ async def test_main_controls_an_agent_working_for_its_worker(
     script.turns["main"] = [{"content": "reported"}]
     await conductor.cancel_worker(wid)
     await conductor.drain()
+
+
+async def test_over_cap_goals_are_told_to_combine_without_dropping_parts(
+    runtime, script, conductor
+):
+    """Condition: cap 1, no active worker, main asks for two goals at once.
+    Expected: nothing starts; the error tells main to put both into one goal
+    keeping every requirement (exp4: a 9B main dropped the frontend instead)."""
+    sid = runtime["session"]["id"]
+    script.queue["main"] = [
+        [_call("start_worker", goals=["backend", "frontend"]), {"content": "k"}]
+    ]
+    await conductor.send(sid, "go")
+    (error,) = await _tool_results(runtime["host"], await conductor.main_id(sid))
+    assert not await _workers(runtime)
+    assert "one goal" in error
+    assert "every requirement" in error
