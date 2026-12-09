@@ -18,6 +18,7 @@ from pathlib import Path
 
 from tinycua_sdk import Tool, tool
 
+from tinycua.tools.browser import BROWSER_HINT
 from tinycua.tools.python import PYTHON_HINT, ManagedPython
 from tinycua.tools.results import OutputStore
 from tinycua.tools.workspace import Workspace, remove_tree
@@ -72,7 +73,8 @@ def agent_env(*, sandboxed: bool) -> dict[str, str]:
 
     Keeps :data:`_ENV_KEEP` and ``LC_*``, minus the server's own virtualenv on
     ``PATH``. Sandboxed commands get a writable ``HOME`` (and XDG dirs) in
-    their private ``/tmp`` so browsers, npm and pip caches work.
+    their private ``/tmp`` so browsers, npm and pip caches work, and
+    ``TINYCUA_SANDBOXED=1`` (the browser shim then skips Chrome's sandbox).
 
     Args:
         sandboxed: The command runs under bubblewrap.
@@ -88,6 +90,7 @@ def agent_env(*, sandboxed: bool) -> dict[str, str]:
             XDG_CACHE_HOME=f"{SANDBOX_HOME}/.cache",
             XDG_CONFIG_HOME=f"{SANDBOX_HOME}/.config",
             XDG_DATA_HOME=f"{SANDBOX_HOME}/.local/share",
+            TINYCUA_SANDBOXED="1",
         )
     return env
 
@@ -271,5 +274,5 @@ def bash_tool(
             return await run_command(ws, command, timeout, store, env=await env())
         return await run_command(ws, command, timeout, store, python=python)
 
-    bash.description = f"{bash.description} {PYTHON_HINT} {PROCESS_HINT}"
+    bash.description = f"{bash.description} {PYTHON_HINT} {PROCESS_HINT} {BROWSER_HINT}"
     return bash

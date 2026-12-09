@@ -7,6 +7,7 @@ from tinycua_sdk import tool
 
 from tinycua.runtime.agents import AgentSpec
 from tinycua.runtime.app import Runtime
+from tinycua.tools.browser import ManagedBrowser
 from tinycua.tools.python import ManagedPython
 
 
@@ -144,18 +145,21 @@ async def test_runtime_wires_screen_and_stops_displays_on_close(tmp_path, script
     assert rt.displays.get(session["id"]) is None
 
 
-async def test_runtime_starts_managed_python(tmp_path, script, monkeypatch):
+async def test_runtime_starts_managed_python_and_browser(tmp_path, script, monkeypatch):
     """Condition: open a runtime.
     Expected: its managed Python install starts in the background, under the
     data dir, and is shared by role contexts and the display manager."""
     started = []
     monkeypatch.setattr(ManagedPython, "start", lambda self: started.append(self))
+    monkeypatch.setattr(ManagedBrowser, "start", lambda self: started.append(self))
     rt = await Runtime.open(tmp_path / "data", agent_factory=script.factory)
     try:
         session = await rt.sessions.create(title="s", workdir=str(tmp_path))
         ctx = await rt.context(session["id"])
-        assert started == [rt.python]
+        assert started == [rt.python, rt.browser]
         assert rt.python.root == tmp_path / "data" / "python"
+        assert rt.browser.root == tmp_path / "data" / "browser"
+        assert rt.browser.bin_dir == rt.python.bin_dir
         assert ctx.python is rt.python is rt.displays.python
     finally:
         await rt.close()

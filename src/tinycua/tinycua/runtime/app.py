@@ -38,6 +38,7 @@ from tinycua.runtime.sessions import Sessions
 from tinycua.runtime.work import WorkStore
 from tinycua.runtime.worker import Workers
 from tinycua.store.db import Database
+from tinycua.tools.browser import ManagedBrowser
 from tinycua.tools.python import ManagedPython
 from tinycua.tools.shell import probe_sandbox
 
@@ -52,6 +53,8 @@ class Runtime:
         sandbox_unavailable: Why sandboxed roles cannot run, or ``None``.
         python: TinyCUA's agent interpreter (installing in the background;
             ``python.status`` says whether agents got it).
+        browser: TinyCUA's agent Chromium (installing in the background; its
+            shims share the Python shim directory).
     """
 
     data_dir: Path
@@ -69,6 +72,7 @@ class Runtime:
     displays: DisplayManager
     frames: FrameStore
     python: ManagedPython
+    browser: ManagedBrowser
 
     @classmethod
     async def open(
@@ -107,6 +111,8 @@ class Runtime:
         control = SessionControl(host)
         python = ManagedPython(data_dir)
         python.start()
+        browser = ManagedBrowser(data_dir, python.bin_dir)
+        browser.start()
         rt = cls(
             data_dir=data_dir,
             db=db,
@@ -123,6 +129,7 @@ class Runtime:
             displays=DisplayManager(data_dir, python=python),
             frames=FrameStore(data_dir, bus),
             python=python,
+            browser=browser,
         )
         rt.workers = Workers(host, rt.context, WorkStore(db))
         rt.conductor = Conductor(host, rt.workers, control)
@@ -161,4 +168,5 @@ class Runtime:
         await self.host.end_all()
         self.displays.stop_all()
         await self.python.close()
+        await self.browser.close()
         await self.db.close()

@@ -6,6 +6,7 @@ from tinycua.runtime.agents import AgentHost
 from tinycua.runtime.events import EventBus
 from tinycua.runtime.gate import LLMGate
 from tinycua.runtime.sessions import Sessions
+from tinycua.tools.browser import ManagedBrowser
 from tinycua.tools.python import ManagedPython
 
 
@@ -47,8 +48,9 @@ class Script:
 
 @pytest.fixture(autouse=True)
 def no_python_install(monkeypatch):
-    """Never download TinyCUA's managed Python in runtime tests."""
+    """Never download TinyCUA's managed Python or browser in runtime tests."""
     monkeypatch.setattr(ManagedPython, "start", lambda self: None)
+    monkeypatch.setattr(ManagedBrowser, "start", lambda self: None)
 
 
 @pytest.fixture

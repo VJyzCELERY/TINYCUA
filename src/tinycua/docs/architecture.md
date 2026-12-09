@@ -124,6 +124,25 @@ If `uv` is not on `PATH` or the install fails, a WARNING is logged,
 `Runtime.python.status` is `unavailable: <reason>`, and commands run on the
 system Python from the allowlisted `PATH`.
 
+### Agent browser
+
+`Runtime.open` also starts `ManagedBrowser.install` (`tools/browser.py`): when
+no `<data>/browser/chromium-*/chrome-linux64/chrome` exists yet, `uv tool run
+playwright install chromium --no-shell` downloads Playwright's Chromium there
+(about 400 MB, once). It then writes `chromium`, `chromium-browser`,
+`google-chrome` and `chrome` shell shims into `<data>/python/bin`, which agent
+commands already have first on `PATH`, so these names mean TinyCUA's browser
+in `bash`, `process_start` and `screen_launch`. Snap browsers cannot start
+inside bubblewrap; this one can. Sandboxed commands carry
+`TINYCUA_SANDBOXED=1`, and the shim then adds `--no-sandbox` (bubblewrap is
+the sandbox; Chrome's own cannot nest in it). Its profile lives under the
+sandbox's private `HOME`. The `bash` description tells agents how to take a
+headless screenshot and read it.
+
+Commands do not wait for the browser download. If it fails or `uv` is
+missing, a WARNING is logged, `Runtime.browser.status` is
+`unavailable: <reason>`, and the names resolve to whatever the system has.
+
 ### Real writes and the change log
 
 The Task Executor writes the real session directory. Its file tools record each

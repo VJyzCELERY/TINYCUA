@@ -29,6 +29,7 @@ from tinycua.runtime.agents import AgentSpec, ToolGuard
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.memory import memory_tools
 from tinycua.store.db import Database
+from tinycua.tools.browser import BROWSER_HINT
 from tinycua.tools.files import file_tools
 from tinycua.tools.process import AgentProcesses, process_tools
 from tinycua.tools.python import PYTHON_HINT, ManagedPython
@@ -247,5 +248,5 @@ def _recorded_bash(p: _Parts) -> Tool:
         )
         return result
 
-    bash.description = f"{bash.description} {PYTHON_HINT} {PROCESS_HINT}"
+    bash.description = f"{bash.description} {PYTHON_HINT} {PROCESS_HINT} {BROWSER_HINT}"
     return bash
