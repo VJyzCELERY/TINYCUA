@@ -51,15 +51,20 @@ server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
   becomes the normal tool card when it starts (the Trace view does the same).
   Enter sends, Shift+Enter inserts a newline, Stop interrupts the main
   turn.
+- **Agent chips:** agent ids (`<role>-<8 hex>`) in markdown text, worker
+  report cards and tool calls that address an agent (`agent_id` or
+  `worker_id` argument) render as chips (role, short id, status dot; the
+  tooltip has the full id, status, task and title). Clicking one opens that
+  agent's trace in the side panel. Ids inside fenced code blocks stay text.
 - **Side panel tabs** (Left/Right arrows switch tabs):
 
 | Tab | Shows |
 |---|---|
-| Agents | Live agent tree with status and hold indicator; pause, resume, cancel. Selecting an agent opens its trace. |
+| Agents | Live agent tree with status, hold indicator and short agent id (full id in the tooltip, copy button); pause, resume, cancel. Selecting an agent opens its trace. |
 | Tasks | Per worker: status, current goal (collapsed to "Goal vN — <summary>", the full goal when expanded), task tree with statuses and results, and recorded facts (source and agent). Refreshes when work tools finish or a worker ends. Selecting a worker opens its trace. |
 | Trace | Message timeline of the selected agent (default: main) with token usage, and JSON/JSONL export links. |
 | Changes | Recorded file changes with diffs and revert. |
-| Screen | The latest frame of the session's virtual display. |
+| Screen | Each agent has its own virtual display. Shows the latest frame of the agent that captured last, with a "Screen of" picker for the other agents with frames. |
 
 - **Dialogs:** Settings (model profiles with "Fetch models", max parallel LLM
   calls, SearXNG URL, private fetch, retention) and New session (title,

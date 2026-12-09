@@ -35,7 +35,21 @@ test('shows each agent sandbox copy or the session workdir', () => {
   expect(screen.getByText('/sb/d1')).toBeInTheDocument()
   expect(screen.getByText('workdir:')).toBeInTheDocument()
   expect(screen.getByText('sandbox:')).toBeInTheDocument()
-  expect(screen.getAllByRole('button', { name: /^Copy/ })).toHaveLength(2)
+  expect(screen.getAllByRole('button', { name: /^Copy .* path$/ })).toHaveLength(2)
+})
+
+test('shows each agent short id with the full id and a copy button', () => {
+  // Condition: a Result Reviewer with a role-prefixed id.
+  // Expected: its 8-hex suffix is shown, the full id is the tooltip, and it can be copied.
+  const reviewer = agent('result_reviewer-a516681a', 'result_reviewer', '/sb/r')
+  const state = {
+    ...initialSessionState(),
+    agents: { [reviewer.id]: reviewer },
+    agentOrder: [reviewer.id],
+  }
+  render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  expect(screen.getByText('a516681a')).toHaveAttribute('title', 'result_reviewer-a516681a')
+  expect(screen.getByRole('button', { name: 'Copy agent id result_reviewer-a516681a' })).toBeInTheDocument()
 })
 
 test('tags agents of a task chain with their task number', () => {

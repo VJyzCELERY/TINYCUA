@@ -2,6 +2,7 @@ import { useState, type Dispatch } from 'react'
 import { api, errorMessage } from '../../api/client'
 import type { AgentSummary } from '../../api/types'
 import { agentLocation, agentTree, isActive, type AgentNode, type SessionAction, type SessionState } from '../../state/session'
+import { AgentIdLabel } from '../AgentRef'
 import { PathLabel } from '../PathLabel'
 import { StatusBadge } from '../StatusBadge'
 
@@ -48,6 +49,7 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: 
               <span className="truncate text-xs text-neutral-500">{agent.title}</span>
               {agent.task_id != null && <span className="shrink-0 text-xs text-neutral-500">task #{agent.task_id}</span>}
             </button>
+            <AgentIdLabel id={agent.id} />
             {agent.hold && <span className="text-xs text-amber-600 dark:text-amber-400">held</span>}
             <StatusBadge status={agent.status} />
             {agent.role !== 'main' && !ended && (

@@ -15,16 +15,24 @@ interface Props {
   dispatch: Dispatch<SessionAction>
   /** Session workdir: where agents without a sandbox write. */
   workdir: string
+  /** Request to show an agent's trace (an agent chip was clicked); n makes repeats distinct. */
+  focus?: { id: string; n: number } | null
 }
 
 /** Tabbed side panel: agents, tasks, trace, changes and screen. */
-export function RightPanel({ sessionId, state, dispatch, workdir }: Props) {
+export function RightPanel({ sessionId, state, dispatch, workdir, focus = null }: Props) {
   const [tab, setTab] = useState<Tab>('Agents')
   const [selected, setSelected] = useState<string | null>(null)
   const agentId = selected ?? state.mainId
   const showTrace = (id: string) => {
     setSelected(id)
     setTab('Trace')
+  }
+  // A chip elsewhere asked for an agent's trace: adjust state while rendering.
+  const [seenFocus, setSeenFocus] = useState(focus)
+  if (focus !== seenFocus) {
+    setSeenFocus(focus)
+    if (focus) showTrace(focus.id)
   }
 
   function onKeyDown(event: React.KeyboardEvent) {

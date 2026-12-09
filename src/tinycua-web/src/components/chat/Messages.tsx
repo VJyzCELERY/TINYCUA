@@ -1,4 +1,5 @@
 import type { ChatItem, WorkerReport } from '../../state/chat'
+import { AgentChip } from '../AgentRef'
 import { Markdown } from '../Markdown'
 import { StatusBadge } from '../StatusBadge'
 import { ToolCallView } from './ToolCallView'
@@ -47,7 +48,7 @@ export function WorkerReportCard({ report }: { report: WorkerReport }) {
   return (
     <section aria-label="Worker report" className="card border-sky-500/40 bg-sky-500/5 p-3 text-sm">
       <div className="mb-1 flex items-center gap-2 font-medium">
-        Worker <code className="font-mono">{report.workerId}</code> finished
+        Worker <AgentChip id={report.workerId} /> finished
         <StatusBadge status={report.status} />
       </div>
       {report.summary && <Markdown text={report.summary} />}
