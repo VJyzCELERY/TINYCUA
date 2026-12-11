@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { AgentSummary, StreamEvent } from '../api/types'
-import { agentTree, initialSessionState, sessionReducer, type SessionState } from './session'
+import { agentTree, initialSessionState, sessionReducer, statusCounts, type SessionState } from './session'
 
 let nextSeq = 1
 function ev(
@@ -280,5 +280,17 @@ describe('work refresh', () => {
     expect(state.workVersion).toBe(work.length)
     state = apply([ev('agent.status', { status: 'failed', hold: false }, 'd1')], state)
     expect(state.workVersion).toBe(work.length + 1)
+  })
+})
+
+describe('status groups', () => {
+  test('counts agents per call-strip group', () => {
+    // Condition: one agent per status, plus a held paused agent and an unknown status.
+    // Expected: pending and unknown are not counted; paused counts held and unheld;
+    // failed, cancelled and interrupted count as stopped.
+    const statuses = ['awaiting_approval', 'running', 'running', 'paused', 'done', 'failed', 'cancelled', 'interrupted', 'pending', 'warming_up']
+    const agents = statuses.map((status, i) => ({ ...agent(`a${i}`, 'task_executor'), status }) as AgentSummary)
+    agents.push({ ...agent('h1', 'information_digester'), status: 'paused', hold: true })
+    expect(statusCounts(agents)).toEqual({ need: 1, running: 2, paused: 2, done: 1, stopped: 3 })
   })
 })

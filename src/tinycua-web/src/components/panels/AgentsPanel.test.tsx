@@ -1,8 +1,10 @@
-import { render, screen } from '@testing-library/react'
-import { expect, test, vi } from 'vitest'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
 import type { AgentSummary } from '../../api/types'
 import { initialSessionState } from '../../state/session'
 import { AgentsPanel } from './AgentsPanel'
+
+afterEach(() => vi.unstubAllGlobals())
 
 function agent(id: string, role: string, sandbox: string | null, parent: string | null = null): AgentSummary {
   return {
@@ -83,4 +85,72 @@ test('tags agents of a task chain with their task number', () => {
   render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
   expect(screen.getAllByText(/^task #/)).toHaveLength(1)
   expect(screen.getByText('task #3')).toBeInTheDocument()
+})
+
+function sessionWith(agents: AgentSummary[]) {
+  return {
+    ...initialSessionState(),
+    agents: Object.fromEntries(agents.map((a) => [a.id, a])),
+    agentOrder: agents.map((a) => a.id),
+  }
+}
+
+const crew = () => [
+  agent('m1', 'main', null),
+  { ...agent('d1', 'information_digester', '/sb/d1', 'm1'), status: 'paused' as const, hold: true },
+  { ...agent('e1', 'task_executor', null, 'd1'), status: 'done' as const },
+]
+
+test('lays agents out as a table with agent, status and context columns', () => {
+  render(<AgentsPanel state={sessionWith(crew())} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  expect(screen.getByRole('table')).toBeInTheDocument()
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Agent', 'Status', 'Context', 'Actions'])
+  expect(screen.getAllByRole('row')).toHaveLength(4)
+})
+
+test('ended agents recede', () => {
+  // Condition: a done Task Executor beside a running main agent.
+  // Expected: only the done row uses the muted text colour.
+  render(<AgentsPanel state={sessionWith(crew())} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  expect(screen.getByText('task_executor').closest('tr')).toHaveClass('text-muted')
+  expect(screen.getByText('main').closest('tr')).not.toHaveClass('text-muted')
+})
+
+test('a status filter lists matching agents and can be cleared', () => {
+  // Condition: filter set to paused.
+  // Expected: only the held worker is listed, unindented, and Clear filter reports back.
+  const onClearFilter = vi.fn()
+  render(
+    <AgentsPanel state={sessionWith(crew())} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" filter="paused" onClearFilter={onClearFilter} />,
+  )
+  expect(screen.getAllByRole('row')).toHaveLength(2)
+  expect(screen.getByText('information_digester')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }))
+  expect(onClearFilter).toHaveBeenCalled()
+})
+
+test('a filter with no match says so', () => {
+  render(
+    <AgentsPanel state={sessionWith(crew())} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" filter="need" onClearFilter={vi.fn()} />,
+  )
+  expect(screen.getByText('No agents with this status.')).toBeInTheDocument()
+})
+
+test.each([
+  ['use the env var', { action: 'resume', message: 'use the env var' }],
+  ['   ', { action: 'resume' }],
+])('resume with message %j sends %j', async (typed, body) => {
+  // Condition: a held worker; the user opens Resume, types a message (or only spaces) and confirms.
+  // Expected: the control request carries the trimmed message, or none when empty.
+  const row = { ...crew()[1], status: 'running', hold: false }
+  const fetchMock = vi.fn(() => Promise.resolve(Response.json(row)))
+  vi.stubGlobal('fetch', fetchMock)
+  const dispatch = vi.fn()
+  render(<AgentsPanel state={sessionWith(crew())} dispatch={dispatch} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Resume information_digester' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message to information_digester (optional)' }), { target: { value: typed } })
+  fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'agents', agents: [row] }))
+  expect(fetchMock).toHaveBeenCalledWith('/api/agents/d1/control', expect.objectContaining({ body: JSON.stringify(body) }))
+  expect(screen.queryByRole('textbox')).toBeNull()
 })

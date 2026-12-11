@@ -86,8 +86,8 @@ export const api = {
     request<SendResult>('POST', `${session(id)}/messages`, { text }),
   interrupt: (id: string) => request<{ stopped: boolean }>('POST', `${session(id)}/interrupt`),
   listAgents: (id: string) => request<AgentSummary[]>('GET', `${session(id)}/agents`),
-  controlAgent: (id: string, action: 'pause' | 'resume' | 'cancel') =>
-    request<AgentSummary>('POST', `/api/agents/${enc(id)}/control`, { action }),
+  controlAgent: (id: string, action: 'pause' | 'resume' | 'cancel', message?: string) =>
+    request<AgentSummary>('POST', `/api/agents/${enc(id)}/control`, message ? { action, message } : { action }),
   agentMessages: (id: string) => request<TraceMessage[]>('GET', `/api/agents/${enc(id)}/messages`),
 
   sessionWork: (id: string) => request<WorkerWork[]>('GET', `${session(id)}/work`),

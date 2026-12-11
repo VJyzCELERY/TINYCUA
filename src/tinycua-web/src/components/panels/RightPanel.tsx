@@ -1,5 +1,5 @@
 import { useState, type Dispatch } from 'react'
-import type { SessionAction, SessionState } from '../../state/session'
+import type { SessionAction, SessionState, StatusGroup } from '../../state/session'
 import { AgentsPanel } from './AgentsPanel'
 import { ChangesPanel } from './ChangesPanel'
 import { ScreenPanel } from './ScreenPanel'
@@ -19,10 +19,15 @@ interface Props {
   focus?: { id: string; n: number } | null
   /** Session profile's context window, for the Agents context bars. */
   maxContext?: number
+  /** Call-strip status filter for the Agents view. */
+  filter?: StatusGroup | null
+  onClearFilter?: () => void
+  /** Request to show the Agents view (a status count was activated); n makes repeats distinct. */
+  agentsRequest?: { n: number } | null
 }
 
 /** Tabbed side panel: agents, tasks, trace, changes and screen. */
-export function RightPanel({ sessionId, state, dispatch, workdir, focus = null, maxContext }: Props) {
+export function RightPanel({ sessionId, state, dispatch, workdir, focus = null, maxContext, filter = null, onClearFilter, agentsRequest = null }: Props) {
   const [tab, setTab] = useState<Tab>('Agents')
   const [selected, setSelected] = useState<string | null>(null)
   const agentId = selected ?? state.mainId
@@ -35,6 +40,11 @@ export function RightPanel({ sessionId, state, dispatch, workdir, focus = null, 
   if (focus !== seenFocus) {
     setSeenFocus(focus)
     if (focus) showTrace(focus.id)
+  }
+  const [seenRequest, setSeenRequest] = useState(agentsRequest)
+  if (agentsRequest !== seenRequest) {
+    setSeenRequest(agentsRequest)
+    if (agentsRequest) setTab('Agents')
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
@@ -72,6 +82,8 @@ export function RightPanel({ sessionId, state, dispatch, workdir, focus = null, 
             workdir={workdir}
             maxContext={maxContext}
             onSelect={showTrace}
+            filter={filter}
+            onClearFilter={onClearFilter}
           />
         )}
         {tab === 'Tasks' && <TasksPanel sessionId={sessionId} state={state} selectedId={agentId} onSelect={showTrace} />}

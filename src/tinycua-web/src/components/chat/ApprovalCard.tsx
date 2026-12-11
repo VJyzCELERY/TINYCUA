@@ -31,7 +31,9 @@ export function ApprovalCard({ approval, agentLabel, onDecided }: Props) {
   return (
     <section
       aria-label={`Approval for ${approval.tool}`}
-      className={`card my-3 p-3 text-sm ${approval.status === 'pending' ? 'border-2 border-action' : ''}`}
+      data-pending-approval={approval.status === 'pending' ? approval.id : undefined}
+      tabIndex={-1}
+      className={`card my-3 scroll-mt-4 p-3 text-sm focus:outline-2 focus:outline-offset-2 focus:outline-action ${approval.status === 'pending' ? 'border-2 border-action' : ''}`}
     >
       <div className="mb-2 flex items-center gap-2">
         <span className="font-medium">

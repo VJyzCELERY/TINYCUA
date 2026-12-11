@@ -329,3 +329,30 @@ export function agentTree(agents: AgentSummary[]): AgentNode[] {
   }
   return roots
 }
+
+/** Call-strip status group of an agent; pending and unknown statuses have none. */
+export type StatusGroup = 'need' | 'running' | 'paused' | 'done' | 'stopped'
+
+const GROUP_OF: Record<string, StatusGroup> = {
+  awaiting_approval: 'need',
+  running: 'running',
+  paused: 'paused',
+  done: 'done',
+  failed: 'stopped',
+  cancelled: 'stopped',
+  interrupted: 'stopped',
+}
+
+export function statusGroup(agent: AgentSummary): StatusGroup | null {
+  return GROUP_OF[agent.status] ?? null
+}
+
+/** Number of agents in each call-strip status group. */
+export function statusCounts(agents: AgentSummary[]): Record<StatusGroup, number> {
+  const counts: Record<StatusGroup, number> = { need: 0, running: 0, paused: 0, done: 0, stopped: 0 }
+  for (const agent of agents) {
+    const group = statusGroup(agent)
+    if (group) counts[group] += 1
+  }
+  return counts
+}

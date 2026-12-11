@@ -1,10 +1,20 @@
-import { useState, type Dispatch } from 'react'
+import { useState, type Dispatch, type FormEvent } from 'react'
 import { api, errorMessage } from '../../api/client'
 import type { AgentSummary } from '../../api/types'
-import { agentLocation, agentTree, isActive, type AgentNode, type SessionAction, type SessionState } from '../../state/session'
+import {
+  agentLocation,
+  agentTree,
+  isActive,
+  statusGroup,
+  type AgentNode,
+  type SessionAction,
+  type SessionState,
+  type StatusGroup,
+} from '../../state/session'
 import { AgentIdLabel } from '../AgentRef'
-import { PathLabel } from '../PathLabel'
 import { ContextBar } from '../ContextBar'
+import { PathLabel } from '../PathLabel'
+import { groupLabel } from '../statusGroups'
 import { StatusMark } from '../StatusMark'
 
 interface Props {
@@ -16,78 +26,187 @@ interface Props {
   workdir: string
   /** Session profile's context window; unknown when absent. */
   maxContext?: number
+  /** Show only agents of this call-strip status group, as a flat list. */
+  filter?: StatusGroup | null
+  onClearFilter?: () => void
 }
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
-/** Live agent tree with status, hold indicator and pause/resume/cancel. */
-export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, maxContext }: Props) {
-  const [error, setError] = useState<string | null>(null)
-  const tree = agentTree(state.agentOrder.map((id) => state.agents[id]))
+function flatten(nodes: AgentNode[], depth = 0): { agent: AgentSummary; depth: number }[] {
+  return nodes.flatMap((node) => [{ agent: node.agent, depth }, ...flatten(node.children, depth + 1)])
+}
 
-  function control(agent: AgentSummary, action: 'pause' | 'resume' | 'cancel') {
+/** Agent call sheet: one row per agent with status, context use and pause/resume/cancel. */
+export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, maxContext, filter = null, onClearFilter }: Props) {
+  const [error, setError] = useState<string | null>(null)
+  const [resuming, setResuming] = useState<string | null>(null)
+  const [message, setMessage] = useState('')
+  const agents = state.agentOrder.map((id) => state.agents[id])
+  const rows = filter
+    ? agents.filter((agent) => statusGroup(agent) === filter).map((agent) => ({ agent, depth: 0 }))
+    : flatten(agentTree(agents))
+
+  function control(agent: AgentSummary, action: 'pause' | 'resume' | 'cancel', text?: string) {
     setError(null)
-    api.controlAgent(agent.id, action).then(
-      (row) => dispatch({ type: 'agents', agents: [row] }),
+    api.controlAgent(agent.id, action, text).then(
+      (row) => {
+        dispatch({ type: 'agents', agents: [row] })
+        if (action === 'resume') setResuming(null)
+      },
       (e: unknown) => setError(errorMessage(e)),
     )
   }
 
-  function renderNode(node: AgentNode) {
-    const { agent } = node
-    const ended = TERMINAL.has(agent.status)
+  function openResume(agent: AgentSummary) {
+    setMessage('')
+    setResuming(agent.id)
+  }
+
+  function submitResume(event: FormEvent, agent: AgentSummary) {
+    event.preventDefault()
+    control(agent, 'resume', message.trim() || undefined)
+  }
+
+  function actions(agent: AgentSummary) {
+    if (agent.role === 'main' || TERMINAL.has(agent.status)) return null
     const canResume = agent.hold || agent.status === 'paused' || agent.status === 'interrupted'
-    const location = agentLocation(agent, workdir)
     return (
-      <li key={agent.id}>
-        <div className={`rounded-lg px-2 py-1.5 ${selectedId === agent.id ? 'bg-action-soft' : ''}`}>
-          <div className="flex items-center gap-2">
-            <button
-              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-              onClick={() => onSelect(agent.id)}
-              aria-current={selectedId === agent.id}
-              title="Show trace"
-            >
-              <span className="truncate font-medium">{agent.role}</span>
-              <span className="truncate text-xs text-muted">{agent.title}</span>
-              {agent.task_id != null && <span className="shrink-0 text-xs text-muted">task #{agent.task_id}</span>}
-            </button>
-            <AgentIdLabel id={agent.id} />
-            {agent.hold && agent.status !== 'paused' && <span className="text-xs text-warn">held</span>}
-            <StatusMark status={agent.status} hold={agent.hold} />
-            {agent.role !== 'main' && !ended && (
-              <span className="flex gap-1">
-                {canResume ? (
-                  <button className="btn btn-xs" onClick={() => control(agent, 'resume')} aria-label={`Resume ${agent.role}`}>
-                    Resume
-                  </button>
-                ) : (
-                  <button className="btn btn-xs" onClick={() => control(agent, 'pause')} aria-label={`Pause ${agent.role}`} disabled={!isActive(agent.status)}>
-                    Pause
-                  </button>
-                )}
-                <button className="btn btn-xs btn-danger" onClick={() => control(agent, 'cancel')} aria-label={`Cancel ${agent.role}`}>
-                  Cancel
-                </button>
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-3">
-            <PathLabel {...location} className="flex-1" />
-            <ContextBar used={state.contextUse[agent.id]} window={maxContext} />
-          </div>
-        </div>
-        {node.children.length > 0 && (
-          <ul className="ml-4 border-l border-rule pl-2">{node.children.map(renderNode)}</ul>
+      <div className="absolute top-1/2 right-2 flex -translate-y-1/2 gap-1 rounded-lg border border-rule bg-sheet p-0.5 opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
+        {canResume ? (
+          <button className="btn btn-xs" onClick={() => openResume(agent)} aria-label={`Resume ${agent.role}`} aria-expanded={resuming === agent.id}>
+            Resume
+          </button>
+        ) : (
+          <button className="btn btn-xs" onClick={() => control(agent, 'pause')} aria-label={`Pause ${agent.role}`} disabled={!isActive(agent.status)}>
+            Pause
+          </button>
         )}
-      </li>
+        <button className="btn btn-xs btn-danger" onClick={() => control(agent, 'cancel')} aria-label={`Cancel ${agent.role}`}>
+          Cancel
+        </button>
+      </div>
     )
   }
 
+  function resumeRow(agent: AgentSummary) {
+    const fieldId = `resume-${agent.id}`
+    return (
+      <tr key={`${agent.id}-resume`}>
+        <td colSpan={4} className="border-b border-rule px-2 pb-2">
+          <form
+            className="flex items-center gap-2"
+            onSubmit={(e) => submitResume(e, agent)}
+            onKeyDown={(e) => e.key === 'Escape' && setResuming(null)}
+          >
+            <label className="sr-only" htmlFor={fieldId}>
+              Message to {agent.role} (optional)
+            </label>
+            <input
+              id={fieldId}
+              className="input min-h-8 flex-1 py-1"
+              placeholder="Optional message, e.g. what changed"
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              autoFocus
+            />
+            <button type="submit" className="btn btn-xs btn-primary">
+              Resume
+            </button>
+            <button type="button" className="btn btn-xs btn-ghost" onClick={() => setResuming(null)}>
+              Close
+            </button>
+          </form>
+        </td>
+      </tr>
+    )
+  }
+
+  function row({ agent, depth }: { agent: AgentSummary; depth: number }) {
+    const ended = TERMINAL.has(agent.status)
+    const selected = selectedId === agent.id
+    return [
+      <tr
+        key={agent.id}
+        className={`group ${resuming === agent.id ? '' : 'border-b border-rule'} ${selected ? 'bg-action-soft' : 'hover:bg-ground'} ${ended ? 'text-muted' : ''}`}
+      >
+        <td className="max-w-0 py-1.5 pr-2" style={{ paddingLeft: 8 + depth * 16 }}>
+          <button
+            className="flex w-full min-w-0 items-center gap-2 text-left"
+            onClick={() => onSelect(agent.id)}
+            aria-current={selected}
+            title={agent.title ? `${agent.title} (show trace)` : 'Show trace'}
+          >
+            <span className="max-w-full shrink-0 truncate font-medium">{agent.role}</span>
+            {agent.title && <span className="min-w-0 truncate text-xs text-muted">{agent.title}</span>}
+            {agent.task_id != null && <span className="shrink-0 text-xs text-muted">task #{agent.task_id}</span>}
+          </button>
+          <div className="flex min-w-0 items-center gap-2">
+            <AgentIdLabel id={agent.id} />
+            <PathLabel {...agentLocation(agent, workdir)} className="flex-1" />
+          </div>
+        </td>
+        <td className="py-1.5 pr-2 whitespace-nowrap">
+          <StatusMark status={agent.status} hold={agent.hold} />
+          {agent.hold && agent.status !== 'paused' && <span className="ml-1.5 text-xs text-warn">held</span>}
+        </td>
+        <td className="py-1.5 pr-2">
+          <ContextBar used={state.contextUse[agent.id]} window={maxContext} />
+        </td>
+        <td className="relative w-px p-0">{actions(agent)}</td>
+      </tr>,
+      resuming === agent.id ? resumeRow(agent) : null,
+    ]
+  }
+
+  const filterBar = filter && (
+    <div className="flex items-center gap-2 border-b border-rule px-3 py-2 text-xs">
+      <span className="text-muted">
+        Showing <span className="font-semibold text-ink">{groupLabel(filter)}</span> agents
+      </span>
+      <button className="btn btn-xs btn-ghost ml-auto" onClick={onClearFilter}>
+        Clear filter
+      </button>
+    </div>
+  )
+
   return (
-    <div className="space-y-2 p-3 text-sm">
-      {error && <p role="alert" className="text-danger">{error}</p>}
-      {tree.length === 0 ? <p className="text-muted">No agents yet.</p> : <ul>{tree.map(renderNode)}</ul>}
+    <div className="text-sm">
+      {filterBar}
+      {error && (
+        <p role="alert" className="px-3 py-2 text-danger">
+          {error}
+        </p>
+      )}
+      {rows.length === 0 ? (
+        <p className="p-3 text-muted">{filter ? 'No agents with this status.' : 'No agents yet.'}</p>
+      ) : (
+        <table className="w-full table-fixed border-collapse">
+          <colgroup>
+            <col />
+            <col className="w-24" />
+            <col className="w-32" />
+            <col className="w-px" />
+          </colgroup>
+          <thead className="sticky top-0 z-10 bg-sheet text-left text-xs text-muted">
+            <tr className="border-b border-rule">
+              <th scope="col" className="py-1.5 pr-2 pl-2 font-semibold">
+                Agent
+              </th>
+              <th scope="col" className="py-1.5 pr-2 font-semibold">
+                Status
+              </th>
+              <th scope="col" className="py-1.5 pr-2 font-semibold">
+                Context
+              </th>
+              <th scope="col" className="p-0">
+                <span className="sr-only">Actions</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>{rows.flatMap(row)}</tbody>
+        </table>
+      )}
     </div>
   )
 }

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { api, errorMessage } from './api/client'
+import type { StreamStatus } from './api/useEventStream'
+import { focusNextApproval, isApprovalShortcut } from './approvalJump'
 import type { ModelProfile, Session, SessionInput } from './api/types'
 import { AgentLinks } from './components/AgentRef'
 import { ChatView } from './components/chat/ChatView'
@@ -7,26 +9,70 @@ import { NewSessionDialog } from './components/dialogs/NewSessionDialog'
 import { SettingsDialog } from './components/dialogs/SettingsDialog'
 import { RightPanel } from './components/panels/RightPanel'
 import { Sidebar } from './components/Sidebar'
-import { TopBar } from './components/TopBar'
+import { TopBar, type StripCounts } from './components/TopBar'
+import { statusCounts, type StatusGroup } from './state/session'
 import { useSessionState } from './state/useSessionState'
 import { useTheme } from './theme'
 
 const hashId = () => decodeURIComponent(window.location.hash.replace(/^#\/?s\//, '')) || null
 
-function Workspace({ session, panelOpen, header, maxContext }: { session: Session; panelOpen: boolean; header: (stream: ReturnType<typeof useSessionState>['stream']) => React.ReactNode; maxContext?: number }) {
+interface WorkspaceProps {
+  session: Session
+  panelOpen: boolean
+  onOpenPanel: () => void
+  header: (stream: StreamStatus, strip: StripCounts) => React.ReactNode
+  maxContext?: number
+}
+
+function Workspace({ session, panelOpen, onOpenPanel, header, maxContext }: WorkspaceProps) {
   const { state, dispatch, stream } = useSessionState(session.id)
   const [focus, setFocus] = useState<{ id: string; n: number } | null>(null)
+  const [filter, setFilter] = useState<StatusGroup | null>(null)
+  const [agentsRequest, setAgentsRequest] = useState<{ n: number } | null>(null)
   const select = useCallback((id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })), [])
+  const counts = useMemo(() => statusCounts(Object.values(state.agents)), [state.agents])
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (isApprovalShortcut(event) && focusNextApproval()) event.preventDefault()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  function onCount(group: StatusGroup) {
+    if (group === 'need') {
+      focusNextApproval()
+      return
+    }
+    const next = filter === group ? null : group
+    setFilter(next)
+    if (next) {
+      onOpenPanel()
+      setAgentsRequest((r) => ({ n: (r?.n ?? 0) + 1 }))
+    }
+  }
+
   return (
     <AgentLinks agents={state.agents} select={select}>
-      {header(stream)}
+      {header(stream, { counts, filter, onCount })}
       <div className="flex min-h-0 flex-1">
         <main className="min-w-0 flex-1">
           <ChatView sessionId={session.id} state={state} dispatch={dispatch} />
         </main>
         {panelOpen && (
-          <div className="w-[28rem] max-w-[45vw] border-l border-rule">
-            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} workdir={session.workdir} focus={focus} maxContext={maxContext} />
+          <div className="w-[28rem] max-w-[45vw] border-l border-rule bg-sheet">
+            <RightPanel
+              sessionId={session.id}
+              state={state}
+              dispatch={dispatch}
+              workdir={session.workdir}
+              focus={focus}
+              maxContext={maxContext}
+              filter={filter}
+              onClearFilter={() => setFilter(null)}
+              agentsRequest={agentsRequest}
+            />
           </div>
         )}
       </div>
@@ -68,11 +114,12 @@ export default function App() {
     )
   }
 
-  const header = (stream: Parameters<typeof TopBar>[0]['stream']) => (
+  const header = (stream: StreamStatus | null, strip?: StripCounts) => (
     <TopBar
       session={session}
       profiles={profiles}
       stream={stream}
+      strip={strip}
       theme={theme}
       onToggleTheme={toggle}
       onToggleSidebar={() => setSidebarOpen((o) => !o)}
@@ -106,6 +153,7 @@ export default function App() {
             key={session.id}
             session={session}
             panelOpen={panelOpen}
+            onOpenPanel={() => setPanelOpen(true)}
             header={header}
             maxContext={profiles.find((p) => p.id === session.model_profile_id)?.max_context}
           />
