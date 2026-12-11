@@ -36,5 +36,5 @@ test('shows the server error when the decision fails', async () => {
 test('decided approvals show their status without buttons', () => {
   render(<ApprovalCard approval={{ ...approval, status: 'denied' }} agentLabel="task_executor" onDecided={vi.fn()} />)
   expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
-  expect(screen.getByText('denied')).toBeInTheDocument()
+  expect(screen.getByText('Denied')).toBeInTheDocument()
 })

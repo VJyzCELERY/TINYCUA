@@ -29,14 +29,14 @@ export function ChangesPanel({ sessionId, version }: { sessionId: string; versio
 
   return (
     <div className="space-y-2 p-3 text-sm">
-      {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
-      {changes.length === 0 && <p className="text-neutral-500">No file changes yet.</p>}
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {changes.length === 0 && <p className="text-muted">No file changes yet.</p>}
       {changes.map((change) => (
         <details key={change.id} className="card">
           <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
             <code className="min-w-0 flex-1 truncate font-mono">{change.path}</code>
             {change.reverted_at ? (
-              <span className="text-xs text-neutral-500">reverted</span>
+              <span className="text-xs text-muted">reverted</span>
             ) : (
               <button
                 className="btn btn-xs"

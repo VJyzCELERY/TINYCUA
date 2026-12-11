@@ -1,14 +1,14 @@
 import type { ChatItem, WorkerReport } from '../../state/chat'
 import { AgentChip } from '../AgentRef'
 import { Markdown } from '../Markdown'
-import { StatusBadge } from '../StatusBadge'
+import { StatusMark } from '../StatusMark'
 import { ToolCallView } from './ToolCallView'
 
 /** Right-aligned user bubble. */
 export function UserBubble({ text }: { text: string }) {
   return (
     <div className="flex justify-end">
-      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-neutral-200 px-4 py-2 dark:bg-neutral-800">
+      <div className="max-w-[85%] whitespace-pre-wrap rounded-2xl border border-rule bg-sheet px-4 py-2">
         {text}
       </div>
     </div>
@@ -28,9 +28,9 @@ export function AssistantBlock({
   return (
     <div>
       {reasoning && (
-        <details className="mb-1 text-sm text-neutral-500">
+        <details className="mb-1 text-sm text-muted">
           <summary className="cursor-pointer select-none">Reasoning</summary>
-          <div className="whitespace-pre-wrap border-l-2 border-neutral-300 pl-3 dark:border-neutral-700">
+          <div className="whitespace-pre-wrap border-l-2 border-rule pl-3">
             {reasoning}
           </div>
         </details>
@@ -46,10 +46,10 @@ export function AssistantBlock({
 /** System card for a worker's finished report fed back to the main agent. */
 export function WorkerReportCard({ report }: { report: WorkerReport }) {
   return (
-    <section aria-label="Worker report" className="card border-sky-500/40 bg-sky-500/5 p-3 text-sm">
+    <section aria-label="Worker report" className="card p-3 text-sm">
       <div className="mb-1 flex items-center gap-2 font-medium">
         Worker <AgentChip id={report.workerId} /> finished
-        <StatusBadge status={report.status} />
+        <StatusMark status={report.status} />
       </div>
       {report.summary && <Markdown text={report.summary} />}
     </section>

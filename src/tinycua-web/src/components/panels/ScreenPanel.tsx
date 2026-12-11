@@ -25,7 +25,7 @@ export function ScreenPanel({ sessionId, state }: { sessionId: string; state: Se
       <div className="flex items-center gap-2">
         {agentIds.length > 0 && (
           <label className="flex items-center gap-1">
-            <span className="text-neutral-500">Screen of</span>
+            <span className="text-muted">Screen of</span>
             <select
               className="select select-xs"
               value={shown ?? ''}
@@ -44,13 +44,13 @@ export function ScreenPanel({ sessionId, state }: { sessionId: string; state: Se
         </button>
       </div>
       {missingFor === key ? (
-        <p className="text-neutral-500">No screen yet. An agent's virtual display starts when it uses it.</p>
+        <p className="text-muted">No screen yet. An agent's virtual display starts when it uses it.</p>
       ) : (
         <img
           key={key}
           src={src}
           alt="Virtual display"
-          className="w-full rounded-lg border border-neutral-300 dark:border-neutral-700"
+          className="w-full rounded-lg border border-rule"
           onError={() => setMissingFor(key)}
         />
       )}

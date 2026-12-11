@@ -17,10 +17,12 @@ interface Props {
   workdir: string
   /** Request to show an agent's trace (an agent chip was clicked); n makes repeats distinct. */
   focus?: { id: string; n: number } | null
+  /** Session profile's context window, for the Agents context bars. */
+  maxContext?: number
 }
 
 /** Tabbed side panel: agents, tasks, trace, changes and screen. */
-export function RightPanel({ sessionId, state, dispatch, workdir, focus = null }: Props) {
+export function RightPanel({ sessionId, state, dispatch, workdir, focus = null, maxContext }: Props) {
   const [tab, setTab] = useState<Tab>('Agents')
   const [selected, setSelected] = useState<string | null>(null)
   const agentId = selected ?? state.mainId
@@ -45,7 +47,7 @@ export function RightPanel({ sessionId, state, dispatch, workdir, focus = null }
 
   return (
     <aside className="flex h-full min-h-0 flex-col" aria-label="Session details">
-      <div role="tablist" className="flex gap-1 border-b border-neutral-200 p-2 dark:border-neutral-800" onKeyDown={onKeyDown}>
+      <div role="tablist" className="flex gap-1 border-b border-rule p-2" onKeyDown={onKeyDown}>
         {TABS.map((name) => (
           <button
             key={name}
@@ -68,6 +70,7 @@ export function RightPanel({ sessionId, state, dispatch, workdir, focus = null }
             dispatch={dispatch}
             selectedId={agentId}
             workdir={workdir}
+            maxContext={maxContext}
             onSelect={showTrace}
           />
         )}

@@ -23,13 +23,13 @@ export function ToolCallView({ name, arguments: args, result }: Props) {
   return (
     <details className="card my-2 text-sm">
       <summary className="cursor-pointer px-3 py-2 font-mono">
-        <span className="text-neutral-500">tool</span> {name}
+        <span className="text-muted">tool</span> {name}
         {target && (
           <span className="ml-2">
             <AgentChip id={target} />
           </span>
         )}
-        <span className="ml-2 text-xs text-neutral-500">{result === undefined ? 'running…' : 'done'}</span>
+        <span className="ml-2 text-xs text-muted">{result === undefined ? 'running…' : 'done'}</span>
       </summary>
       <div className="space-y-2 px-3 pb-3">
         <div>
@@ -57,8 +57,8 @@ export function ToolDraftView({ name, args }: { name: string; args: string }) {
     <section className="card my-2 text-sm" aria-label={`tool ${name} writing arguments`} aria-busy="true">
       <details open>
         <summary className="cursor-pointer px-3 py-2 font-mono">
-          <span className="text-neutral-500">tool</span> {name}
-          <span className="ml-2 animate-pulse text-xs text-neutral-500">
+          <span className="text-muted">tool</span> {name}
+          <span className="ml-2 animate-pulse text-xs text-muted">
             writing arguments… ({args.length} chars)
           </span>
         </summary>

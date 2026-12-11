@@ -4,7 +4,7 @@ import type { WorkFact, WorkerWork } from '../../api/types'
 import type { SessionState } from '../../state/session'
 import { taskTree, type TaskNode } from '../../state/work'
 import { Markdown } from '../Markdown'
-import { StatusBadge } from '../StatusBadge'
+import { StatusMark } from '../StatusMark'
 
 /** Wait this long after the last work change before refetching. */
 const REFRESH_DEBOUNCE_MS = 500
@@ -19,26 +19,26 @@ interface Props {
 
 function TaskItem({ node, top = false }: { node: TaskNode; top?: boolean }) {
   const { task } = node
-  const card = top ? 'rounded-md border border-neutral-200 px-2 py-1.5 dark:border-neutral-800' : ''
+  const card = top ? 'rounded-md border border-rule px-2 py-1.5' : ''
   return (
     <li className={card}>
       <div className="py-1">
         <div className="flex items-start gap-2">
           <span className="min-w-0 flex-1">
-            <span className="mr-1 font-mono text-xs text-neutral-500">#{task.id}</span>
+            <span className="mr-1 font-mono text-xs text-muted">#{task.id}</span>
             <span className="font-medium">{task.title}</span>
-            {task.description && <span className="block text-xs text-neutral-500">{task.description}</span>}
+            {task.description && <span className="block text-xs text-muted">{task.description}</span>}
           </span>
-          <StatusBadge status={task.status} />
+          <StatusMark status={task.status} />
         </div>
         {task.result && (
-          <details className="group text-xs text-neutral-600 dark:text-neutral-400">
+          <details className="group text-xs text-muted">
             <summary className="cursor-pointer truncate group-open:whitespace-pre-wrap">{task.result}</summary>
           </details>
         )}
       </div>
       {node.children.length > 0 && (
-        <ul className="ml-3 border-l border-neutral-300 pl-2 dark:border-neutral-700">
+        <ul className="ml-3 border-l border-rule pl-2">
           {node.children.map((child) => (
             <TaskItem key={child.task.id} node={child} />
           ))}
@@ -94,21 +94,21 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
             >
               {label}
             </button>
-            <StatusBadge status={worker.status} />
+            <StatusMark status={worker.status} />
           </div>
           {worker.goal ? (
             <details className="group">
-              <summary className="cursor-pointer truncate text-xs font-semibold text-neutral-500 group-open:whitespace-normal">
+              <summary className="cursor-pointer truncate text-xs font-semibold text-muted group-open:whitespace-normal">
                 {`Goal v${worker.goal_version}${worker.goal_summary ? ` — ${worker.goal_summary}` : ''}`}
               </summary>
               <Markdown text={worker.goal} />
             </details>
           ) : (
-            <p className="text-xs text-neutral-500">No goal yet.</p>
+            <p className="text-xs text-muted">No goal yet.</p>
           )}
-          <h3 className="text-xs font-semibold text-neutral-500">Tasks</h3>
+          <h3 className="text-xs font-semibold text-muted">Tasks</h3>
           {tree.length === 0 ? (
-            <p className="text-xs text-neutral-500">No tasks yet.</p>
+            <p className="text-xs text-muted">No tasks yet.</p>
           ) : (
             <ul aria-label="Tasks" className="space-y-2">
               {tree.map((node) => (
@@ -116,9 +116,9 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
               ))}
             </ul>
           )}
-          <h3 className="text-xs font-semibold text-neutral-500">Facts</h3>
+          <h3 className="text-xs font-semibold text-muted">Facts</h3>
           {worker.facts.length === 0 ? (
-            <p className="text-xs text-neutral-500">No facts yet.</p>
+            <p className="text-xs text-muted">No facts yet.</p>
           ) : (
             <ul aria-label="Facts" className="list-disc space-y-1 pl-5">
               {worker.facts.map((fact) => {
@@ -127,7 +127,7 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
                   <li key={fact.id}>
                     <span>{fact.statement}</span>
                     {(fact.source || author) && (
-                      <span className="block text-xs text-neutral-500">
+                      <span className="block text-xs text-muted">
                         {[fact.source, author && `by ${author}`].filter(Boolean).join(' · ')}
                       </span>
                     )}
@@ -143,8 +143,8 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
 
   return (
     <div className="space-y-2 p-3 text-sm">
-      {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
-      {work?.length === 0 && <p className="text-neutral-500">No workers yet.</p>}
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {work?.length === 0 && <p className="text-muted">No workers yet.</p>}
       {work && work.length > 0 && <ul className="space-y-3">{work.map(renderWorker)}</ul>}
     </div>
   )

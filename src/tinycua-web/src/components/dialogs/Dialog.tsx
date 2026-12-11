@@ -28,13 +28,13 @@ export function Dialog({ title, onClose, children }: Props) {
   }, [])
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim/40 p-4" onMouseDown={onClose}>
       <div
         ref={panel}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="card max-h-[90vh] w-full max-w-2xl overflow-y-auto bg-white p-5 dark:bg-neutral-900"
+        className="card max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl p-5 shadow-lg"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center">
@@ -57,7 +57,7 @@ export function Field({ label, children, hint }: { label: string; children: Reac
     <label className="block space-y-1 text-sm">
       <span className="label">{label}</span>
       {children}
-      {hint && <span className="block text-xs text-neutral-500">{hint}</span>}
+      {hint && <span className="block text-xs text-muted">{hint}</span>}
     </label>
   )
 }

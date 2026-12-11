@@ -55,6 +55,8 @@ export interface SessionState {
   pendingUser: string[]
   approvals: Record<string, PendingApproval>
   usage: Record<string, Usage>
+  /** Latest call's input tokens per agent: its current context size. */
+  contextUse: Record<string, number>
   /** Latest screen frame id per agent (each agent has its own display). */
   frames: Record<string, string>
   /** Agent whose screen produced the newest frame. */
@@ -108,6 +110,7 @@ export function initialSessionState(): SessionState {
     pendingUser: [],
     approvals: {},
     usage: {},
+    contextUse: {},
     frames: {},
     frameAgent: null,
     settled: {},
@@ -216,7 +219,9 @@ function addUsage(state: SessionState, id: string, payload: Record<string, unkno
     output: prev.output + Number(payload.output_tokens ?? 0),
     total: prev.total + Number(payload.total_tokens ?? 0),
   }
-  return { ...state, usage: { ...state.usage, [id]: usage } }
+  const input = payload.input_tokens
+  const contextUse = typeof input === 'number' && Number.isFinite(input) ? { ...state.contextUse, [id]: input } : state.contextUse
+  return { ...state, usage: { ...state.usage, [id]: usage }, contextUse }
 }
 
 function setApproval(state: SessionState, approval: PendingApproval): SessionState {

@@ -69,7 +69,7 @@ export function NewSessionDialog({ profiles, onClose, onCreated }: Props) {
             </label>
           ))}
         </fieldset>
-        {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+        {error && <p role="alert" className="text-sm text-danger">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             Cancel

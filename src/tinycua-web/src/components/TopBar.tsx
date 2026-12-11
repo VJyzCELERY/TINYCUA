@@ -17,7 +17,7 @@ interface Props {
 export function TopBar(props: Props) {
   const { session, profiles, stream } = props
   return (
-    <header className="flex items-center gap-2 border-b border-neutral-200 px-3 py-2 dark:border-neutral-800">
+    <header className="flex items-center gap-2 border-b border-rule px-3 py-2">
       <button className="btn btn-ghost btn-xs" onClick={props.onToggleSidebar} aria-label="Toggle sidebar">
         ☰
       </button>
@@ -26,7 +26,7 @@ export function TopBar(props: Props) {
         {session && <PathLabel label="workdir" path={session.workdir} className="max-w-xl" />}
       </div>
       {stream && stream !== 'open' && (
-        <span role="status" className="text-xs text-amber-600 dark:text-amber-400">
+        <span role="status" className="text-xs text-warn">
           {stream === 'connecting' ? 'connecting…' : 'reconnecting…'}
         </span>
       )}
@@ -48,12 +48,12 @@ export function TopBar(props: Props) {
               </option>
             ))}
           </select>
-          <div role="group" aria-label="Approval mode" className="flex overflow-hidden rounded-lg border border-neutral-300 text-xs dark:border-neutral-700">
+          <div role="group" aria-label="Approval mode" className="flex overflow-hidden rounded-lg border border-edge text-xs">
             {(['ask', 'yolo'] as const).map((mode) => (
               <button
                 key={mode}
                 aria-pressed={session.approval_mode === mode}
-                className={`px-2 py-1 uppercase ${session.approval_mode === mode ? (mode === 'yolo' ? 'bg-red-600 text-white' : 'bg-neutral-800 text-white dark:bg-neutral-200 dark:text-neutral-900') : ''}`}
+                className={`px-2 py-1 uppercase ${session.approval_mode === mode ? (mode === 'yolo' ? 'bg-danger text-sheet' : 'bg-ink text-sheet') : ''}`}
                 onClick={() => props.onUpdate({ approval_mode: mode })}
               >
                 {mode}

@@ -219,6 +219,19 @@ describe('other events', () => {
     expect(state.frames).toEqual({ a1: 'f9', a2: 'f8' })
     expect(state.frameAgent).toBe('a1')
   })
+
+  test('context use is the latest input token count per agent', () => {
+    // Condition: two calls for w1, then a usage event without input tokens.
+    // Expected: w1's context use is the latest call's input (5), not the sum,
+    // and an event without a number leaves it unchanged.
+    const state = apply([
+      ev('llm.usage', { input_tokens: 10, output_tokens: 2 }, 'w1'),
+      ev('llm.usage', { input_tokens: 5, output_tokens: 1 }, 'w1'),
+      ev('llm.usage', { output_tokens: 4 }, 'w1'),
+      ev('llm.usage', { input_tokens: 7 }, 'w2'),
+    ])
+    expect(state.contextUse).toEqual({ w1: 5, w2: 7 })
+  })
 })
 
 describe('SSE dedupe', () => {

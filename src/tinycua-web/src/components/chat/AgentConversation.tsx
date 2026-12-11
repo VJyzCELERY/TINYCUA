@@ -42,7 +42,7 @@ export function AgentConversation({ items, live, busy, pendingUser = [], emptyTe
   return (
     <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
       <div className={`space-y-4 ${className}`}>
-        {empty && emptyText && <p className="pt-20 text-center text-neutral-500">{emptyText}</p>}
+        {empty && emptyText && <p className="pt-20 text-center text-muted">{emptyText}</p>}
         {items.map((item) => (
           <ChatItemView key={item.seq} item={item} />
         ))}
@@ -55,7 +55,7 @@ export function AgentConversation({ items, live, busy, pendingUser = [], emptyTe
           if (segment.kind === 'draft') return <ToolDraftView key={`live-${i}`} name={segment.name} args={segment.args} />
           return <AssistantBlock key={`live-${i}`} text="" reasoning="" tools={[segment]} />
         })}
-        {busy && live.length === 0 && <p className="animate-pulse text-sm text-neutral-500">Thinking…</p>}
+        {busy && live.length === 0 && <p className="animate-pulse text-sm text-muted">Thinking…</p>}
         {children}
       </div>
     </div>

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { api, errorMessage } from '../../api/client'
 import type { PendingApproval } from '../../state/session'
 import { JsonBlock } from '../DiffView'
-import { StatusBadge } from '../StatusBadge'
+import { StatusMark } from '../StatusMark'
 
 interface Props {
   approval: PendingApproval
@@ -31,13 +31,13 @@ export function ApprovalCard({ approval, agentLabel, onDecided }: Props) {
   return (
     <section
       aria-label={`Approval for ${approval.tool}`}
-      className="card my-3 border-amber-500/50 p-3 text-sm"
+      className={`card my-3 p-3 text-sm ${approval.status === 'pending' ? 'border-2 border-action' : ''}`}
     >
       <div className="mb-2 flex items-center gap-2">
         <span className="font-medium">
           {agentLabel} wants to run <code className="font-mono">{approval.tool}</code>
         </span>
-        {approval.status !== 'pending' && <StatusBadge status={approval.status} />}
+        {approval.status !== 'pending' && <StatusMark status={approval.status} />}
       </div>
       <JsonBlock value={approval.args} />
       {approval.status === 'pending' && (
@@ -51,7 +51,7 @@ export function ApprovalCard({ approval, agentLabel, onDecided }: Props) {
         </div>
       )}
       {error && (
-        <p role="alert" className="mt-2 text-red-600 dark:text-red-400">
+        <p role="alert" className="mt-2 text-danger">
           {error}
         </p>
       )}

@@ -52,6 +52,25 @@ test('shows each agent short id with the full id and a copy button', () => {
   expect(screen.getByRole('button', { name: 'Copy agent id result_reviewer-a516681a' })).toBeInTheDocument()
 })
 
+test('shows each agent status mark label and context bar', () => {
+  // Condition: a running main agent at 27.5k of a 32,768-token profile, and a
+  // held paused worker with no usage reported yet.
+  // Expected: "Running" with a near-full bar; "Held" with an unknown bar.
+  const main = agent('m1', 'main', null)
+  const worker = { ...agent('d1', 'information_digester', '/sb/d1', 'm1'), status: 'paused' as const, hold: true }
+  const state = {
+    ...initialSessionState(),
+    agents: { m1: main, d1: worker },
+    agentOrder: ['m1', 'd1'],
+    contextUse: { m1: 27500 },
+  }
+  render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" maxContext={32768} />)
+  expect(screen.getByText('Running')).toBeInTheDocument()
+  expect(screen.getByText('Held')).toBeInTheDocument()
+  expect(screen.getByLabelText('Context: 27.5k / 32.8k tokens, 84%, near full')).toBeInTheDocument()
+  expect(screen.getByLabelText('Context: no token usage reported')).toBeInTheDocument()
+})
+
 test('tags agents of a task chain with their task number', () => {
   // Condition: an executor belongs to task 3; the worker belongs to no task.
   // Expected: one "task #3" tag, on the executor only.

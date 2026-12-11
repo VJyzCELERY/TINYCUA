@@ -59,11 +59,11 @@ test('renders each worker goal, nested task tree and facts', async () => {
   expect((await screen.findByText('find')).tagName).toBe('STRONG')
   expect(fetch).toHaveBeenCalledWith('/api/sessions/s1/work', { method: 'GET' })
   const parent = screen.getByText('Search config').closest('li') as HTMLElement
-  expect(within(parent).getByText('in progress')).toBeInTheDocument()
+  expect(within(parent).getByText('In progress')).toBeInTheDocument()
   expect(within(parent).getByText('#1')).toBeInTheDocument()
   expect(screen.getByRole('list', { name: 'Tasks' }).children).toHaveLength(1)
   const child = within(parent).getByText('Grep toml').closest('li') as HTMLElement
-  expect(within(child).getByText('done')).toBeInTheDocument()
+  expect(within(child).getByText('Done')).toBeInTheDocument()
   expect(within(child).getByText('port is 8080')).toBeInTheDocument()
   const fact = screen.getByText('Port is 8080').closest('li') as HTMLElement
   expect(within(fact).getByText(/app\.toml/)).toBeInTheDocument()

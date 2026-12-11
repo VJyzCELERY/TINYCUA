@@ -13,7 +13,7 @@ import { useTheme } from './theme'
 
 const hashId = () => decodeURIComponent(window.location.hash.replace(/^#\/?s\//, '')) || null
 
-function Workspace({ session, panelOpen, header }: { session: Session; panelOpen: boolean; header: (stream: ReturnType<typeof useSessionState>['stream']) => React.ReactNode }) {
+function Workspace({ session, panelOpen, header, maxContext }: { session: Session; panelOpen: boolean; header: (stream: ReturnType<typeof useSessionState>['stream']) => React.ReactNode; maxContext?: number }) {
   const { state, dispatch, stream } = useSessionState(session.id)
   const [focus, setFocus] = useState<{ id: string; n: number } | null>(null)
   const select = useCallback((id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })), [])
@@ -25,8 +25,8 @@ function Workspace({ session, panelOpen, header }: { session: Session; panelOpen
           <ChatView sessionId={session.id} state={state} dispatch={dispatch} />
         </main>
         {panelOpen && (
-          <div className="w-[28rem] max-w-[45vw] border-l border-neutral-200 dark:border-neutral-800">
-            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} workdir={session.workdir} focus={focus} />
+          <div className="w-[28rem] max-w-[45vw] border-l border-rule">
+            <RightPanel sessionId={session.id} state={state} dispatch={dispatch} workdir={session.workdir} focus={focus} maxContext={maxContext} />
           </div>
         )}
       </div>
@@ -82,7 +82,7 @@ export default function App() {
   )
 
   return (
-    <div className="flex h-screen bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+    <div className="flex h-screen bg-ground text-ink">
       {sidebarOpen && (
         <Sidebar
           sessions={sessions}
@@ -94,7 +94,7 @@ export default function App() {
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         {error && (
-          <p role="alert" className="bg-red-500/10 px-4 py-2 text-sm text-red-700 dark:text-red-300">
+          <p role="alert" className="bg-danger/10 px-4 py-2 text-sm text-danger">
             {error}
             <button className="ml-2 underline" onClick={() => setError(null)}>
               Dismiss
@@ -102,11 +102,17 @@ export default function App() {
           </p>
         )}
         {session ? (
-          <Workspace key={session.id} session={session} panelOpen={panelOpen} header={header} />
+          <Workspace
+            key={session.id}
+            session={session}
+            panelOpen={panelOpen}
+            header={header}
+            maxContext={profiles.find((p) => p.id === session.model_profile_id)?.max_context}
+          />
         ) : (
           <>
             {header(null)}
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 text-neutral-500">
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted">
               <p>Select a session or start a new one.</p>
               <button className="btn btn-primary" onClick={() => setDialog('new')}>
                 New session

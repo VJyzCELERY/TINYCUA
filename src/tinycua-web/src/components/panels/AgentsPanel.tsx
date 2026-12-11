@@ -4,7 +4,8 @@ import type { AgentSummary } from '../../api/types'
 import { agentLocation, agentTree, isActive, type AgentNode, type SessionAction, type SessionState } from '../../state/session'
 import { AgentIdLabel } from '../AgentRef'
 import { PathLabel } from '../PathLabel'
-import { StatusBadge } from '../StatusBadge'
+import { ContextBar } from '../ContextBar'
+import { StatusMark } from '../StatusMark'
 
 interface Props {
   state: SessionState
@@ -13,12 +14,14 @@ interface Props {
   onSelect: (id: string) => void
   /** Session workdir: where agents without a sandbox write. */
   workdir: string
+  /** Session profile's context window; unknown when absent. */
+  maxContext?: number
 }
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
 /** Live agent tree with status, hold indicator and pause/resume/cancel. */
-export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: Props) {
+export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, maxContext }: Props) {
   const [error, setError] = useState<string | null>(null)
   const tree = agentTree(state.agentOrder.map((id) => state.agents[id]))
 
@@ -37,7 +40,7 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: 
     const location = agentLocation(agent, workdir)
     return (
       <li key={agent.id}>
-        <div className={`rounded-lg px-2 py-1.5 ${selectedId === agent.id ? 'bg-neutral-200 dark:bg-neutral-800' : ''}`}>
+        <div className={`rounded-lg px-2 py-1.5 ${selectedId === agent.id ? 'bg-action-soft' : ''}`}>
           <div className="flex items-center gap-2">
             <button
               className="flex min-w-0 flex-1 items-center gap-2 text-left"
@@ -45,13 +48,13 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: 
               aria-current={selectedId === agent.id}
               title="Show trace"
             >
-              <span className="font-medium">{agent.role}</span>
-              <span className="truncate text-xs text-neutral-500">{agent.title}</span>
-              {agent.task_id != null && <span className="shrink-0 text-xs text-neutral-500">task #{agent.task_id}</span>}
+              <span className="truncate font-medium">{agent.role}</span>
+              <span className="truncate text-xs text-muted">{agent.title}</span>
+              {agent.task_id != null && <span className="shrink-0 text-xs text-muted">task #{agent.task_id}</span>}
             </button>
             <AgentIdLabel id={agent.id} />
-            {agent.hold && <span className="text-xs text-amber-600 dark:text-amber-400">held</span>}
-            <StatusBadge status={agent.status} />
+            {agent.hold && agent.status !== 'paused' && <span className="text-xs text-warn">held</span>}
+            <StatusMark status={agent.status} hold={agent.hold} />
             {agent.role !== 'main' && !ended && (
               <span className="flex gap-1">
                 {canResume ? (
@@ -69,10 +72,13 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: 
               </span>
             )}
           </div>
-          <PathLabel {...location} />
+          <div className="flex items-center gap-3">
+            <PathLabel {...location} className="flex-1" />
+            <ContextBar used={state.contextUse[agent.id]} window={maxContext} />
+          </div>
         </div>
         {node.children.length > 0 && (
-          <ul className="ml-4 border-l border-neutral-300 pl-2 dark:border-neutral-700">{node.children.map(renderNode)}</ul>
+          <ul className="ml-4 border-l border-rule pl-2">{node.children.map(renderNode)}</ul>
         )}
       </li>
     )
@@ -80,8 +86,8 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir }: 
 
   return (
     <div className="space-y-2 p-3 text-sm">
-      {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
-      {tree.length === 0 ? <p className="text-neutral-500">No agents yet.</p> : <ul>{tree.map(renderNode)}</ul>}
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {tree.length === 0 ? <p className="text-muted">No agents yet.</p> : <ul>{tree.map(renderNode)}</ul>}
     </div>
   )
 }

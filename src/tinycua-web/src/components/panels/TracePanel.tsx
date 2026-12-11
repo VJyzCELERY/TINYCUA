@@ -18,10 +18,10 @@ interface Props {
 }
 
 const ROLE_STYLE: Record<string, string> = {
-  system: 'border-purple-500/50',
-  user: 'border-sky-500/50',
-  assistant: 'border-green-500/50',
-  tool: 'border-amber-500/50',
+  system: 'border-rule',
+  user: 'border-ink',
+  assistant: 'border-edge',
+  tool: 'border-muted',
 }
 
 function tokenCount(messages: TraceMessage[], key: string): number {
@@ -30,7 +30,7 @@ function tokenCount(messages: TraceMessage[], key: string): number {
 
 /** Live, formatted conversation of the selected agent with usage and export links. */
 export function TracePanel(props: Props) {
-  if (!props.agentId) return <p className="p-3 text-sm text-neutral-500">Select an agent</p>
+  if (!props.agentId) return <p className="p-3 text-sm text-muted">Select an agent</p>
   // Keyed so switching agents starts from a clean conversation and scroll state.
   return <AgentTrace key={props.agentId} {...props} agentId={props.agentId} />
 }
@@ -45,10 +45,10 @@ function AgentTrace({ sessionId, state, dispatch, agentId, workdir }: Props & { 
 
   return (
     <div className="flex h-full min-h-0 flex-col text-sm">
-      <div className="space-y-1 border-b border-neutral-200 p-3 dark:border-neutral-800">
+      <div className="space-y-1 border-b border-rule p-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium">{agent ? `${agent.role} ${agent.title ?? ''}` : agentId}</span>
-          <span className="text-xs text-neutral-500">
+          <span className="text-xs text-muted">
             tokens in {tokensIn} · out {tokensOut}
           </span>
           <span className="ml-auto flex gap-2">
@@ -64,7 +64,7 @@ function AgentTrace({ sessionId, state, dispatch, agentId, workdir }: Props & { 
           </span>
         </div>
         {agent && <PathLabel {...agentLocation(agent, workdir)} />}
-        {error && <p role="alert" className="text-red-600 dark:text-red-400">{error}</p>}
+        {error && <p role="alert" className="text-danger">{error}</p>}
       </div>
       {raw ? (
         <RawMessages messages={messages} />
@@ -87,7 +87,7 @@ function RawMessages({ messages }: { messages: TraceMessage[] }) {
           </div>
           {m.reasoning_content && (
             <details>
-              <summary className="cursor-pointer text-xs text-neutral-500">Reasoning</summary>
+              <summary className="cursor-pointer text-xs text-muted">Reasoning</summary>
               <JsonBlock value={m.reasoning_content} />
             </details>
           )}

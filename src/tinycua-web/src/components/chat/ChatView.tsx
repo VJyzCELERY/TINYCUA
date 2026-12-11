@@ -60,7 +60,7 @@ export function ChatView({ sessionId, state, dispatch }: Props) {
       </AgentConversation>
       <div className="mx-auto w-full max-w-3xl px-4 pb-4">
         {error && (
-          <p role="alert" className="mb-2 text-sm text-red-600 dark:text-red-400">
+          <p role="alert" className="mb-2 text-sm text-danger">
             {error}
           </p>
         )}

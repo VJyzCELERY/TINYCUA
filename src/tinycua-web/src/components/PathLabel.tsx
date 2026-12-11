@@ -22,7 +22,7 @@ export function PathLabel({ label, path, className = '' }: Props) {
   }
 
   return (
-    <div className={`flex min-w-0 items-center gap-1 font-mono text-xs text-neutral-500 ${className}`}>
+    <div className={`flex min-w-0 items-center gap-1 font-mono text-xs text-muted ${className}`}>
       <span className="shrink-0">{label}:</span>
       <span className="min-w-0 truncate" title={path}>
         {path}

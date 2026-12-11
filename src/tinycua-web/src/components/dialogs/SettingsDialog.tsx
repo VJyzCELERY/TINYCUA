@@ -52,7 +52,7 @@ export function SettingsDialog({ profiles, onProfilesChanged, onClose }: Props) 
           {profiles.map((p) => (
             <li key={p.id} className="flex items-center gap-2">
               <span className="flex-1">
-                {p.name} <code className="text-xs text-neutral-500">{p.model} · {p.base_url}</code>
+                {p.name} <code className="text-xs text-muted">{p.model} · {p.base_url}</code>
               </span>
               <button className="btn btn-xs" onClick={() => setEditing(p)}>
                 Edit
@@ -133,14 +133,14 @@ export function SettingsDialog({ profiles, onProfilesChanged, onClose }: Props) 
             </Field>
           </div>
           <div className="flex items-center justify-end gap-2">
-            {saved && <span className="text-sm text-green-600" role="status">Saved</span>}
+            {saved && <span className="text-sm text-muted" role="status">Saved</span>}
             <button type="submit" className="btn btn-primary">
               Save settings
             </button>
           </div>
         </form>
       )}
-      {error && <p role="alert" className="mt-2 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {error && <p role="alert" className="mt-2 text-sm text-danger">{error}</p>}
     </Dialog>
   )
 }

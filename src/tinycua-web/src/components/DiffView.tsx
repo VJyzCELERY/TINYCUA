@@ -1,8 +1,8 @@
 function lineClass(line: string): string {
-  if (line.startsWith('+++') || line.startsWith('---')) return 'text-neutral-500'
-  if (line.startsWith('+')) return 'bg-green-500/15 text-green-700 dark:text-green-300'
-  if (line.startsWith('-')) return 'bg-red-500/15 text-red-700 dark:text-red-300'
-  if (line.startsWith('@@')) return 'text-sky-600 dark:text-sky-400'
+  if (line.startsWith('+++') || line.startsWith('---')) return 'text-muted'
+  if (line.startsWith('+')) return 'bg-add/12 text-ink'
+  if (line.startsWith('-')) return 'bg-danger/10 text-ink'
+  if (line.startsWith('@@')) return 'text-muted'
   return ''
 }
 

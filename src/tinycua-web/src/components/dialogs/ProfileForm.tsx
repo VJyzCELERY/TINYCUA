@@ -75,7 +75,7 @@ export function ProfileForm({ profile, onSaved, onCancel }: Props) {
           ))}
         </datalist>
       </Field>
-      {models.length > 0 && <p className="text-xs text-neutral-500">{models.length} models available; pick one in the Model field.</p>}
+      {models.length > 0 && <p className="text-xs text-muted">{models.length} models available; pick one in the Model field.</p>}
       <Field label="API key" hint={profile?.has_api_key ? 'Leave empty to keep the stored key.' : 'Optional.'}>
         <input
           className="input"
@@ -100,7 +100,7 @@ export function ProfileForm({ profile, onSaved, onCancel }: Props) {
           Supports vision
         </label>
       </div>
-      {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       <div className="flex justify-end gap-2">
         <button type="button" className="btn btn-ghost" onClick={onCancel}>
           Cancel
