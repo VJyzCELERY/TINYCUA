@@ -36,6 +36,22 @@ test('the model picker lists profiles with their details and changes the session
   expect(onManage).toHaveBeenCalled()
 })
 
+test('shows the approval mode beside the model switch and opens its settings', () => {
+  // Condition: an Ask session, then a YOLO session.
+  // Expected: a quiet Ask control, then a warning YOLO control; both open session settings.
+  const onOpen = vi.fn()
+  const model = { profiles: [profile('p1', 'Local Qwen')], profileId: 'p1', onChange: vi.fn() }
+  const { rerender } = render(<Composer busy={false} onSend={vi.fn()} onStop={vi.fn()} model={model} approval={{ mode: 'ask', onOpen }} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Approval mode: Ask. Open session settings' }))
+  expect(onOpen).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText(/YOLO/)).toBeNull()
+  rerender(<Composer busy={false} onSend={vi.fn()} onStop={vi.fn()} model={model} approval={{ mode: 'yolo', onOpen }} />)
+  const yolo = screen.getByRole('button', { name: 'Approval mode: YOLO, tools run without asking. Open session settings' })
+  expect(yolo).toHaveClass('text-warn')
+  fireEvent.click(yolo)
+  expect(onOpen).toHaveBeenCalledTimes(2)
+})
+
 test('without profiles the picker links to adding one', () => {
   const onManage = vi.fn()
   render(<Composer busy={false} onSend={vi.fn()} onStop={vi.fn()} model={{ profiles: [], profileId: null, onChange: vi.fn(), onManage }} />)

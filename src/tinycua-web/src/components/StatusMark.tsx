@@ -77,7 +77,7 @@ export function StatusMark({ status, hold = false, hideLabel = false, label: wor
   const { mark, tone, label: base } = look(status, hold)
   const label = wording ?? base
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${tone} ${className}`}>
+    <span className={`relative inline-flex shrink-0 items-center gap-1.5 text-xs ${tone} ${className}`}>
       <svg
         viewBox="0 0 10 10"
         width="10"

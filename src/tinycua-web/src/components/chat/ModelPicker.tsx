@@ -51,16 +51,16 @@ export function ModelPicker({ profiles, profileId, onChange, onManage }: ModelCh
   }
 
   return (
-    <div ref={root} className="relative min-w-0" onKeyDown={onKeyDown}>
+    <div ref={root} className="relative max-w-64 min-w-0" onKeyDown={onKeyDown}>
       <button
         type="button"
-        className="btn btn-ghost btn-xs max-w-64 min-w-0"
+        className="btn btn-ghost btn-xs max-w-full min-w-0"
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`Model profile: ${current ? current.name : 'none'}`}
         onClick={() => setOpen((o) => !o)}
       >
-        <span className="truncate">{current ? `${current.name} · ${current.model}` : 'No model'}</span>
+        <span className="min-w-0 truncate">{current ? `${current.name} · ${current.model}` : 'No model'}</span>
         <span aria-hidden>▾</span>
       </button>
       {open && (

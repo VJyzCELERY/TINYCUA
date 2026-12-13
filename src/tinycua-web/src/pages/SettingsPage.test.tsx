@@ -122,6 +122,15 @@ test('Display hides speed readouts and switches theme', () => {
   expect(props.onThemeChange).toHaveBeenCalledWith('light')
 })
 
+test('Display sets the conversation detail level', () => {
+  page('display')
+  const group = screen.getByRole('radiogroup', { name: 'Conversation detail' })
+  expect(within(group).getByRole('radio', { name: 'Normal' })).toBeChecked()
+  fireEvent.click(within(group).getByRole('radio', { name: 'Verbose' }))
+  expect(localStorage.getItem('tinycua-chat-detail')).toBe('verbose')
+  localStorage.clear()
+})
+
 test('Notifications explain why they are off when the browser blocks them', () => {
   vi.stubGlobal('Notification', { permission: 'denied', requestPermission: vi.fn() })
   page('notifications')

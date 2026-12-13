@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AttachmentChips, attachedList, useAttachments } from './AttachmentChips'
+import type { ApprovalMode } from '../../api/types'
 import { ModelPicker, type ModelChoice } from './ModelPicker'
 
 export type { ModelChoice } from './ModelPicker'
@@ -18,6 +19,8 @@ interface Props {
   onSend: (text: string) => void
   onStop: () => void
   model?: ModelChoice
+  /** The session's approval mode; its control opens the session settings. */
+  approval?: { mode: ApprovalMode; onOpen: () => void }
   /** Text added to the draft without sending (a quoted comment, a deny reason). */
   prefill?: DraftRequest | null
   /** A message that failed to send: replaces the draft when it is empty or still the last restored text. */
@@ -30,8 +33,8 @@ interface Props {
 
 const draftKey = (sessionId: string) => `tinycua-draft-${sessionId}`
 
-/** LanguageGUI prompt box: chips, message, and a tool row with attach, model and Send (style.md §6.3). */
-export function Composer({ sessionId, busy, onSend, onStop, model, prefill, restore, note, disabledReason }: Props) {
+/** LanguageGUI prompt box: chips, message, and a tool row with attach, model, approval mode and Send (style.md §6.3). */
+export function Composer({ sessionId, busy, onSend, onStop, model, approval, prefill, restore, note, disabledReason }: Props) {
   const [draft, setDraftState] = useState(() => (sessionId && localStorage.getItem(draftKey(sessionId))) || '')
   const [dragging, setDragging] = useState(false)
   const files = useRef<HTMLInputElement>(null)
@@ -143,7 +146,31 @@ export function Composer({ sessionId, busy, onSend, onStop, model, prefill, rest
             </>
           )}
           {attachments.supported === false && <span className="sr-only">This server can't receive files</span>}
-          {model && <ModelPicker {...model} onChange={model.onChange} />}
+          <div className="flex min-w-0 flex-1 basis-0 items-center gap-1">
+            {model && <ModelPicker {...model} onChange={model.onChange} />}
+            {approval &&
+              (approval.mode === 'yolo' ? (
+                <button
+                  type="button"
+                  className="btn btn-xs shrink-0 border-warn text-warn hover:bg-warn/10"
+                  onClick={approval.onOpen}
+                  aria-label="Approval mode: YOLO, tools run without asking. Open session settings"
+                  title="Approval mode is YOLO for every session: tools run without asking. Change it in settings."
+                >
+                  YOLO
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs shrink-0 font-normal text-muted"
+                  onClick={approval.onOpen}
+                  aria-label="Approval mode: Ask. Open session settings"
+                  title="Approval mode is Ask for every session. Change it in settings."
+                >
+                  Ask
+                </button>
+              ))}
+          </div>
           <div className="ml-auto flex gap-2">
             {busy && (
               <button type="button" className="btn btn-danger" onClick={onStop} aria-keyshortcuts="Escape">

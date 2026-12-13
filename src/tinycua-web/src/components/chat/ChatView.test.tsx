@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { setPref } from '../../state/prefs'
 import { initialSessionState } from '../../state/session'
 import { ChatView } from './ChatView'
 
@@ -109,7 +110,7 @@ test('a failed send puts the text back in the composer with Retry', async () => 
   expect(input).toHaveValue('')
 })
 
-test('the detail setting opens reasoning in Reasoning mode and persists', () => {
+test('the detail setting from Settings opens reasoning without a header switch', () => {
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json([]))))
   const state = {
     ...initialSessionState(),
@@ -118,9 +119,9 @@ test('the detail setting opens reasoning in Reasoning mode and persists', () => 
   }
   render(<ChatView sessionId="s1" state={state} dispatch={vi.fn()} />)
   const details = () => screen.getByText('Reasoning', { selector: 'summary' }).closest('details') as HTMLDetailsElement
+  expect(screen.queryByRole('radiogroup', { name: 'Conversation detail' })).not.toBeInTheDocument()
   expect(details().open).toBe(false)
-  fireEvent.click(screen.getByRole('radio', { name: 'Reasoning' }))
+  act(() => setPref('detail', 'reasoning'))
   expect(details().open).toBe(true)
-  expect(localStorage.getItem('tinycua-chat-detail')).toBe('reasoning')
   localStorage.clear()
 })

@@ -114,6 +114,7 @@ interface WorkspaceProps {
   session: Session
   profile: ModelProfile | null
   model: ModelChoice
+  onOpenSettings: () => void
   header: (stream: StreamStatus, strip: StripCounts, extra: HeaderExtra) => React.ReactNode
   /** Registers this workspace's command list and shortcut handler with the shell. */
   onCommands: (commands: Command[]) => void
@@ -133,7 +134,7 @@ interface HeaderExtra {
 
 const AWAY_TYPES = new Set(['worker.finished', 'approval.requested'])
 
-function Workspace({ session, profile, model, header, onCommands, onPending, shortcut }: WorkspaceProps) {
+function Workspace({ session, profile, model, onOpenSettings, header, onCommands, onPending, shortcut }: WorkspaceProps) {
   // On a narrow screen the panel is a full-screen sheet, so the chat shows first.
   const [panel, panelDispatch] = useReducer(panelReducer, session.id, (id: string) => {
     const saved = loadPanel(id)
@@ -251,6 +252,7 @@ function Workspace({ session, profile, model, header, onCommands, onPending, sho
               state={state}
               dispatch={dispatch}
               model={model}
+              approval={{ mode: session.approval_mode, onOpen: onOpenSettings }}
               prefill={prefill}
               summaries={summaries}
               approvalsOpen={approvalsOpen}
@@ -380,9 +382,6 @@ export default function App() {
       strip={strip}
       onToggleSidebar={() => setRailCollapsed((c) => !c)}
       onTogglePanel={extra?.onTogglePanel ?? (() => {})}
-      onOpenSettings={() => setDialog('session-settings')}
-      modelName={session ? (profile?.name ?? null) : undefined}
-      onFixModel={() => setDialog('session-settings')}
       interrupted={extra?.interrupted}
       onResumeInterrupted={extra?.onResumeInterrupted}
       onShowAgent={extra?.onShowAgent}
@@ -430,6 +429,7 @@ export default function App() {
         session={session}
         profile={profile}
         model={{ profiles, profileId: session.model_profile_id, onChange: (id) => void update({ model_profile_id: id }).catch(() => {}) }}
+        onOpenSettings={() => setDialog('session-settings')}
         header={(stream, strip, extra) => header(stream, strip, extra)}
         onCommands={setWorkspaceCommands}
         onPending={setOpenPending}
@@ -451,7 +451,7 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-dvh bg-ground text-ink">
+    <div className="flex h-dvh overflow-hidden bg-ground text-ink">
       {!firstRun && profiles !== null && narrow && !railCollapsed && (
         <div className="fixed inset-0 z-40 bg-scrim/40" aria-hidden onClick={() => setRailCollapsed(true)} />
       )}

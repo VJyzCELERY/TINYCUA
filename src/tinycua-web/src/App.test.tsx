@@ -28,12 +28,13 @@ test('without a model profile it shows the first-run page', async () => {
 
 test('lists sessions in the rail and opens one from its route', async () => {
   // Condition: one session and one profile; the URL names the session.
-  // Expected: the rail lists it as current, the workspace shows the model and the side panel.
+  // Expected: the rail lists it as current, the message box shows the model and approval mode, plus the side panel.
   serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
   window.location.hash = '#/s/s1'
   render(<App />)
   expect(await screen.findByRole('button', { name: 'Fix bug' })).toHaveAttribute('aria-current', 'page')
-  expect(await screen.findByText('Local')).toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Model profile: Local' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Approval mode: Ask. Open session settings' })).toBeInTheDocument()
   expect(screen.getByRole('complementary', { name: 'Side panel' })).toBeInTheDocument()
   expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
 })

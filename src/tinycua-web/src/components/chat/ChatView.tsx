@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useReducer, useState, type Dispatch, type ReactNode } from 'react'
+import { useCallback, useEffect, useReducer, useState, type ComponentProps, type Dispatch, type ReactNode } from 'react'
 import { api, ApiError, errorMessage } from '../../api/client'
 import type { AgentSummary } from '../../api/types'
 import { emptyQueue, queueReducer } from '../../state/messageQueue'
-import { usePref, type ChatDetail } from '../../state/prefs'
 import { type SessionAction, type SessionState } from '../../state/session'
 import { useAgentConversation } from '../../state/useAgentConversation'
 import { WORKER_ROLE } from '../../state/workers'
@@ -19,6 +18,8 @@ interface Props {
   dispatch: Dispatch<SessionAction>
   /** Model picker for the composer; hidden when absent. */
   model?: ModelChoice
+  /** Approval mode control beside the model picker. */
+  approval?: ComponentProps<typeof Composer>['approval']
   /** Text to draft for the main agent (a diff comment, a deny reason). */
   prefill?: DraftRequest | null
   /** Goal summary per worker, for the worker row. */
@@ -32,33 +33,8 @@ interface Props {
   banner?: ReactNode
 }
 
-const DETAILS: { value: ChatDetail; label: string }[] = [
-  { value: 'normal', label: 'Normal' },
-  { value: 'reasoning', label: 'Reasoning' },
-  { value: 'verbose', label: 'Verbose' },
-]
-
-function DetailControl() {
-  const [detail, setDetail] = usePref('detail')
-  return (
-    <div role="radiogroup" aria-label="Conversation detail" className="flex rounded-lg border border-rule p-0.5 text-xs">
-      {DETAILS.map((d) => (
-        <button
-          key={d.value}
-          role="radio"
-          aria-checked={detail === d.value}
-          className={`rounded-md px-2 py-0.5 ${detail === d.value ? 'bg-tile font-semibold text-ink' : 'text-muted hover:bg-action-soft'}`}
-          onClick={() => setDetail(d.value)}
-        >
-          {d.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
 /** Main-agent conversation: history, live stream, approvals, queue and composer. */
-export function ChatView({ sessionId, state, dispatch, model, prefill, summaries = {}, approvalsOpen = false, onCloseApprovals, disabledReason, banner }: Props) {
+export function ChatView({ sessionId, state, dispatch, model, approval, prefill, summaries = {}, approvalsOpen = false, onCloseApprovals, disabledReason, banner }: Props) {
   const [reload, setReload] = useState(0)
   const [inFlight, setInFlight] = useState(false)
   const [queue, queueDispatch] = useReducer(queueReducer, emptyQueue)
@@ -133,11 +109,6 @@ export function ChatView({ sessionId, state, dispatch, model, prefill, summaries
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-rule bg-ground px-4 py-1.5">
-        <span className="text-xs font-semibold text-muted">Main agent</span>
-        <span className="ml-auto" />
-        <DetailControl />
-      </div>
       <AgentConversation
         items={items}
         live={live}
@@ -207,6 +178,7 @@ export function ChatView({ sessionId, state, dispatch, model, prefill, summaries
           onSend={send}
           onStop={stop}
           model={model}
+          approval={approval}
           prefill={draftRequest}
           restore={restore}
           disabledReason={disabledReason}

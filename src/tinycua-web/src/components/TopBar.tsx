@@ -20,12 +20,7 @@ interface Props {
   stream: StreamStatus | null
   onToggleSidebar: () => void
   onTogglePanel: () => void
-  /** Open the session settings (the mode label leads there). */
-  onOpenSettings: () => void
   strip?: StripCounts
-  /** Session model profile name; null when the session has none. */
-  modelName?: string | null
-  onFixModel?: () => void
   /** Interrupted worker ids (FR-047). */
   interrupted?: string[]
   onResumeInterrupted?: () => void
@@ -108,11 +103,10 @@ function Interrupted({ ids, onResume, onShow }: { ids: string[]; onResume?: () =
   )
 }
 
-/** Call strip: session, model and mode labels, agent counts, connection state and view toggles. */
+/** Call strip: session title and workdir, agent counts, connection state and view toggles. */
 export function TopBar(props: Props) {
-  const { session, stream, strip, modelName, interrupted = [], panelOpen = true } = props
+  const { session, stream, strip, interrupted = [], panelOpen = true } = props
   const need = strip?.counts.need ?? 0
-  const yolo = session?.approval_mode === 'yolo'
   return (
     <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rule bg-sheet px-3 py-1.5">
       <button className="btn btn-ghost btn-xs" onClick={props.onToggleSidebar} aria-label="Toggle sidebar">
@@ -122,32 +116,6 @@ export function TopBar(props: Props) {
         <h1 className="truncate text-base font-semibold">{session ? session.title || 'Untitled' : 'TinyCUA'}</h1>
         {session && <PathLabel label="workdir" path={session.workdir} className="max-w-xl" />}
       </div>
-      {session && modelName !== undefined && (
-        modelName === null ? (
-          <button className="btn btn-xs border-warn text-warn" onClick={props.onFixModel} aria-label="No model profile. Choose one">
-            No model profile
-          </button>
-        ) : (
-          <span className="max-w-48 shrink-0 truncate text-xs text-muted" title="Model profile (change it in the message box)">
-            {modelName}
-          </span>
-        )
-      )}
-      {session &&
-        (yolo ? (
-          <button
-            className="btn btn-xs border-warn text-warn hover:bg-warn/10"
-            onClick={props.onOpenSettings}
-            aria-label="YOLO: tools run without asking. Open settings"
-            title="Approval mode is YOLO. Change it in the session settings."
-          >
-            YOLO: tools run without asking
-          </button>
-        ) : (
-          <button className="btn btn-ghost btn-xs font-normal text-muted" onClick={props.onOpenSettings} aria-label="Approval mode: Ask. Open session settings">
-            Ask
-          </button>
-        ))}
       {session && strip && <Counts {...strip} />}
       {interrupted.length > 0 && <Interrupted ids={interrupted} onResume={props.onResumeInterrupted} onShow={props.onShowAgent} />}
       {stream && <Connection stream={stream} />}

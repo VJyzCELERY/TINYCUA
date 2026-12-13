@@ -23,7 +23,6 @@ function strip(over: Partial<Parameters<typeof TopBar>[0]> = {}) {
       stream="open"
       onToggleSidebar={noop}
       onTogglePanel={noop}
-      onOpenSettings={noop}
       {...over}
     />,
   )
@@ -71,25 +70,13 @@ test('says Offline while the browser has no network', () => {
   expect(screen.getByRole('status')).toHaveTextContent('Offline')
 })
 
-test('YOLO shows a warning that opens Settings', () => {
-  // Condition: a session in YOLO mode.
-  // Expected: a warning control that opens Settings; no warning in Ask mode.
-  const onOpenSettings = vi.fn()
-  const { rerender } = strip({ session: { ...session, approval_mode: 'yolo' }, onOpenSettings })
-  fireEvent.click(screen.getByRole('button', { name: 'YOLO: tools run without asking. Open settings' }))
-  expect(onOpenSettings).toHaveBeenCalled()
-  rerender(<TopBar session={session} stream="open" onToggleSidebar={vi.fn()} onTogglePanel={vi.fn()} onOpenSettings={vi.fn()} />)
+test('shows neither the model name nor the approval mode', () => {
+  // Condition: a YOLO session; both now live beside the model switch in the message box.
+  // Expected: the header carries no model label and no Ask/YOLO control.
+  strip({ session: { ...session, approval_mode: 'yolo' } })
   expect(screen.queryByText(/without asking/)).toBeNull()
-  expect(screen.getByRole('button', { name: 'Approval mode: Ask. Open session settings' })).toBeInTheDocument()
-})
-
-test('shows the model as a read-only label, or No model profile with a fix', () => {
-  const onFixModel = vi.fn()
-  const { rerender } = strip({ modelName: 'Local Qwen' })
-  expect(screen.getByText('Local Qwen')).toBeInTheDocument()
-  rerender(<TopBar session={session} stream="open" onToggleSidebar={vi.fn()} onTogglePanel={vi.fn()} onOpenSettings={vi.fn()} modelName={null} onFixModel={onFixModel} />)
-  fireEvent.click(screen.getByRole('button', { name: 'No model profile. Choose one' }))
-  expect(onFixModel).toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: /Approval mode/ })).toBeNull()
+  expect(screen.queryByText('No model profile')).toBeNull()
 })
 
 test('offers Resume all for interrupted workers', () => {

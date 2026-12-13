@@ -6,7 +6,7 @@ import { ProfileForm } from '../components/dialogs/ProfileForm'
 import { ProfileTest } from '../components/settings/ProfileTest'
 import { SessionSettings } from '../components/settings/SessionSettings'
 import { notificationsSupported } from '../hooks/notifications'
-import { usePref } from '../state/prefs'
+import { usePref, type ChatDetail } from '../state/prefs'
 import type { Theme } from '../theme'
 
 export const SECTIONS = ['session', 'profiles', 'limits', 'web', 'storage', 'notifications', 'display'] as const
@@ -158,10 +158,27 @@ function NotificationsSection() {
   )
 }
 
+const DETAILS: { value: ChatDetail; label: string }[] = [
+  { value: 'normal', label: 'Normal' },
+  { value: 'reasoning', label: 'Reasoning' },
+  { value: 'verbose', label: 'Verbose' },
+]
+
 function DisplaySection({ theme, onThemeChange }: { theme: Theme; onThemeChange: (t: Theme) => void }) {
   const [showTps, setShowTps] = usePref('showTps')
+  const [detail, setDetail] = usePref('detail')
   return (
     <div className="space-y-4">
+      <div role="radiogroup" aria-label="Conversation detail" className="space-y-1 text-sm">
+        <span className="label block">Conversation detail</span>
+        {DETAILS.map((d) => (
+          <label key={d.value} className="mr-4 inline-flex items-center gap-1.5">
+            <input type="radio" name="detail" checked={detail === d.value} onChange={() => setDetail(d.value)} />
+            {d.label}
+          </label>
+        ))}
+        <p className="text-xs text-muted">Reasoning expands the model's thinking. Verbose also expands every tool call.</p>
+      </div>
       <Switch label="Show generation speed (tokens/s)" hint="Hides speed readouts everywhere. Token counts stay." checked={showTps === 'on'} onChange={(on) => setShowTps(on ? 'on' : 'off')} />
       <div role="radiogroup" aria-label="Theme" className="space-y-1 text-sm">
         <span className="label block">Theme</span>
