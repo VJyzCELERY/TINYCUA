@@ -4,6 +4,8 @@ import httpx
 import pytest
 from conftest import PROFILE
 
+from tinycua_backend.app import create_app
+
 
 async def test_settings_defaults_then_partial_update_applies_live(client, app):
     """Condition: read defaults, then PUT a subset.
@@ -144,8 +146,7 @@ async def test_sessions_crud(client, tmp_path):
     """
     first = (await client.post("/api/sessions", json={})).json()
     second = await client.post(
-        "/api/sessions",
-        json={"title": "two", "workdir": str(tmp_path), "approval_mode": "yolo"},
+        "/api/sessions", json={"title": "two", "workdir": str(tmp_path)}
     )
     assert second.status_code == 201
     sid = second.json()["id"]
@@ -169,21 +170,77 @@ async def test_sessions_crud(client, tmp_path):
     }
 
 
-async def test_session_create_uses_default_approval_mode(client):
-    """Condition: the default approval mode is set to YOLO.
+async def test_session_create_uses_the_global_approval_mode(client):
+    """Condition: the approval mode is set to YOLO.
 
-    Expected: a session created without a mode is YOLO; an explicit mode wins.
+    Expected: a session created without a mode is YOLO.
     """
     stored = await client.put("/api/settings", json={"default_approval_mode": "yolo"})
     assert stored.json()["default_approval_mode"] == "yolo"
 
     implicit = (await client.post("/api/sessions", json={})).json()
-    explicit = (
-        await client.post("/api/sessions", json={"approval_mode": "ask"})
-    ).json()
 
     assert implicit["approval_mode"] == "yolo"
-    assert explicit["approval_mode"] == "ask"
+
+
+async def test_approval_mode_setting_applies_to_every_session(client):
+    """Condition: two sessions exist, then the mode is saved twice.
+
+    Expected: every existing session takes the saved mode, as do new ones.
+    """
+    first = (await client.post("/api/sessions", json={})).json()
+    second = (await client.post("/api/sessions", json={})).json()
+
+    await client.put("/api/settings", json={"default_approval_mode": "yolo"})
+    after_yolo = {
+        s["id"]: s["approval_mode"] for s in (await client.get("/api/sessions")).json()
+    }
+    await client.put("/api/settings", json={"default_approval_mode": "ask"})
+    after_ask = (await client.get(f"/api/sessions/{second['id']}")).json()
+    created = (await client.post("/api/sessions", json={})).json()
+
+    assert after_yolo[first["id"]] == after_yolo[second["id"]] == "yolo"
+    assert after_ask["approval_mode"] == "ask"
+    assert created["approval_mode"] == "ask"
+
+
+@pytest.mark.parametrize("via", ["create", "patch"])
+async def test_a_session_mode_change_switches_every_session(client, via):
+    """Condition: one session's mode is set to YOLO on create or patch.
+
+    Expected: the global setting and every session become YOLO; no two differ.
+    """
+    other = (await client.post("/api/sessions", json={})).json()
+    if via == "create":
+        await client.post("/api/sessions", json={"approval_mode": "yolo"})
+    else:
+        await client.patch(
+            f"/api/sessions/{other['id']}", json={"approval_mode": "yolo"}
+        )
+
+    modes = {s["approval_mode"] for s in (await client.get("/api/sessions")).json()}
+    setting = (await client.get("/api/settings")).json()["default_approval_mode"]
+
+    assert modes == {"yolo"}
+    assert setting == "yolo"
+
+
+async def test_startup_aligns_sessions_left_in_another_mode(
+    app, data_dir, script, tmp_path
+):
+    """Condition: a stored session differs from the setting (older data).
+
+    Expected: after the next start every session uses the global mode.
+    """
+    rt = app.state.runtime
+    made = await rt.sessions.create(title="old", workdir=None, approval_mode="yolo")
+    await rt.db.set_setting("default_approval_mode", "ask")
+
+    again = create_app(data_dir, agent_factory=script.factory, web_dist=tmp_path / "no")
+    async with again.router.lifespan_context(again):
+        row = await again.state.runtime.sessions.get(made["id"])
+
+    assert row["approval_mode"] == "ask"
 
 
 @pytest.mark.parametrize(

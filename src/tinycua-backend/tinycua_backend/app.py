@@ -204,6 +204,12 @@ async def _check_profile_ref(rt: Runtime, profile_id: str | None) -> None:
             raise ApiError(422, "invalid_input", "unknown model profile")
 
 
+async def _set_approval_mode(rt: Runtime, mode: str) -> None:
+    """Store the one global approval mode and apply it to every session."""
+    await rt.db.set_setting("default_approval_mode", mode)
+    await rt.db.execute("UPDATE sessions SET approval_mode = ?", (mode,))
+
+
 async def _settings(rt: Runtime) -> dict[str, Any]:
     return {k: await rt.db.get_setting(k, v) for k, v in DEFAULT_SETTINGS.items()}
 
@@ -221,10 +227,17 @@ async def get_settings(request: Request) -> dict[str, Any]:
 
 @config.put("/settings")
 async def put_settings(body: SettingsUpdate, request: Request) -> dict[str, Any]:
-    """Store a subset of settings and apply them live."""
+    """Store a subset of settings and apply them live.
+
+    The approval mode is one global choice: saving it also switches every
+    existing session, so running agents follow it from their next gated call.
+    """
     rt = _rt(request)
     for key, value in body.model_dump(exclude_unset=True).items():
-        await rt.db.set_setting(key, value)
+        if key == "default_approval_mode":
+            await _set_approval_mode(rt, value)
+        else:
+            await rt.db.set_setting(key, value)
     await rt.apply_settings()
     return await _settings(rt)
 
@@ -311,10 +324,15 @@ async def list_sessions(request: Request) -> list[dict[str, Any]]:
 
 @sessions.post("", status_code=201)
 async def create_session(body: SessionCreate, request: Request) -> dict[str, Any]:
-    """Create a session (validates workdir and profile)."""
+    """Create a session (validates workdir and profile).
+
+    A mode given here becomes the global mode for every session.
+    """
     rt = _rt(request)
     await _check_profile_ref(rt, body.model_profile_id)
-    mode = body.approval_mode or await rt.db.get_setting("default_approval_mode", "ask")
+    if body.approval_mode:
+        await _set_approval_mode(rt, body.approval_mode)
+    mode = await rt.db.get_setting("default_approval_mode", "ask")
     return await rt.sessions.create(
         title=body.title or "New session",
         workdir=body.workdir,
@@ -333,7 +351,7 @@ async def get_session(session_id: str, request: Request) -> dict[str, Any]:
 async def patch_session(
     session_id: str, body: SessionPatch, request: Request
 ) -> dict[str, Any]:
-    """Update title, model profile or approval mode."""
+    """Update title or model profile; a mode change applies to every session."""
     rt = _rt(request)
     current = await _session(rt, session_id)
     fields = body.model_dump(exclude_unset=True)
@@ -342,6 +360,11 @@ async def patch_session(
         raise ApiError(422, "invalid_input", "workdir cannot be changed")
     if "model_profile_id" in fields:
         await _check_profile_ref(rt, fields["model_profile_id"])
+    mode = fields.pop("approval_mode", None)
+    if mode is not None:
+        await _set_approval_mode(rt, mode)
+    if not fields:
+        return await _session(rt, session_id)
     return await rt.sessions.update(session_id, **fields)
 
 
@@ -764,6 +787,10 @@ def create_app(
             data_dir, agent_factory=agent_factory or default_agent_factory
         )
         app.state.runtime = rt
+        # Older data may hold sessions in different modes; one mode applies to all.
+        await _set_approval_mode(
+            rt, await rt.db.get_setting("default_approval_mode", "ask")
+        )
         sweeper = asyncio.create_task(_retention_loop(rt))
         try:
             yield

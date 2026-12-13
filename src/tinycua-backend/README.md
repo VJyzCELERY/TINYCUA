@@ -86,7 +86,8 @@ false, "retention_days": 7, "retention_max_gb": 2, "max_iterations": 0,
 Validation: `max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
 `allow_private_fetch` a boolean, retention values > 0, `max_iterations` and
 `max_fix_rounds` integers >= 0, `default_approval_mode` `"ask"` or `"yolo"`
-(the mode of sessions created without one). `max_parallel_llm`, `max_iterations` and
+(the global approval mode: saving it switches every existing session, and
+sessions created without a mode use it). `max_parallel_llm`, `max_iterations` and
 `max_fix_rounds` are applied live. `max_fix_rounds` caps how often a Result
 Reviewer may send a task back with `request_fix` (`0` = no limit; a chain
 already past the new cap is capped at its next review).
