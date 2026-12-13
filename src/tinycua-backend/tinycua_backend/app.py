@@ -104,6 +104,47 @@ def _rt(request: Request) -> Runtime:
     return request.app.state.runtime
 
 
+MAX_FOLDERS = 500
+
+
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
+def _list_folders(raw: str | None) -> dict[str, Any]:
+    """List a folder's visible sub-folders, by name, for the folder picker.
+
+    Raises:
+        ApiError: 422 for a relative path or a NUL character, 404 for a missing
+            path or a non-folder, 403 for a folder the server cannot read.
+    """
+    if raw is not None and ("\x00" in raw or not Path(raw).is_absolute()):
+        raise ApiError(422, "invalid_input", "path must be an absolute path")
+    try:
+        folder = (Path(raw) if raw is not None else Path.home()).resolve(strict=True)
+        if not folder.is_dir():
+            raise _not_found("folder")
+        with os.scandir(folder) as entries:
+            names = [
+                e.name for e in entries if not e.name.startswith(".") and _is_folder(e)
+            ]
+    except PermissionError:
+        raise ApiError(403, "forbidden", "cannot read this folder") from None
+    except OSError:
+        raise _not_found("folder") from None
+    names.sort(key=str.casefold)
+    return {
+        "path": str(folder),
+        "parent": str(folder.parent) if folder.parent != folder else None,
+        "writable": os.access(folder, os.W_OK),
+        "folders": [{"name": n, "path": str(folder / n)} for n in names[:MAX_FOLDERS]],
+        "truncated": len(names) > MAX_FOLDERS,
+    }
+
+
 def _agent_summary(row: dict[str, Any]) -> dict[str, Any]:
     return {**{k: row[k] for k in _AGENT_KEYS}, "hold": bool(row["hold"])}
 
@@ -171,6 +212,12 @@ async def put_settings(body: SettingsUpdate, request: Request) -> dict[str, Any]
         await rt.db.set_setting(key, value)
     await rt.apply_settings()
     return await _settings(rt)
+
+
+@config.get("/folders")
+async def list_folders(path: str | None = None) -> dict[str, Any]:
+    """List the visible sub-folders of ``path`` (the home folder when omitted)."""
+    return await asyncio.to_thread(_list_folders, path)
 
 
 @config.get("/model-profiles")
@@ -252,11 +299,12 @@ async def create_session(body: SessionCreate, request: Request) -> dict[str, Any
     """Create a session (validates workdir and profile)."""
     rt = _rt(request)
     await _check_profile_ref(rt, body.model_profile_id)
+    mode = body.approval_mode or await rt.db.get_setting("default_approval_mode", "ask")
     return await rt.sessions.create(
         title=body.title or "New session",
         workdir=body.workdir,
         model_profile_id=body.model_profile_id,
-        approval_mode=body.approval_mode,
+        approval_mode=mode,
     )
 
 

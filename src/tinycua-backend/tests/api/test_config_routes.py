@@ -22,6 +22,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         "retention_max_gb": 2,
         "max_iterations": 0,
         "max_fix_rounds": 3,
+        "default_approval_mode": "ask",
     }
 
     response = await client.put(
@@ -59,6 +60,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         {"max_iterations": "many"},
         {"max_fix_rounds": -1},
         {"max_fix_rounds": 1.5},
+        {"default_approval_mode": "maybe"},
     ],
 )
 async def test_settings_invalid_values_are_rejected(client, body):
@@ -165,6 +167,23 @@ async def test_sessions_crud(client, tmp_path):
     assert gone.json() == {
         "error": {"code": "not_found", "message": "session not found"}
     }
+
+
+async def test_session_create_uses_default_approval_mode(client):
+    """Condition: the default approval mode is set to YOLO.
+
+    Expected: a session created without a mode is YOLO; an explicit mode wins.
+    """
+    stored = await client.put("/api/settings", json={"default_approval_mode": "yolo"})
+    assert stored.json()["default_approval_mode"] == "yolo"
+
+    implicit = (await client.post("/api/sessions", json={})).json()
+    explicit = (
+        await client.post("/api/sessions", json={"approval_mode": "ask"})
+    ).json()
+
+    assert implicit["approval_mode"] == "yolo"
+    assert explicit["approval_mode"] == "ask"
 
 
 @pytest.mark.parametrize(

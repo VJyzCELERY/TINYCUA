@@ -17,6 +17,7 @@ DEFAULT_SETTINGS = {
     "retention_max_gb": 2,
     "max_iterations": DEFAULT_MAX_ITERATIONS,
     "max_fix_rounds": DEFAULT_MAX_FIX_ROUNDS,
+    "default_approval_mode": "ask",
 }
 
 
@@ -41,6 +42,7 @@ class SettingsUpdate(BaseModel):
     retention_max_gb: float = Field(default=None, gt=0)
     max_iterations: StrictInt = Field(default=None, ge=0)  # 0 = no limit
     max_fix_rounds: StrictInt = Field(default=None, ge=0)  # 0 = no limit
+    default_approval_mode: Literal["ask", "yolo"] = None  # type: ignore[assignment]
 
 
 class ProfileIn(BaseModel):
@@ -60,7 +62,7 @@ class SessionCreate(BaseModel):
     title: str | None = None
     workdir: str | None = None
     model_profile_id: str | None = None
-    approval_mode: Literal["ask", "yolo"] = "ask"
+    approval_mode: Literal["ask", "yolo"] | None = None  # None = the default setting
 
 
 class SessionPatch(BaseModel):

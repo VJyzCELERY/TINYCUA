@@ -82,10 +82,11 @@ Every error has the body:
 
 Settings: `{"max_parallel_llm": 1, "searxng_url": null, "allow_private_fetch":
 false, "retention_days": 7, "retention_max_gb": 2, "max_iterations": 0,
-"max_fix_rounds": 3}`.
+"max_fix_rounds": 3, "default_approval_mode": "ask"}`.
 Validation: `max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
 `allow_private_fetch` a boolean, retention values > 0, `max_iterations` and
-`max_fix_rounds` integers >= 0. `max_parallel_llm`, `max_iterations` and
+`max_fix_rounds` integers >= 0, `default_approval_mode` `"ask"` or `"yolo"`
+(the mode of sessions created without one). `max_parallel_llm`, `max_iterations` and
 `max_fix_rounds` are applied live. `max_fix_rounds` caps how often a Result
 Reviewer may send a task back with `request_fix` (`0` = no limit; a chain
 already past the new cap is capped at its next review).
@@ -112,6 +113,20 @@ Profile: `{"id", "name", "base_url", "model", "supports_vision", "max_context",
 `base_url` is the OpenAI-compatible base including `/v1`, for example
 `http://127.0.0.1:8080/v1`.
 
+### Folders
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /api/folders?path=<absolute path>` | | `{"path", "parent", "writable", "folders": [{"name", "path"}], "truncated"}` |
+
+Lists the visible (not dot-prefixed) sub-folders of a folder on the server,
+sorted by name, at most 500 (`truncated` is then `true`), for the web UI's
+workdir picker. Without `path` it lists the server user's home folder. `path`
+is resolved; `parent` is `null` at the root; `writable` says whether the folder
+can be a session workdir. Folder names only: files are never listed. A
+relative path or one with a NUL character is `422 invalid_input`, a missing
+path or a non-folder `404 not_found`, an unreadable folder `403 forbidden`.
+
 ### Sessions
 
 Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
@@ -120,7 +135,7 @@ Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/sessions` | | `[Session]`, most recently updated first (sending a message updates `updated_at`) |
-| `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? ("ask")}` | `201` Session |
+| `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? (the `default_approval_mode` setting)}` | `201` Session |
 | `GET /api/sessions/{id}` | | Session |
 | `PATCH /api/sessions/{id}` | `{"title"?, "model_profile_id"?, "approval_mode"?}` (`workdir` only if unchanged) | Session |
 | `DELETE /api/sessions/{id}` | | `204`; cancels workers (whole trees) and live agents, stops the display, deletes the session's records (the workdir is kept) |

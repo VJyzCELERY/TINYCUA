@@ -85,8 +85,9 @@ The developer creates project "tinycua" for `/Users/dev/tinycua` with a local Qw
 5. **Given** a frame whose capturing turn is still running, **When** it is listed, **Then** `message_seq` is `null`, and a later request returns the `seq` once the turn's messages are stored.
 6. **Given** a frame whose PNG was removed by retention, **When** it is listed, **Then** it appears with `available: false`, and `GET /api/frames/{frame_id}.png` returns `404` as today.
 7. **Given** a session with frames from two agents, **When** the client calls `/frames` without `agent`, **Then** the frames of both agents are returned in capture order.
-8. **Given** an agent whose latest LLM call reported `input_tokens: 27500` on a profile with `max_context: 32768`, **When** the client calls `GET /api/sessions/{id}/agents`, **Then** that agent's summary has `context_tokens: 27500` and `max_context: 32768`.
-9. **Given** an agent that has not completed an LLM call yet, **When** its summary is returned, **Then** `context_tokens` is `null`.
+8. **Given** an agent whose latest LLM call reported `input_tokens: 27500` on a profile with `max_context: 32768`, **When** the client calls `GET /api/sessions/{id}/agents`, **Then** that agent's summary has `context_tokens: 27500`, `context_tokens_estimated: false` and `max_context: 32768`.
+9. **Given** an agent with no stored messages and no `llm.usage` event, **When** its summary is returned, **Then** `context_tokens` is `null` and `context_tokens_estimated` is `false`.
+9a. **Given** an agent on a provider that reports no usage (no `llm.usage` event, or `input_tokens` missing or `null`), with stored messages, **When** its summary is returned, **Then** `context_tokens` is the character-based estimate of the messages the model would be sent (about four characters per token) and `context_tokens_estimated` is `true`.
 10. **Given** an existing client that ignores unknown fields, **When** it calls `/work`, `/agents`, `POST /api/agents/{id}/control` or `POST /messages?wait=true`, **Then** every field it used before is present with the same meaning.
 11. **Given** a saved profile whose model answers and returns a tool call, **When** the client calls `POST /api/model-profiles/{id}/test`, **Then** the response is `200` with `chat.ok` and `tool_call.ok` both `true`, each with its latency in milliseconds.
 12. **Given** a profile whose model answers but replies with text instead of a tool call, **When** it is tested, **Then** `chat.ok` is `true` and `tool_call.ok` is `false` with error code `no_tool_call`.
@@ -102,7 +103,9 @@ The developer creates project "tinycua" for `/Users/dev/tinycua` with a local Qw
 - A stored frame event whose payload lacks `width` or `height` (older data): the frame is listed with those fields `null`.
 - The frame id appears in a later message as well (for example the model quoting it): `message_seq` is the earliest tool-result message that contains it.
 - A goal written before summaries existed (`summary = ''`): that version's `goal_summary` is its first sentence, the same fallback the current `goal_summary` uses.
-- LLM provider that reports no usage, or reports `input_tokens: null`: `context_tokens` is `null`. [NEEDS CLARIFICATION: should the server fall back to the compactor's character-based estimate (about 4 characters per token, see `tinycua.runtime.compaction.estimate_tokens`) when the provider reports no usage, or leave `context_tokens` null so the UI shows "unknown"?]
+- LLM provider that reports no usage, or reports `input_tokens` missing, `null` or not an integer: `context_tokens` falls back to the runtime compactor's character-based estimate (about 4 characters per token, `tinycua.runtime.compaction.estimate_tokens`) of the agent's current compacted view, and `context_tokens_estimated` is `true` so the client can label it approximate. The estimate does not include the system prompt, which is not stored with the transcript, so it reads somewhat low.
+- An agent with neither usage nor stored messages: `context_tokens` is `null` and `context_tokens_estimated` is `false`.
+- A provider that reports usage for some calls only: the latest call decides. If its `input_tokens` is an integer the value is exact; otherwise it is estimated.
 - After compaction the next call's `input_tokens` drops; `context_tokens` follows it down, because it reports the latest call.
 - Session switched to another model profile after an agent ended: that agent's `max_context` is the window it last ran with if it is live, otherwise the session's current profile's (see design).
 - Session without a model profile: `max_context` is `null` for agents that are not live.
@@ -127,7 +130,7 @@ The developer creates project "tinycua" for `/Users/dev/tinycua` with a local Qw
 - **FR-006**: `event_seq` MUST be the `seq` of the frame's persisted `screen.frame` event, usable as the SSE `since` cursor.
 - **FR-007**: `message_seq` MUST be the `seq` of the capturing agent's earliest stored tool-result message that returned the frame, or `null` while that message is not stored.
 - **FR-008**: `available` MUST be `true` exactly when `GET /api/frames/{frame_id}.png` would serve the PNG.
-- **FR-009**: AgentSummary MUST gain `context_tokens` (integer or `null`): the `input_tokens` reported by the agent's most recent LLM call.
+- **FR-009**: AgentSummary MUST gain `context_tokens` (integer or `null`) and `context_tokens_estimated` (boolean). When the agent's most recent `llm.usage` event has an integer `input_tokens`, `context_tokens` MUST be that value and `context_tokens_estimated` `false`. Otherwise, if the agent has stored messages, `context_tokens` MUST be `estimate_tokens` over the agent's current compacted view (the latest compaction summary, if any, followed by the stored messages after it) and `context_tokens_estimated` `true`. With neither, `context_tokens` MUST be `null` and `context_tokens_estimated` `false`. Computing the estimate MUST only read runtime state.
 - **FR-010**: AgentSummary MUST gain `max_context` (integer or `null`): the context window, in tokens, the agent runs against, so the client needs no profile lookup.
 - **FR-011**: The new AgentSummary fields MUST appear everywhere AgentSummary is returned today: `GET /api/sessions/{id}/agents`, `POST /api/agents/{id}/control` and the `agents` list of `POST /api/sessions/{id}/messages?wait=true`.
 - **FR-012**: All additions MUST be documented in `src/tinycua-backend/README.md` (API reference) and appear in `/openapi.json`.
@@ -193,13 +196,15 @@ All unit tests live in `src/tinycua-backend/tests/` and exercise the backend's r
 - Flags: pin ordering, archive refused while live, move only to same-workdir projects, unread from manual flag and from each qualifying event type, `viewed` clears it.
 - Fork: settings copied, title, `forked_from`, context order and roles, trimming to budget with `trimmed`, no profile budget, empty main agent, original rows unchanged.
 - Connection test: both checks pass; text reply without a tool call gives `no_tool_call`; tool call with non-JSON arguments gives `bad_tool_arguments`; `401`, `403`, `404`, `500`, connection refused, timeout and HTML body map to their codes; `tool_call` not run after a failed `chat`; the API key and upstream body never appear in the result.
-- Context lookup: latest `llm.usage` per agent wins, `null` without usage, `null` `input_tokens`, live agent's `max_context` vs. stored session profile, session without profile, and the profile's API key never appears in any response.
+- Context lookup, reported path: latest `llm.usage` per agent wins over earlier ones, an integer `input_tokens` gives `context_tokens_estimated: false`, and a later reported value replaces an earlier estimate.
+- Context lookup, estimated path: no `llm.usage` event, `input_tokens` missing, `null` or a string each give `estimate_tokens` of the compacted view with `context_tokens_estimated: true`; a compaction row makes the estimate start from its summary and skip messages up to `upto_seq`; image parts count the compactor's fixed image cost; no messages and no usage gives `null` and `false`; the estimate equals `estimate_tokens` called directly on the same messages.
+- Context lookup, other: live agent's `max_context` vs. stored session profile, session without profile, and the profile's API key never appears in any response.
 
 ### Integration Tests
 
 - `GET /work` through the FastAPI test client after three `set_goal` calls returns `goal_versions` consistent with the existing fields.
 - `GET /frames` after `FrameStore.save` for two agents, with and without `agent`; unknown session and agent give `404`; agent from another session gives `404`; empty `agent` gives `422`.
-- `GET /agents`, `POST /control` and `POST /messages?wait=true` with the SDK's scripted test model (which reports `input_tokens: 10`) return `context_tokens` and `max_context`.
+- `GET /agents`, `POST /control` and `POST /messages?wait=true` with the SDK's scripted test model (which reports `input_tokens: 10`) return `context_tokens`, `context_tokens_estimated: false` and `max_context`. The same routes with a scripted model that reports no usage return an integer `context_tokens` and `context_tokens_estimated: true`, and the runtime database is unchanged by the call.
 - Project and flag routes through the test client, including `404`, `409` and `422` cases, and that deleting a session removes its flags.
 - `POST /fork` then `GET`/`DELETE /fork-context`.
 - `POST /api/model-profiles/{id}/test` through the test client with the existing `upstream_transport` hook serving scripted streams: passing and failing results, `404` unknown profile, and that profiles, sessions and events are unchanged afterwards.
