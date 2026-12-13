@@ -27,12 +27,21 @@ export interface Settings {
 }
 
 /** Visible sub-folders of a folder on the server, for the folder picker. */
+export interface FolderEntry {
+  name: string
+  path: string
+  /** Modification time, epoch seconds; absent on older servers, null when unreadable. */
+  modified?: number | null
+  /** Whether the server can write it; absent on older servers. */
+  writable?: boolean
+}
+
 export interface FolderListing {
   path: string
   /** Null at the filesystem root. */
   parent: string | null
   writable: boolean
-  folders: { name: string; path: string }[]
+  folders: FolderEntry[]
   /** More sub-folders exist than were listed. */
   truncated: boolean
 }

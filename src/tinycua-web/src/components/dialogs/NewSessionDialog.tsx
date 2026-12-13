@@ -15,12 +15,14 @@ function initialProfile(profiles: ModelProfile[]): string {
 
 interface Props {
   profiles: ModelProfile[]
+  /** Workdirs of recent sessions with their titles, offered in the folder picker. */
+  recentWorkdirs?: { path: string; label: string }[]
   onClose: () => void
   onCreated: (session: Session) => void
 }
 
 /** Create a session; it starts in the default approval mode from Settings. */
-export function NewSessionDialog({ profiles, onClose, onCreated }: Props) {
+export function NewSessionDialog({ profiles, recentWorkdirs, onClose, onCreated }: Props) {
   const [title, setTitle] = useState('')
   const [workdir, setWorkdir] = useState('')
   const [profileId, setProfileId] = useState(() => initialProfile(profiles))
@@ -77,6 +79,7 @@ export function NewSessionDialog({ profiles, onClose, onCreated }: Props) {
           {browsing && (
             <FolderBrowser
               start={workdir.trim().startsWith('/') ? workdir.trim() : undefined}
+              recent={recentWorkdirs}
               onUse={(path) => {
                 setWorkdir(path)
                 setBrowsing(false)

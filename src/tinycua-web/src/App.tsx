@@ -487,6 +487,7 @@ export default function App() {
       {dialog === 'new' && profiles && (
         <NewSessionDialog
           profiles={profiles}
+          recentWorkdirs={sessions.map((s) => ({ path: s.workdir, label: s.title || 'Untitled' }))}
           onClose={closeDialog}
           onCreated={(created) => {
             setSessions((rows) => [created, ...rows])

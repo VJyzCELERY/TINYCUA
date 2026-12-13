@@ -41,8 +41,8 @@ test('Browse opens a folder, walks into a sub-folder and uses it', async () => {
   open()
   fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
   expect(list).toHaveBeenCalledWith(undefined)
-  fireEvent.click(await screen.findByRole('button', { name: 'proj' }))
-  expect(await screen.findByRole('button', { name: 'src' })).toBeInTheDocument()
+  fireEvent.doubleClick(await screen.findByRole('option', { name: /proj/ }))
+  expect(await screen.findByRole('option', { name: /src/ })).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }))
   expect(screen.getByLabelText(/Working directory/)).toHaveValue('/home/me/proj')
   expect(screen.queryByRole('button', { name: 'Use this folder' })).toBeNull()
@@ -63,7 +63,7 @@ test('an unwritable folder cannot be used', async () => {
   open()
   fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
   expect(await screen.findByRole('button', { name: 'Use this folder' })).toBeDisabled()
-  expect(screen.getByText('Not writable')).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByText(/a session can't write here/)).toBeInTheDocument())
 })
 
 test('a listing error is shown in the browser', async () => {
