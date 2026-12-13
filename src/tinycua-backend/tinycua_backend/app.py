@@ -29,6 +29,12 @@ from tinycua.runtime.changes import ChangeError
 from tinycua.runtime.sessions import SessionError
 from tinycua.runtime.work import WorkStore
 
+from tinycua_backend.attachments import (
+    MAX_BYTES,
+    AttachmentError,
+    delete_attachment,
+    store_attachment,
+)
 from tinycua_backend.models import (
     DEFAULT_SETTINGS,
     ControlIn,
@@ -128,9 +134,7 @@ def _list_folders(raw: str | None) -> dict[str, Any]:
         if not folder.is_dir():
             raise _not_found("folder")
         with os.scandir(folder) as entries:
-            found = [
-                e for e in entries if not e.name.startswith(".") and _is_folder(e)
-            ]
+            found = [e for e in entries if not e.name.startswith(".") and _is_folder(e)]
     except PermissionError:
         raise ApiError(403, "forbidden", "cannot read this folder") from None
     except OSError:
@@ -410,6 +414,37 @@ async def screen_png(
     rt = _rt(request)
     await _session(rt, session_id)
     return _png(rt.frames.latest(session_id, agent), "screen frame yet")
+
+
+# --- attachments ------------------------------------------------------------
+
+
+@sessions.put("/{session_id}/attachments", status_code=201)
+async def upload_attachment(
+    session_id: str,
+    request: Request,
+    name: Annotated[str, Query(min_length=1, max_length=255)],
+) -> dict[str, Any]:
+    """Store the raw body as a new file in the session's attachments folder."""
+    session = await _session(_rt(request), session_id)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_BYTES:
+            raise ApiError(413, "too_large", "Attachments are limited to 10 MB")
+    content_type = request.headers.get("content-type")
+    workdir = Path(session["workdir"])
+    return await asyncio.to_thread(
+        store_attachment, workdir, name, bytes(data), content_type
+    )
+
+
+@sessions.delete("/{session_id}/attachments", status_code=204)
+async def remove_attachment(session_id: str, request: Request, path: str) -> Response:
+    """Delete one stored attachment; any other path is refused."""
+    session = await _session(_rt(request), session_id)
+    await asyncio.to_thread(delete_attachment, Path(session["workdir"]), path)
+    return Response(status_code=204)
 
 
 # --- chat and control -------------------------------------------------------
@@ -721,6 +756,10 @@ async def _retention_loop(rt: Runtime) -> None:
 def _install_errors(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def api_error(_request: Request, exc: ApiError) -> JSONResponse:
+        return _error(exc.status, exc.code, exc.message)
+
+    @app.exception_handler(AttachmentError)
+    async def attachment_error(_request: Request, exc: AttachmentError) -> JSONResponse:
         return _error(exc.status, exc.code, exc.message)
 
     @app.exception_handler(SessionError)

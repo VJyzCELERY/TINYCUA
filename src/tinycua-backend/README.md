@@ -70,6 +70,8 @@ Every error has the body:
 | `invalid_input` | 422 (or the framework's 4xx) | Body/query validation failure (message `<field>: <reason>`), bad workdir, unknown model profile, workdir change |
 | `conflict` | 409 | Control of an ended agent, revert conflict, approval already decided |
 | `no_model_profile` | 409 | Sending a message to a session without a usable model profile |
+| `too_large` | 413 | Attachment over 10 MB |
+| `workdir_unavailable` | 409 | Session workdir missing or unwritable, or `.tinycua/attachments` is a symlink or not a folder |
 | `upstream_error` | 502 | `/models` of a profile's endpoint failed |
 | `internal` | 500 | Unhandled error (details are only logged) |
 
@@ -199,6 +201,20 @@ delegation chain the agent belongs to (`null` otherwise). Build the tree from `p
 |---|---|
 | `GET /api/sessions/{id}/screen.png` | Latest frame of the session, or of one agent with `?agent=<agent id>` (`404` until a capture exists) |
 | `GET /api/frames/{frame_id}.png` | One stored frame |
+
+### Attachments
+
+Attachment: `{"path", "name", "size", "content_type", "is_image"}`, where
+`path` is relative to the session workdir. Files are stored directly in
+`<workdir>/.tinycua/attachments/` with a sanitised, timestamped name and are
+never overwritten or cleaned up automatically. A message refers to them by
+path; the agent opens them with its `read` tool. Add `.tinycua/` to the
+workdir's `.gitignore` to keep them out of version control.
+
+| Method and path | Request | Response |
+|---|---|---|
+| `PUT /api/sessions/{id}/attachments?name=<file name>` | Raw file bytes (1 byte to 10 MB); optional `Content-Type` | `201` Attachment. `422` for an empty body or a name with a separator, control character or only dots; `413 too_large`; `409 workdir_unavailable` |
+| `DELETE /api/sessions/{id}/attachments?path=<path>` | `path` exactly as `PUT` returned it | `204`. `422` for any other path or a target that is not a regular file; `404` if already gone |
 
 ### Event stream (SSE)
 
