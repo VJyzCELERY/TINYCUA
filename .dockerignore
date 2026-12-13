@@ -1,0 +1,15 @@
+**/.venv
+**/node_modules
+**/dist
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.db
+**/.env
+**/.env.*
+.git
+.worktrees
+.agents/local
+reviews
+tmp
+workspace

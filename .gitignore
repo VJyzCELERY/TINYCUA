@@ -49,3 +49,6 @@ tmp/
 
 # Local test env
 .env.test
+
+# Docker compose default workspace mount
+/workspace/

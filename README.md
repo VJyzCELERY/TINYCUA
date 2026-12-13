@@ -20,6 +20,31 @@ Task Executor, Result Reviewer) each see only the goal and their own brief.
 
 On Debian/Ubuntu: `sudo apt install bubblewrap xvfb`.
 
+On macOS (or anywhere without these), use Docker instead.
+
+## Run in Docker
+
+The image runs the server and web UI on Debian 13 with Xvfb and bubblewrap.
+From the repository root:
+
+```bash
+docker compose up --build
+```
+
+Then open http://127.0.0.1:8765. The port is published on loopback only;
+set `TINYCUA_PORT=8777` to use another host port.
+
+- Data (database, sandboxes, Chromium) lives in the `tinycua-data` volume.
+- `./workspace` is mounted at `/workspace`; use `/workspace/<project>` as a
+  session's workdir. Set `TINYCUA_WORKSPACE=/path/to/dir` to mount another
+  folder.
+- A model server on the host is reachable as
+  `http://host.docker.internal:<llm-port>/v1` in the model profile.
+- The container runs with `seccomp=unconfined` and `apparmor=unconfined`
+  because bubblewrap needs to create user and mount namespaces, which
+  Docker's default profiles block.
+- CLI: `docker compose exec tinycua tinycua sessions list`.
+
 ## Quickstart
 
 ### 1. Install the server and CLI

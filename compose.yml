@@ -1,0 +1,26 @@
+services:
+  tinycua:
+    build: .
+    image: tinycua:local
+    init: true
+    ports:
+      # Loopback only: the API has no authentication.
+      - "127.0.0.1:${TINYCUA_PORT:-8765}:8765"
+    volumes:
+      # Must be a Linux volume: the sandbox's overlay upper dirs live here,
+      # and overlayfs cannot use the container's own overlay root for them.
+      - tinycua-data:/data
+      # Folder sessions can use as their workdir (/workspace in the UI).
+      - ${TINYCUA_WORKSPACE:-./workspace}:/workspace
+    security_opt:
+      # bubblewrap creates user/mount namespaces, which Docker's default
+      # seccomp and AppArmor profiles block.
+      - seccomp=unconfined
+      - apparmor=unconfined
+    shm_size: 1gb
+    extra_hosts:
+      # Reach a model server on the host at http://host.docker.internal:<port>.
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  tinycua-data:
