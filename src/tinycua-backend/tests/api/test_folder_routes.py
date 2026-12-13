@@ -26,16 +26,38 @@ async def test_folders_lists_visible_subfolders_sorted(client, tree):
 
     assert response.status_code == 200
     root = str(tree.resolve())
-    assert response.json() == {
+    body = response.json()
+    for folder in body["folders"]:
+        assert isinstance(folder.pop("modified"), float)
+    assert body == {
         "path": root,
         "parent": str(tree.resolve().parent),
         "writable": True,
         "folders": [
-            {"name": "Alpha", "path": str(Path(root) / "Alpha")},
-            {"name": "beta", "path": str(Path(root) / "beta")},
+            {"name": "Alpha", "path": str(Path(root) / "Alpha"), "writable": True},
+            {"name": "beta", "path": str(Path(root) / "beta"), "writable": True},
         ],
         "truncated": False,
     }
+
+
+async def test_folders_report_modified_time_and_writability(client, tree):
+    """Condition: Alpha has a known modification time and beta is read-only.
+
+    Expected: each folder carries its mtime in epoch seconds and whether the
+    server can write to it.
+    """
+    os.utime(tree / "Alpha", (1_700_000_000, 1_700_000_000))
+    (tree / "beta").chmod(0o555)
+    try:
+        response = await client.get("/api/folders", params={"path": str(tree)})
+    finally:
+        (tree / "beta").chmod(0o755)
+
+    folders = {f["name"]: f for f in response.json()["folders"]}
+    assert folders["Alpha"]["modified"] == 1_700_000_000.0
+    assert folders["Alpha"]["writable"] is True
+    assert folders["beta"]["writable"] is (os.geteuid() == 0)
 
 
 async def test_folders_defaults_to_home(client, tree, monkeypatch):

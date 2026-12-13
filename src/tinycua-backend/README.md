@@ -117,13 +117,15 @@ Profile: `{"id", "name", "base_url", "model", "supports_vision", "max_context",
 
 | Method and path | Body | Response |
 |---|---|---|
-| `GET /api/folders?path=<absolute path>` | | `{"path", "parent", "writable", "folders": [{"name", "path"}], "truncated"}` |
+| `GET /api/folders?path=<absolute path>` | | `{"path", "parent", "writable", "folders": [{"name", "path", "modified", "writable"}], "truncated"}` |
 
 Lists the visible (not dot-prefixed) sub-folders of a folder on the server,
 sorted by name, at most 500 (`truncated` is then `true`), for the web UI's
 workdir picker. Without `path` it lists the server user's home folder. `path`
 is resolved; `parent` is `null` at the root; `writable` says whether the folder
-can be a session workdir. Folder names only: files are never listed. A
+can be a session workdir. Each sub-folder also has `modified` (epoch seconds,
+`null` when it cannot be read) and its own `writable`. Folder names only: files
+are never listed. A
 relative path or one with a NUL character is `422 invalid_input`, a missing
 path or a non-folder `404 not_found`, an unreadable folder `403 forbidden`.
 

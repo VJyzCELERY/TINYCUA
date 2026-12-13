@@ -128,20 +128,35 @@ def _list_folders(raw: str | None) -> dict[str, Any]:
         if not folder.is_dir():
             raise _not_found("folder")
         with os.scandir(folder) as entries:
-            names = [
-                e.name for e in entries if not e.name.startswith(".") and _is_folder(e)
+            found = [
+                e for e in entries if not e.name.startswith(".") and _is_folder(e)
             ]
     except PermissionError:
         raise ApiError(403, "forbidden", "cannot read this folder") from None
     except OSError:
         raise _not_found("folder") from None
-    names.sort(key=str.casefold)
+    found.sort(key=lambda e: e.name.casefold())
     return {
         "path": str(folder),
         "parent": str(folder.parent) if folder.parent != folder else None,
         "writable": os.access(folder, os.W_OK),
-        "folders": [{"name": n, "path": str(folder / n)} for n in names[:MAX_FOLDERS]],
-        "truncated": len(names) > MAX_FOLDERS,
+        "folders": [_folder_entry(folder, e) for e in found[:MAX_FOLDERS]],
+        "truncated": len(found) > MAX_FOLDERS,
+    }
+
+
+def _folder_entry(folder: Path, entry: os.DirEntry[str]) -> dict[str, Any]:
+    """One listed sub-folder: name, path, mtime (null if unreadable), writability."""
+    path = folder / entry.name
+    try:
+        modified: float | None = entry.stat().st_mtime
+    except OSError:
+        modified = None
+    return {
+        "name": entry.name,
+        "path": str(path),
+        "modified": modified,
+        "writable": os.access(path, os.W_OK),
     }
 
 
