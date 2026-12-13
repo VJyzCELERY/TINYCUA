@@ -66,7 +66,7 @@ New-tab page (after "+" or closing the last tab):
 └────────────────────────────────────┘
 ```
 
-- **Session rail**: sessions grouped under collapsible projects (FR-038), pinned first and then by most recent activity, each with a live-agent count or final status and an unread mark. The header holds the filter (All, Needs you, Live, Ended, Archived) and "New project". A project row shows its name, a live or needs-you mark, and on hover or focus "+" (New session) and "⋯" (Edit project, Delete project). Each session row opens the session menu (FR-040) from "⋯", right-click or the context-menu key; Rename edits the title in place, Fork and Move use submenus or a short dialog, and Delete uses a danger confirm. Sessions with pending approvals carry a cobalt count (FR-031). It collapses to icons. Settings and Compare sit at its foot.
+- **Session rail**: sessions grouped under collapsible projects (FR-038), pinned first and then by most recent activity, each with a live-agent count or final status and an unread mark. The header holds the filter (All, Needs you, Live, Ended, Archived) and "New project". A project row shows its name, a live or needs-you mark, and on hover or focus "+" (New session) and "⋯" (Edit project, Delete project). Each session row opens the session menu (FR-040) from "⋯", right-click or the context-menu key; Rename edits the title in place, Fork and Move use submenus or a short dialog, and Delete uses a danger confirm. Sessions with pending approvals carry a cobalt count (FR-031). It collapses to icons. Settings sits at its foot.
 - **Call strip**: the session header and live summary. Status counts are buttons that filter the Agents table or jump to the next pending approval (FR-001, FR-002, FR-006). The connection state sits at the far right (FR-026). The model and Ask/YOLO show as read-only labels. The mode label opens the settings overlay, and YOLO is shown in `warn` with "tools run without asking".
 - **Composer card**: the LanguageGUI prompt box. Attachment chips sit above the textarea, and a tool row below holds the attach button, the model picker, and Stop/Send on the right. Files are attached by picker, drag and drop, or paste, and each is uploaded through the backend's attachment upload. The returned paths are appended to the message text as an "Attached:" list (FR-033). The model picker sets the session's model profile and notes that it applies from the next turn (FR-034).
 - **Conversation**: the current ChatView, restyled. Approval cards use the cobalt action border. Tool and worker cards use status marks. A detail control in the conversation header switches Normal (reasoning collapsed, one line per tool call), Reasoning (reasoning open, tools one line) and Verbose (everything open) (FR-030).
@@ -75,14 +75,13 @@ New-tab page (after "+" or closing the last tab):
   - "+" opens the new-tab page: a pill search field and an "Open" grid of five tiles. The search covers agents, tasks and changed files already in client state, and a result opens a scoped tab. The "⋯" menu holds "Close all tabs" and "Reset panel".
   - The header's right side holds expand (⤢: the panel takes the conversation's space, keeping the sidebar and call strip; Esc or ⤢ again restores) and the panel toggle (▯), which the call strip repeats.
   - It is resizable and its width persists (FR-022). Tabs, the selected tab, visibility and expansion persist per session. Below 900 px it becomes a full-screen sheet with the same tab strip (FR-025).
-  - **Agents**: table with indentation by depth, status mark and label, context bar, current task, and row actions on hover or focus (FR-003, FR-004, FR-005, FR-007, FR-009).
+  - **Agents**: table with indentation by depth, status mark and label, context bar, latest output t/s, current task, and row actions on hover or focus (FR-003, FR-004, FR-005, FR-007, FR-009, FR-065).
   - **Tasks**: per-worker goal block with revisions (signature move, FR-008), task tree with status marks, and facts.
   - **Trace**: filter bar (agent, role, kind, tool) and search, a virtualised step list with per-step tokens and a context curve, and links to changes and frames (FR-013 to FR-015).
   - **Changes**: diff list with revert, each change linked to its agent and step. Hovering or focusing a diff line shows a "+" that opens an inline comment box; Send routes the comment as FR-029 describes, and sent comments stay pinned to their line for the page's lifetime.
   - **Screen**: large frame, agent picker, filmstrip timeline, expand mode (FR-010 to FR-012).
-- **Settings page**: a route (`#/settings/<section>`) replaces the modal (FR-020). Its sections are Session (the open session's approval mode, title, read-only workdir, and new-session defaults), Model profiles, Limits, Web access, Storage and Notifications.
+- **Settings page**: a route (`#/settings/<section>`) replaces the modal (FR-020). Its sections are Session (the open session's approval mode, title, read-only workdir, and new-session defaults), Model profiles, Limits, Web access, Storage, Notifications and Display (generation speed on or off, FR-066).
 - **Settings overlay**: the Session section in a 480 px side sheet, opened from the call strip's mode label without leaving the conversation. Switching to YOLO asks for confirmation (FR-020).
-- **Compare page**: route `#/compare/<a>/<b>` (FR-016).
 - **Command palette**: global Cmd/Ctrl+K (FR-023).
 - **Shortcuts**: one keydown handler on the document. `?` opens the shortcut sheet, Esc interrupts a running main turn when no overlay is open, and 1–5 select Agents, Tasks, Trace, Changes and Screen. Keys typed into text fields are left alone, except Esc in the composer. The existing approve-next shortcut (FR-006) is listed on the same sheet (FR-032).
 - **Notifications**: a hook on the session's event stream that, when enabled in Settings and `document.hidden` is true, raises a browser `Notification` for `approval.requested`, `worker.finished` and `agent.status` → `failed`, at most one per session per 10 s, using the notification `tag` to replace rather than stack. Clicking focuses the window and navigates to the item (FR-027).
@@ -140,8 +139,8 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 |---|---|---|
 | `src/index.css` | Modified | Replace neutral Tailwind tokens with the token set above via `@theme`; restyle `.btn`, `.input`, `.card`, `.markdown` |
 | `src/theme.ts` | Modified | Keep logic; apply tokens through the `dark` class |
-| `src/App.tsx` | Modified | Hash routes for session, settings, compare; first-run gate; resizable panel |
-| `components/Sidebar.tsx` | Modified | Becomes `SessionRail`: project groups, pinned and unread, Archived filter, live counts, collapse (FR-038, FR-041) |
+| `src/App.tsx` | Modified | Hash routes for session and settings; first-run gate; resizable panel |
+| `components/Sidebar.tsx` | Deleted | Replaced by `components/rail/SessionRail.tsx`: project groups, pinned and unread, Archived filter, live counts, collapse (FR-038, FR-041) |
 | `components/rail/SessionMenu.tsx` | New | Session menu with letter keys, inline rename, Fork, Move, Export, Archive, Delete confirm (FR-040 to FR-042) |
 | `components/rail/ProjectDialog.tsx` | New | Create and edit project: name, workdir, default profile, default approval mode (FR-038) |
 | `components/chat/ForkContextChip.tsx` | New | "Forked from …" chip; prepends the fork context on the first send (FR-042) |
@@ -160,7 +159,6 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 | `components/GoalRevisions.tsx` | New | Revision band, version chips, line markers |
 | `components/CommandPalette.tsx` | New | Cmd/Ctrl+K |
 | `pages/FirstRun.tsx` | New | No-profile onboarding |
-| `pages/ComparePage.tsx` | New | Two-session comparison |
 | `state/session.ts` | Modified | Derive status counts, per-agent context use, frame lists from events |
 | `components/chat/WorkerRow.tsx` | New | Worker chips above the composer with pause/resume (FR-028) |
 | `components/chat/ChatView.tsx`, `Messages.tsx`, `AgentConversation.tsx` | Modified | Detail control; reasoning and tool expansion follow the setting (FR-030) |
@@ -173,7 +171,7 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 | `hooks/useShortcuts.ts` | New | Document keydown handler with text-field and overlay guards (FR-032) |
 | `hooks/useNotifications.ts` | New | Background notifications from the event stream (FR-027) |
 | `components/settings/ProfileTest.tsx` | New | Test action and the two check results per saved profile (FR-060) |
-| `pages/SettingsPage.tsx` | New | Sectioned settings page replacing the modal (FR-020): Session (approval mode, title, new-session defaults), Model profiles, Limits, Web access, Storage, Notifications |
+| `pages/SettingsPage.tsx` | New | Sectioned settings page replacing the modal (FR-020): Session (approval mode, title, new-session defaults), Model profiles, Limits, Web access, Storage, Notifications, Display |
 | `state/messageQueue.ts` | New | Queued messages while a main turn runs: enqueue, edit, remove, drain one at a time after each turn's request ends; draft kept on send failure (FR-044, FR-053) |
 | `components/chat/QueuedMessages.tsx` | New | Queued list below the conversation with edit and remove (FR-044) |
 | `components/chat/ApprovalCard.tsx` | Modified | Optional deny reason, outcome text with "by you" only for local decisions, outside-sandbox note, copy (FR-048 to FR-050) |
@@ -181,7 +179,9 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 | `components/chat/ReportTurnLabel.tsx` | New | Label for main turns started by `worker.finished` (FR-045) |
 | `components/InterruptedBanner.tsx` | New | "N workers interrupted" with Resume all (FR-047) |
 | `components/chat/AwaySummary.tsx` | New | "Since you were away" digest from events after the last-seen point (FR-061) |
-| `components/SessionTotals.tsx` | New | Duration, tokens, workers by outcome, approvals; used by the session menu and Trace header (FR-062) |
+| `components/SessionTotals.tsx` | New | Duration, tokens, workers by outcome, approvals, average output t/s; used by the session menu and Trace header (FR-062, FR-065) |
+| `components/SpeedReadout.tsx` | New | One t/s readout (live, per step, per agent); renders nothing when the Display setting is off (FR-065, FR-066) |
+| `state/speed.ts` | New | Pure per-call speed estimate from live event times; browser only, no backend change (FR-065) |
 | `state/steers.ts` | New | Steering messages with sent and delivered state, matched to `run.steered` (FR-051) |
 | `src/tinycua-backend` | Separate spec | Not changed by this design. Its additions are specified only in `src/tinycua-backend/specs/ui-redesign-api/`; see Backend Dependencies |
 | `src/tinycua`, `src/tinycua-sdk` (agent runtime and SDK) | Unchanged | Neither this redesign nor the backend spec touches agents, roles, tools, prompts, compaction or events |
@@ -194,7 +194,7 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 |---|---|---|
 | Client session state (`state/session.ts`) | Add `statusCounts`, `contextUse[agentId]`, `frames[agentId][]` derived from existing events | Pure reducer additions; existing tests stay valid |
 | Side panel tabs | Per session: `{tabs: [{kind: agents \| tasks \| trace \| changes \| screen \| new, scope?: agentId \| path}], selected, open: bool, expanded: bool}` in `localStorage` key `tinycua-panel-<sessionId>` | Unknown kinds dropped; a missing scope target renders a "no longer in this session" note; corrupt value resets to one Agents tab, open, not expanded |
-| `localStorage` | Add `tinycua-panel-width`, `tinycua-density`, `tinycua-chat-detail` (`normal` \| `reasoning` \| `verbose`), `tinycua-notify` (`on` \| `off`) and `tinycua-rail-filter`; keep `tinycua-theme` | Missing or unknown values fall back to defaults (`normal`, `off`, `all`) |
+| `localStorage` | Add `tinycua-panel-width`, `tinycua-density`, `tinycua-chat-detail` (`normal` \| `reasoning` \| `verbose`), `tinycua-notify` (`on` \| `off`), `tinycua-show-tps` (`on` \| `off`) and `tinycua-rail-filter`; keep `tinycua-theme` | Missing or unknown values fall back to defaults (`normal`, `off`, `on` for speed, `all`) |
 | Projects and session flags | Read from the backend (BE-FR-019 to BE-FR-028) and kept in client state; the rail refetches after each menu action and on focus | Older server: flat list grouped by day; menu shows only Rename, Export and Delete |
 | Session rail pending counts | Per-session pending-approval count from `GET /api/sessions/{id}/approvals?status=pending`, refreshed on focus and every 30 s for sessions other than the open one; the open session uses its event stream | No API change; see Risks for many sessions |
 | Diff comments | Client-only list per change (`{changeId, line, text, status: draft \| sent \| redirected}`) for the page's lifetime | Nothing is stored server-side; the steering message itself is in the agent's transcript |
@@ -224,6 +224,7 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 | `WorkerRow` | agents, work | Chips for running, paused and held workers | No such workers: renders nothing. Control `409`: chip refreshes from the agent list |
 | `DiffComment` | change, line, text | `resume` with `message` = `` Comment on `<path>` line <n>: <text> `` to the change's agent | Agent ended, unknown or `null`: composer prefill for main, no request. `409`: draft kept, "Agent already ended", prefill offered |
 | `ConversationDetail` | setting | Expansion state for reasoning and tool cards | Unknown stored value: `normal` |
+| `SpeedReadout` | first-delta and `llm.usage` event times, output tokens, Display preference | "≈ 42 t/s" with "estimated" in its accessible name | Call not watched live, no usage, zero output tokens or under 250 ms of streaming: "—". Setting off: renders nothing |
 | `useNotifications` | event stream, preference, `document.hidden` | `Notification` per grouped event | API unsupported or permission `denied`: setting disabled with the reason; never re-prompts on its own |
 | `SidePanel` | panel state, session data | Focused view, tab strip | Restored scope missing: note with Close. Approval arrives while expanded: collapse expansion and scroll to the approval card |
 | `PanelLauncher` | query, agents, work, changes | Ranked results by kind; tiles | No match: "No agents, tasks or files match" with the query; empty session: tiles only |
@@ -265,41 +266,41 @@ Each phase ships on its own, keeps the existing test suite green, and starts wit
 
 ### Phase 1 - MVP: world and supervision
 
-- [ ] Token set in `index.css` (light and dark), self-hosted fonts, restyled primitives (`.btn`, `.input`, `.card`, `.markdown`).
-- [ ] `StatusMark` replaces `StatusBadge` everywhere; greyscale review.
-- [ ] `SessionRail` (day grouping, live counts, collapse).
-- [ ] `CallStrip` with status counts, next-approval jump and shortcut, and connection state.
-- [ ] Agents call-sheet table with `ContextBar` and row actions.
-- [ ] `GoalRevisions` signature move using client-cached history.
-- [ ] Worker row above the composer (FR-028).
-- [ ] Shortcut handler, Esc-to-interrupt and the `?` sheet (FR-032).
-- [ ] Projects in the rail, session menu, fork chip (FR-038 to FR-042), with the flat-list fallback until the backend additions ship.
-- [ ] Codex-style side panel: tab strip, scoped tabs, new-tab page with search and tiles, expand and toggle, per-session persistence (FR-035 to FR-037); regression pass against the README feature list.
-- [ ] Runtime behaviour made visible: pause-on-send note and "Paused for your message", message queue, report-turn labels, "Resume worker" routing, interrupted-workers banner (FR-043 to FR-047).
-- [ ] Approvals: outcome text, deny reason, approvals list with batch approve, steer delivery state, YOLO confirm copy (FR-048 to FR-052).
-- [ ] Reliability: draft kept on failed send, reconnect notice, cut-result marker, focus stability (FR-053 to FR-056).
+- [x] Token set in `index.css` (light and dark), self-hosted fonts, restyled primitives (`.btn`, `.input`, `.card`, `.markdown`).
+- [x] `StatusMark` replaces `StatusBadge` everywhere; greyscale review.
+- [x] `SessionRail` (day grouping, live counts, collapse).
+- [x] `CallStrip` with status counts, next-approval jump and shortcut, and connection state.
+- [x] Agents call-sheet table with `ContextBar` and row actions.
+- [x] `GoalRevisions` signature move using client-cached history.
+- [x] Worker row above the composer (FR-028).
+- [x] Shortcut handler, Esc-to-interrupt and the `?` sheet (FR-032).
+- [x] Projects in the rail, session menu, fork chip (FR-038 to FR-042), with the flat-list fallback until the backend additions ship. Flat-list fallback and session menu (open in tab, rename, export, delete) done; projects, pins, unread, archive and fork wait for BE-FR-019 to BE-FR-028.
+- [x] Codex-style side panel: tab strip, scoped tabs, new-tab page with search and tiles, expand and toggle, per-session persistence (FR-035 to FR-037); regression pass against the README feature list.
+- [x] Runtime behaviour made visible: pause-on-send note and "Paused for your message", message queue, report-turn labels, "Resume worker" routing, interrupted-workers banner (FR-043 to FR-047).
+- [x] Approvals: outcome text, deny reason, approvals list with batch approve, steer delivery state, YOLO confirm copy (FR-048 to FR-052).
+- [x] Reliability: draft kept on failed send, reconnect notice, cut-result marker, focus stability (FR-053 to FR-056).
 
 ### Phase 2 - Onboarding, settings, screen
 
-- [ ] First-run view and empty states for every list.
-- [ ] Settings page with sections (Session with approval mode, Notifications, and the existing settings) and the settings overlay; delete the modal; remove the Ask/YOLO control from the top bar.
-- [ ] Composer card with model picker (FR-034).
-- [ ] Attachments: button, drag and drop, paste, chips with remove on hover and focus, upload and delete, and the "Attached:" list in the message (FR-033); hidden with a reason when the server lacks the upload endpoint.
-- [ ] Background notifications (FR-027) and the session rail filter with pending counts (FR-031).
-- [ ] Conversation detail setting (FR-030).
-- [ ] Settings apply-time copy, profile delete confirm, stored-key state and profile connection test (FR-057 to FR-060).
-- [ ] Away summary and session totals (FR-061, FR-062).
-- [ ] Screen filmstrip from frame events, expand mode, and step links.
-- [ ] Responsive sheet below 900 px; read-approve-pause layout below 600 px.
+- [x] First-run view and empty states for every list.
+- [x] Settings page with sections (Session with approval mode, Notifications, and the existing settings) and the settings overlay; delete the modal; remove the Ask/YOLO control from the top bar.
+- [x] Composer card with model picker (FR-034).
+- [x] Attachments: button, drag and drop, paste, chips with remove on hover and focus, upload and delete, and the "Attached:" list in the message (FR-033); hidden with a reason when the server lacks the upload endpoint.
+- [x] Background notifications (FR-027) and the session rail filter with pending counts (FR-031).
+- [x] Conversation detail setting (FR-030).
+- [x] Settings apply-time copy, profile delete confirm, stored-key state and profile connection test (FR-057 to FR-060).
+- [x] Away summary and session totals (FR-061, FR-062).
+- [x] Screen filmstrip from frame events, expand mode, and step links.
+- [x] Responsive sheet below 900 px; read-approve-pause layout below 600 px.
 
 ### Phase 3 - Trace and research
 
-- [ ] Trace filters, search, per-step tokens and context curve, virtualisation.
-- [ ] Cross-links between Trace, Changes and Screen; fact and task provenance links; copy actions (FR-063, FR-064).
-- [ ] Diff-line comments routed as steering (FR-029).
-- [ ] Command palette.
-- [ ] Compare page.
-- [ ] Adopt the backend additions (Backend Dependencies) by per-response detection once that spec ships; the Phase 1–2 fallbacks stay for older servers.
+- [x] Trace filters, search, per-step tokens and context curve, virtualisation.
+- [x] Generation speed readouts (live, per step, per agent, session) and the Settings → Display switch (FR-065, FR-066); browser only.
+- [x] Cross-links between Trace, Changes and Screen; fact and task provenance links; copy actions (FR-063, FR-064).
+- [x] Diff-line comments routed as steering (FR-029).
+- [x] Command palette.
+- [x] Adopt the backend additions (Backend Dependencies) by per-response detection once that spec ships; the Phase 1–2 fallbacks stay for older servers. Detection is in place for goal history, frame list, attachments, profile test and context fields; projects, flags and fork stay on the fallback.
 
 ## Technical Decisions
 
@@ -309,8 +310,8 @@ Each phase ships on its own, keeps the existing test suite green, and starts wit
 2. **Decision**: Stay on Tailwind 4 and express the world as `@theme` tokens. No component library.
    - **Reason**: This is the existing stack. The world only touches type, colour, density and one move, so standard elements restyled are enough (rule 001: no speculative dependencies).
    - **Alternatives Considered**: shadcn/ui or Radix (adds dependencies for dialogs and popovers that native `<dialog>` and the popover API cover).
-3. **Decision**: Use hash routes for settings and compare instead of adding a router.
-   - **Reason**: The app already routes sessions through the hash; two more routes do not justify a dependency.
+3. **Decision**: Use hash routes for settings instead of adding a router.
+   - **Reason**: The app already routes sessions through the hash; one more route does not justify a dependency.
    - **Alternatives Considered**: React Router or TanStack Router.
 4. **Decision**: Self-host fonts.
    - **Reason**: The product is local and loopback-only and must work offline. No third-party requests at runtime.
@@ -376,6 +377,5 @@ Resolved:
 - The profile connection test (FR-060) uses a new backend endpoint, specified as BE-FR-030 to BE-FR-033 in the backend spec.
 - Backend additions (goal history, frame list, context size, attachment upload) are a separate backend spec, `src/tinycua-backend/specs/ui-redesign-api/`, not part of this redesign.
 - That spec is backend-only and read-only: the TinyCUA agents (`src/tinycua`, `src/tinycua-sdk`) are not changed by it or by this redesign.
-
-- [NEEDS CLARIFICATION: Primary GitHub issue, or a local `/issue` bundle, to track this redesign.]
-- [NEEDS CLARIFICATION: Should Compare (FR-016) be in scope for this redesign or a follow-up?]
+- Tracking (2026-12-11): one issue per slice. The first Phase 1 slice is the local bundle `local:web-ui-foundation` (tokens, fonts, primitives, `StatusMark`, `ContextBar`), promoted to a GitHub issue before any push or PR.
+- Compare (FR-016) is a follow-up outside this redesign (2026-12-11). The session rail foot holds Settings only.

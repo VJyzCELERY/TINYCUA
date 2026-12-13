@@ -155,7 +155,7 @@ Rules:
 
 ## 5. Status Marks (TinyCUA)
 
-10 px inline SVG in `currentColor`, always paired with a text label in tables and lists. Where no visible label fits, the label is visually hidden and the mark is `aria-hidden`.
+10 px inline SVG in `currentColor`, always paired with a text label in tables and lists. Task and approval statuses reuse the agent marks below. Where no visible label fits, the label is visually hidden and the mark is `aria-hidden`.
 
 | Status | Mark | Colour | Label |
 |---|---|---|---|
@@ -167,6 +167,10 @@ Rules:
 | failed | ring with a cross | `danger` | Failed |
 | cancelled | struck-through ring | `muted` | Cancelled |
 | interrupted | broken ring | `warn` | Interrupted |
+| in_progress (task) | half-filled ring, one turn per 2 s | `ink` | In progress |
+| approved (approval) | filled disc | `ink` | Approved |
+| denied (approval) | ring with a cross | `danger` | Denied |
+| skipped (task) | struck-through ring | `muted` | Skipped |
 | unknown | hairline ring | `muted` | the raw status |
 
 Marks must stay distinguishable in greyscale. Under reduced motion the running mark is static.
@@ -252,7 +256,7 @@ PROJECTS                         ≡  +     ← header: filter menu, New project
 - **Rename:** the title becomes an input in the row. Enter saves, Esc cancels, and an empty title is refused inline.
 - **Fork:** the menu item has a second line, "New session with this conversation as context · same folder". The new session opens with a composer chip "Forked from <title>" (`ground` fill, 8 px radius, ×), plus "· earlier turns trimmed" when that applies.
 - **Delete confirm:** a danger dialog, "Delete "<title>"? Its agents stop and its history is removed. This can't be undone.", with Delete (danger, filled) and Cancel (focused by default).
-- **Foot:** Settings and Compare.
+- **Foot:** Settings. (Compare is a follow-up outside this redesign.)
 - Collapsed to 64 px, the sidebar shows project initials with their marks and badges only.
 
 ### 6.6 Call strip
@@ -294,6 +298,7 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
 - **Hidden:** the panel collapses to nothing. The call strip's ▯ button shows the number of needs-you approvals as a badge, so hiding the panel never hides that something needs the user.
 - Tab icons are inline SVG, 16 px, 1.5 px stroke: Agents (a people outline), Tasks (a checklist), Trace (stacked lines), Changes (a ± square), Screen (a monitor).
 - **Agents table:** columns are agent (mark, role, 8-character id suffix, indent), status, context bar, current task and actions. The header is sticky, and actions show on hover and focus.
+- **Speed readout:** tabular figures in `text-sm` `muted`, always shown as an estimate, for example "≈ 42 t/s", with the tooltip "Estimated in your browser from stream timing". The live readout updates at most once per second and never animates. In trace steps it sits after the token count. Calls not watched live show "—" with the tooltip "Speed is only measured while this page is open".
 - **Context bar:** a fixed 64 px track with a 1 px `edge` outline and an `ink` 60% fill.
   - From 80% the fill turns `warn` and the label "Near full" appears.
   - Over 100% the bar is full with a `danger` notch and "Over by N tokens".
@@ -305,9 +310,10 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
 
 ### 6.8 Settings page and overlay
 
-- **Settings page** (`#/settings/<section>`): a left section list (Session, Model profiles, Limits, Web access, Storage, Notifications) and the form on the right on `sheet` cards.
+- **Settings page** (`#/settings/<section>`): a left section list (Session, Model profiles, Limits, Web access, Storage, Notifications, Display) and the form on the right on `sheet` cards.
   - **Session** holds the open session's title, its approval mode (Ask / YOLO as a two-option radio group with one-line explanations), and the workdir as read-only text.
   - **New session defaults** sit in the same section: the default profile and the default approval mode.
+  - **Display** holds one switch, "Show generation speed (tokens/s)", on by default, with the line "Hides speed readouts everywhere. Token counts stay." It applies at once.
 - **Settings overlay:** the same Session section in a 480 px side sheet with `shadow-lg`, opened from the call strip's mode label without leaving the conversation. Esc closes it and returns focus to the label.
 - **Switching to YOLO** asks for confirmation once per session: "Tools will run without asking you. Continue?" (danger confirm).
 

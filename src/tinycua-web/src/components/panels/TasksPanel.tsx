@@ -1,13 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
-import { api, errorMessage } from '../../api/client'
-import type { WorkFact, WorkerWork } from '../../api/types'
+import { useWork } from '../../hooks/useWork'
+import type { AgentSummary, WorkFact, WorkerWork } from '../../api/types'
 import type { SessionState } from '../../state/session'
 import { taskTree, type TaskNode } from '../../state/work'
-import { Markdown } from '../Markdown'
+import { AgentChip } from '../AgentRef'
+import { GoalRevisions } from '../GoalRevisions'
 import { StatusMark } from '../StatusMark'
-
-/** Wait this long after the last work change before refetching. */
-const REFRESH_DEBOUNCE_MS = 500
 
 interface Props {
   sessionId: string
@@ -17,8 +14,26 @@ interface Props {
   onSelect: (id: string) => void
 }
 
-function TaskItem({ node, top = false }: { node: TaskNode; top?: boolean }) {
+/** Agents under `workerId` whose delegation chain belongs to each task (FR-063). */
+function taskAgents(state: SessionState, workerId: string): Map<number, string[]> {
+  const under = (id: string) => {
+    for (let a: AgentSummary | undefined = state.agents[id]; a; a = a.parent_id ? state.agents[a.parent_id] : undefined) {
+      if (a.parent_id === workerId || a.worker_id === workerId) return true
+    }
+    return false
+  }
+  const byTask = new Map<number, string[]>()
+  for (const id of state.agentOrder) {
+    const a = state.agents[id]
+    if (a?.task_id == null || !under(id)) continue
+    byTask.set(a.task_id, [...(byTask.get(a.task_id) ?? []), id])
+  }
+  return byTask
+}
+
+function TaskItem({ node, top = false, agents }: { node: TaskNode; top?: boolean; agents: Map<number, string[]> }) {
   const { task } = node
+  const workers = agents.get(task.id) ?? []
   const card = top ? 'rounded-md border border-rule px-2 py-1.5' : ''
   return (
     <li className={card}>
@@ -27,7 +42,14 @@ function TaskItem({ node, top = false }: { node: TaskNode; top?: boolean }) {
           <span className="min-w-0 flex-1">
             <span className="mr-1 font-mono text-xs text-muted">#{task.id}</span>
             <span className="font-medium">{task.title}</span>
-            {task.description && <span className="block text-xs text-muted">{task.description}</span>}
+            {task.description && <span className="block font-script text-xs text-ink">{task.description}</span>}
+            {workers.length > 0 && (
+              <span className="mt-0.5 flex flex-wrap gap-1">
+                {workers.map((id) => (
+                  <AgentChip key={id} id={id} />
+                ))}
+              </span>
+            )}
           </span>
           <StatusMark status={task.status} />
         </div>
@@ -40,7 +62,7 @@ function TaskItem({ node, top = false }: { node: TaskNode; top?: boolean }) {
       {node.children.length > 0 && (
         <ul className="ml-3 border-l border-rule pl-2">
           {node.children.map((child) => (
-            <TaskItem key={child.task.id} node={child} />
+            <TaskItem key={child.task.id} node={child} agents={agents} />
           ))}
         </ul>
       )}
@@ -48,39 +70,14 @@ function TaskItem({ node, top = false }: { node: TaskNode; top?: boolean }) {
   )
 }
 
-function factAuthor(fact: WorkFact, state: SessionState): string | null {
-  if (!fact.agent_run_id) return null
-  return state.agents[fact.agent_run_id]?.role ?? fact.agent_run_id
-}
 
 /** Per-worker goal, task tree and facts; refetched while work changes. */
 export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
-  const [work, setWork] = useState<WorkerWork[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const version = state.workVersion
-  const openedAt = useRef(version)
-
-  useEffect(() => {
-    let cancelled = false
-    const delay = version === openedAt.current ? 0 : REFRESH_DEBOUNCE_MS
-    const timer = setTimeout(() => {
-      api.sessionWork(sessionId).then(
-        (rows) => {
-          if (cancelled) return
-          setWork(rows)
-          setError(null)
-        },
-        (e: unknown) => !cancelled && setError(errorMessage(e)),
-      )
-    }, delay)
-    return () => {
-      cancelled = true
-      clearTimeout(timer)
-    }
-  }, [sessionId, version])
+  const { work, error } = useWork(sessionId, state.workVersion)
 
   function renderWorker(worker: WorkerWork) {
     const tree = taskTree(worker.tasks)
+    const agents = taskAgents(state, worker.worker_id)
     const label = worker.title || worker.worker_id
     return (
       <li key={worker.worker_id}>
@@ -98,10 +95,12 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
           </div>
           {worker.goal ? (
             <details className="group">
-              <summary className="cursor-pointer truncate text-xs font-semibold text-muted group-open:whitespace-normal">
+              <summary className="cursor-pointer truncate font-script text-xs text-ink group-open:whitespace-normal">
                 {`Goal v${worker.goal_version}${worker.goal_summary ? ` — ${worker.goal_summary}` : ''}`}
               </summary>
-              <Markdown text={worker.goal} />
+              <div className="mt-1">
+                <GoalRevisions workerId={worker.worker_id} goal={worker.goal} version={worker.goal_version} history={worker.goal_versions} />
+              </div>
             </details>
           ) : (
             <p className="text-xs text-muted">No goal yet.</p>
@@ -112,7 +111,7 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
           ) : (
             <ul aria-label="Tasks" className="space-y-2">
               {tree.map((node) => (
-                <TaskItem key={node.task.id} node={node} top />
+                <TaskItem key={node.task.id} node={node} top agents={agents} />
               ))}
             </ul>
           )}
@@ -121,19 +120,22 @@ export function TasksPanel({ sessionId, state, selectedId, onSelect }: Props) {
             <p className="text-xs text-muted">No facts yet.</p>
           ) : (
             <ul aria-label="Facts" className="list-disc space-y-1 pl-5">
-              {worker.facts.map((fact) => {
-                const author = factAuthor(fact, state)
-                return (
-                  <li key={fact.id}>
-                    <span>{fact.statement}</span>
-                    {(fact.source || author) && (
-                      <span className="block text-xs text-muted">
-                        {[fact.source, author && `by ${author}`].filter(Boolean).join(' · ')}
-                      </span>
-                    )}
-                  </li>
-                )
-              })}
+              {worker.facts.map((fact: WorkFact) => (
+                <li key={fact.id}>
+                  <span>{fact.statement}</span>
+                  {(fact.source || fact.agent_run_id) && (
+                    <span className="block text-xs text-muted">
+                      {fact.source}
+                      {fact.source && fact.agent_run_id && ' · '}
+                      {fact.agent_run_id && (
+                        <>
+                          by <AgentChip id={fact.agent_run_id} />
+                        </>
+                      )}
+                    </span>
+                  )}
+                </li>
+              ))}
             </ul>
           )}
         </section>

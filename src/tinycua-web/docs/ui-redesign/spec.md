@@ -4,7 +4,7 @@
 **Created**: 2026-12-10
 **Last Updated**: 2026-12-11
 **Subproject(s) Affected**: `src/tinycua-web` only. Backend additions it depends on are specified only in `src/tinycua-backend/specs/ui-redesign-api/spec.md` (cited here as BE-FR-nnn) and listed under Backend Dependencies. The agent runtime (`src/tinycua`) and SDK (`src/tinycua-sdk`) are not changed by either spec.
-**Primary Issue**: [NEEDS CLARIFICATION: no GitHub issue or local `/issue` bundle exists yet; create one before implementation]
+**Primary Issue**: Tracked one slice at a time. The first Phase 1 slice (tokens, fonts, primitives, status marks, context bar) is the local bundle `local:web-ui-foundation`, promoted to a GitHub issue before any push or PR; later slices get their own issues.
 
 ## Problem Statement
 
@@ -40,6 +40,7 @@
   - A native or mobile app; mobile web gets a usable read-and-approve layout only.
   - Any change to the TinyCUA agents: the runtime (`src/tinycua`), the SDK, agent roles, tools, prompts, compaction or agent behaviour.
   - Changing the HTTP/SSE contract within this redesign. API additions belong to the backend spec; this spec states only what the UI shows and how it behaves without them.
+  - Comparing two sessions side by side (FR-016). Decided on 2026-12-11 to move it to a follow-up outside this redesign.
   - Marketing or landing pages.
   - Editing a gated tool call's arguments before approving it; the approval API only approves or denies.
   - Patterns from the reference study that need runtime or API work: chunk-level revert, per-tool "always allow" rules, a status question that does not pause workers, frame annotation, and live take-over of an agent's display.
@@ -59,7 +60,7 @@ A developer opens TinyCUA, sees that no model profile exists, and is walked stra
 
 ### Secondary Scenario (research)
 
-A researcher opens a finished session, filters the trace to one worker's Task Executor, searches for `pytest`, jumps to the failing step, and sees the screen frame captured at that step. They export JSONL and open a second session (same task, different model profile) side by side to compare task trees, token spend, and outcome.
+A researcher opens a finished session, filters the trace to one worker's Task Executor, searches for `pytest`, jumps to the failing step, and sees the screen frame captured at that step. They export JSONL and read the session totals (duration, tokens, workers by outcome) from the Trace header.
 
 ### Acceptance Scenarios
 
@@ -70,22 +71,21 @@ A researcher opens a finished session, filters the trace to one worker's Task Ex
 5. **Given** a cancelled, failed, or interrupted agent, **When** it appears in any list, **Then** its status is distinguishable by mark shape and text with colour removed.
 6. **Given** a trace of 10k messages, **When** the user searches or filters by agent/role/tool, **Then** results update within 200 ms and selecting a result scrolls to and highlights the step.
 7. **Given** an agent that captured frames, **When** the user scrubs the Screen view's timeline, **Then** frames change in order, and each frame links to the step that captured it once the backend frame list (BE-FR-004) is available (before that, each frame shows its capture time).
-8. **Given** two sessions, **When** the user opens Compare, **Then** both task trees, token totals, durations, and final statuses show side by side.
-9. **Given** the SSE stream drops, **When** it reconnects, **Then** the UI shows a reconnecting state and resumes from `Last-Event-ID` without duplicate items.
-10. **Given** notifications are turned on and the tab is hidden, **When** an approval is requested, a worker finishes, or an agent fails in the open session, **Then** one browser notification names the session and the event, and activating it focuses the tab on that item.
-11. **Given** two workers are running, **When** the user looks at the conversation, **Then** a worker row above the composer shows each worker's status mark, title and goal summary, with pause and resume on each.
-12. **Given** a file change made by a live agent, **When** the user comments on one of its diff lines and sends, **Then** the agent receives `resume` with a message quoting the file, line and comment, and the comment shows as sent on that line.
-13. **Given** the conversation detail is set to Normal, **When** an assistant turn with reasoning and tool calls arrives, **Then** reasoning is collapsed and tool calls show one line each; Verbose shows both expanded; the choice persists across reloads.
-14. **Given** the session rail filter is set to "Needs you", **When** the list renders, **Then** only sessions with a pending approval are shown, each with its pending count as text.
-15. **Given** the main agent's turn is running and no dialog, palette or menu is open, **When** the user presses Esc, **Then** the turn is interrupted; pressing `?` outside a text field opens the shortcut list.
-16. **Given** two workers are running and one is held, **When** the user sends a message, **Then** the composer has already said that sending pauses running workers until the reply ends, the unheld worker shows "Paused for your message" (distinct from a user hold) during the turn, and the held worker stays held afterwards.
-17. **Given** a main turn is running, **When** the user sends two more messages, **Then** both show as queued in order, either can be edited or removed, and each is sent only after the turn before it ends.
-18. **Given** a worker finishes, **When** the main agent runs its report turn, **Then** the turn is labelled with that worker's title and outcome, and Stop and Esc interrupt it like any turn.
-19. **Given** a Task Executor left `interrupted` by a server restart, **When** the user opens its row actions, **Then** the action reads "Resume worker <id>" and calls resume on its worker; the session also shows a banner offering to resume all interrupted workers, and nothing resumes until the user chooses.
-20. **Given** a pending approval, **When** the user denies it with a reason, **Then** the denial is recorded and the requesting agent receives the reason as a steering message quoting the tool.
-21. **Given** a pending approval, **When** the server restarts and the approval is settled as denied, **Then** the card says "Denied" without claiming the user denied it.
-22. **Given** the server is unreachable, **When** the user sends a message, **Then** the draft and attachments stay in the composer with the error and a Retry action.
-23. **Given** the user has been away while workers ran, **When** they return to the session, **Then** a "Since you were away" summary lists finished and failed workers, waiting approvals and new file changes, each linked.
+8. **Given** the SSE stream drops, **When** it reconnects, **Then** the UI shows a reconnecting state and resumes from `Last-Event-ID` without duplicate items.
+9. **Given** notifications are turned on and the tab is hidden, **When** an approval is requested, a worker finishes, or an agent fails in the open session, **Then** one browser notification names the session and the event, and activating it focuses the tab on that item.
+10. **Given** two workers are running, **When** the user looks at the conversation, **Then** a worker row above the composer shows each worker's status mark, title and goal summary, with pause and resume on each.
+11. **Given** a file change made by a live agent, **When** the user comments on one of its diff lines and sends, **Then** the agent receives `resume` with a message quoting the file, line and comment, and the comment shows as sent on that line.
+12. **Given** the conversation detail is set to Normal, **When** an assistant turn with reasoning and tool calls arrives, **Then** reasoning is collapsed and tool calls show one line each; Verbose shows both expanded; the choice persists across reloads.
+13. **Given** the session rail filter is set to "Needs you", **When** the list renders, **Then** only sessions with a pending approval are shown, each with its pending count as text.
+14. **Given** the main agent's turn is running and no dialog, palette or menu is open, **When** the user presses Esc, **Then** the turn is interrupted; pressing `?` outside a text field opens the shortcut list.
+15. **Given** two workers are running and one is held, **When** the user sends a message, **Then** the composer has already said that sending pauses running workers until the reply ends, the unheld worker shows "Paused for your message" (distinct from a user hold) during the turn, and the held worker stays held afterwards.
+16. **Given** a main turn is running, **When** the user sends two more messages, **Then** both show as queued in order, either can be edited or removed, and each is sent only after the turn before it ends.
+17. **Given** a worker finishes, **When** the main agent runs its report turn, **Then** the turn is labelled with that worker's title and outcome, and Stop and Esc interrupt it like any turn.
+18. **Given** a Task Executor left `interrupted` by a server restart, **When** the user opens its row actions, **Then** the action reads "Resume worker <id>" and calls resume on its worker; the session also shows a banner offering to resume all interrupted workers, and nothing resumes until the user chooses.
+19. **Given** a pending approval, **When** the user denies it with a reason, **Then** the denial is recorded and the requesting agent receives the reason as a steering message quoting the tool.
+20. **Given** a pending approval, **When** the server restarts and the approval is settled as denied, **Then** the card says "Denied" without claiming the user denied it.
+21. **Given** the server is unreachable, **When** the user sends a message, **Then** the draft and attachments stay in the composer with the error and a Retry action.
+22. **Given** the user has been away while workers ran, **When** they return to the session, **Then** a "Since you were away" summary lists finished and failed workers, waiting approvals and new file changes, each linked.
 
 ### Edge Cases
 
@@ -150,7 +150,7 @@ Trace and debugging
 - **FR-013**: Trace MUST support filtering by agent, role, message kind (user, assistant, reasoning, tool call, tool result), and tool name, and free-text search with next/previous result.
 - **FR-014**: Trace MUST show per-step token usage and a running total per agent, with a cumulative context curve.
 - **FR-015**: Every trace step that produced a file change or screen frame MUST link to it, and the Changes and Screen views MUST link back.
-- **FR-016**: Users MUST be able to compare two sessions side by side: task trees, final statuses, token totals, duration, and number of approvals.
+- **FR-016**: Moved to a follow-up outside this redesign (decided 2026-12-11): comparing two sessions side by side. Kept as a number so later references stay stable.
 - **FR-017**: JSON and JSONL export MUST remain available from the trace and session menu.
 
 Onboarding and settings
@@ -226,9 +226,19 @@ Settings and profiles
 Returning and reviewing
 
 - **FR-061**: On opening a session, or on the tab becoming visible, when persisted events arrived since this browser last saw the session, the conversation MUST show a dismissible "Since you were away" summary: workers finished and failed, approvals waiting, and new file changes, each linked. The last-seen point MUST be kept per session in the browser.
-- **FR-062**: Every session MUST show its totals (duration, total tokens, workers by outcome, approvals) from the session menu and the Trace header, not only in Compare.
+- **FR-062**: Every session MUST show its totals (duration, total tokens, workers by outcome, approvals) from the session menu and the Trace header.
 - **FR-063**: Each fact MUST link to the trace of the agent that recorded it, and each task MUST link to the agents that worked on it when known.
 - **FR-064**: Messages, tool-call arguments, tool results and approval arguments MUST each offer a copy action.
+
+Generation speed
+
+- **FR-065**: The UI MUST show an estimated generation speed in tokens per second (t/s), worked out entirely in the browser, for each LLM call it watched stream live:
+  - **Live**: the streaming main turn and each running agent's row show the current call's output speed, updated at most once per second.
+  - **Per call**: each assistant step in the trace shows its output t/s.
+  - **Per agent**: the Agents table shows the agent's latest output t/s, with its average over the agent's calls on hover and focus.
+  - **Per session**: the session totals (FR-062) show the average output t/s over the calls watched since the page opened, labelled "since this page opened".
+  Output t/s is `output_tokens` of the call's `llm.usage` event divided by the time between that call's first streamed delta (`llm.delta` or `llm.tool_delta`) and its `llm.usage` event, using the events' `created_at`. It needs no backend, runtime or SDK change. Every readout is an estimate: it shows "≈" and says "estimated" in its accessible name and tooltip. Streamed deltas are not stored, so calls that finished before the page opened or before a reload show "—", as does a call with no usage, no output tokens, or under 250 ms of streaming. Prompt (prefill) t/s and time to first token are not shown.
+- **FR-066**: Settings → Display MUST offer "Show generation speed (tokens/s)", on by default. Turning it off MUST hide every t/s readout from FR-065 at once, in every view, without a reload, and MUST NOT hide token counts or context bars. The choice MUST be kept in the browser and apply to all sessions.
 
 ### Key Entities
 
@@ -313,6 +323,8 @@ The backend contract (routes, fields, limits, storage, error codes) is defined o
 - Cut-result detection at the 4,000-character payload limit.
 - Away summary: built from events after the last-seen point; empty summary not shown; dismiss advances the point.
 - Settings apply-time copy per limit key.
+- Generation speed: output tokens ÷ (usage time − first delta time), always marked estimated; "—" for calls not watched live, no usage, zero output tokens or under 250 ms; per-agent latest and average; session average over watched calls only.
+- Speed setting: default on; off hides every t/s readout and leaves token counts and context bars; persisted value read on load; unknown value falls back to on.
 - Connection test display: pass, fail with message and "not run" for each check; Test disabled while running; result cleared on profile edit; Test hidden when the route returns `404` for the path or `405`.
 
 ### Integration Tests
@@ -333,6 +345,7 @@ The backend contract (routes, fields, limits, storage, error codes) is defined o
 - A recorded event log with a dropped stream mid-turn shows the reconnect notice and replaces it with the stored message.
 - A failed `POST /api/sessions/{id}/messages` (network error, `500`, `409 no_model_profile`) keeps the draft.
 - Test on a saved profile calls `POST /api/model-profiles/{id}/test` and renders both checks.
+- A recorded event log renders live, per-step, per-agent and session t/s; turning the Display setting off removes every readout without a reload.
 
 ### Manual Tests
 

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AgentSummary, WorkerWork } from '../../api/types'
 import { initialSessionState, type SessionState } from '../../state/session'
+import { AgentLinks } from '../AgentRef'
 import { TasksPanel } from './TasksPanel'
 
 afterEach(() => {
@@ -52,11 +53,11 @@ function state(): SessionState {
 
 test('renders each worker goal, nested task tree and facts', async () => {
   // Condition: one worker with goal v2, a task with a done subtask, one fact.
-  // Expected: goal markdown, nested tasks with status badges and result,
+  // Expected: the goal summary, nested tasks with status marks and result,
   // and the fact with its source and the agent that found it.
   const fetch = stubWork()
   render(<TasksPanel sessionId="s1" state={state()} selectedId={null} onSelect={vi.fn()} />)
-  expect((await screen.findByText('find')).tagName).toBe('STRONG')
+  expect(await screen.findByText('Goal v2 — Find the port the app listens on.')).toBeInTheDocument()
   expect(fetch).toHaveBeenCalledWith('/api/sessions/s1/work', { method: 'GET' })
   const parent = screen.getByText('Search config').closest('li') as HTMLElement
   expect(within(parent).getByText('In progress')).toBeInTheDocument()
@@ -67,13 +68,13 @@ test('renders each worker goal, nested task tree and facts', async () => {
   expect(within(child).getByText('port is 8080')).toBeInTheDocument()
   const fact = screen.getByText('Port is 8080').closest('li') as HTMLElement
   expect(within(fact).getByText(/app\.toml/)).toBeInTheDocument()
-  expect(within(fact).getByText(/task_executor/)).toBeInTheDocument()
+  expect(within(fact).getByText(/e1/)).toBeInTheDocument()
 })
 
 test('shows the goal summary collapsed and the full goal when expanded', async () => {
   // Condition: a worker with goal v2 and its summary.
   // Expected: the collapsed line reads "Goal v2 — <summary>"; the details
-  // start closed and open on click, holding the full goal.
+  // start closed and open on click, holding the full goal in its revision band.
   stubWork()
   render(<TasksPanel sessionId="s1" state={state()} selectedId={null} onSelect={vi.fn()} />)
   const line = await screen.findByText('Goal v2 — Find the port the app listens on.')
@@ -81,7 +82,9 @@ test('shows the goal summary collapsed and the full goal when expanded', async (
   expect(details.open).toBe(false)
   fireEvent.click(line)
   expect(details.open).toBe(true)
-  expect(within(details).getByText('find').tagName).toBe('STRONG')
+  const band = within(details).getByRole('region', { name: /Goal, revision 2/ })
+  expect(band).toHaveAttribute('data-revision', 'Pink')
+  expect(band).toHaveTextContent('objective: **find** the port')
 })
 
 test('clicking a worker selects it for the trace', async () => {
@@ -113,4 +116,24 @@ test('refetches once, debounced, when the work version changes', async () => {
   expect(fetch).toHaveBeenCalledTimes(1)
   await act(() => vi.advanceTimersByTimeAsync(200))
   expect(fetch).toHaveBeenCalledTimes(2)
+})
+
+test('facts link to the recording agent and tasks to the agents that worked on them', async () => {
+  // Condition: executor e1 recorded the fact and works on task 2 under worker d1.
+  // Expected: the fact and task 2 each offer an e1 chip that selects that agent; task 1 has none.
+  stubWork()
+  const select = vi.fn()
+  const st = { ...state(), agents: { e1: { ...executor, task_id: 2 } } }
+  render(
+    <AgentLinks agents={st.agents} select={select}>
+      <TasksPanel sessionId="s1" state={st} selectedId={null} onSelect={vi.fn()} />
+    </AgentLinks>,
+  )
+  const fact = (await screen.findByText('Port is 8080')).closest('li') as HTMLElement
+  fireEvent.click(within(fact).getByRole('button', { name: /e1/ }))
+  expect(select).toHaveBeenCalledWith('e1')
+  const task2 = screen.getByText('Grep toml').closest('li') as HTMLElement
+  expect(within(task2).getByRole('button', { name: /e1/ })).toBeInTheDocument()
+  const task1Row = screen.getByText('Search config').closest('div') as HTMLElement
+  expect(within(task1Row).queryByRole('button')).toBeNull()
 })

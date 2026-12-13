@@ -67,12 +67,15 @@ interface Props {
   hold?: boolean
   /** Keep the label for screen readers only, where no visible label fits. */
   hideLabel?: boolean
+  /** Wording that replaces the status label, e.g. "Paused for your message". */
+  label?: string
   className?: string
 }
 
 /** Printed status mark plus its label: never colour alone (style.md §5). */
-export function StatusMark({ status, hold = false, hideLabel = false, className = '' }: Props) {
-  const { mark, tone, label } = look(status, hold)
+export function StatusMark({ status, hold = false, hideLabel = false, label: wording, className = '' }: Props) {
+  const { mark, tone, label: base } = look(status, hold)
+  const label = wording ?? base
   return (
     <span className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${tone} ${className}`}>
       <svg

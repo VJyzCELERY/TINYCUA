@@ -1,97 +1,322 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState, useSyncExternalStore } from 'react'
 import { api, errorMessage } from './api/client'
+import type { ModelProfile, Session, SessionInput, StreamEvent } from './api/types'
 import type { StreamStatus } from './api/useEventStream'
-import { focusNextApproval, isApprovalShortcut } from './approvalJump'
-import type { ModelProfile, Session, SessionInput } from './api/types'
+import { focusNextApproval } from './approvalJump'
 import { AgentLinks } from './components/AgentRef'
+import { AwaySummary } from './components/chat/AwaySummary'
 import { ChatView } from './components/chat/ChatView'
+import type { DraftRequest, ModelChoice } from './components/chat/Composer'
+import { CommandPalette, type Command } from './components/CommandPalette'
 import { NewSessionDialog } from './components/dialogs/NewSessionDialog'
-import { SettingsDialog } from './components/dialogs/SettingsDialog'
-import { RightPanel } from './components/panels/RightPanel'
-import { Sidebar } from './components/Sidebar'
+import { SidePanel } from './components/panel/SidePanel'
+import { SessionRail } from './components/rail/SessionRail'
+import { ShortcutSheet } from './components/ShortcutSheet'
 import { TopBar, type StripCounts } from './components/TopBar'
-import { statusCounts, type StatusGroup } from './state/session'
+import { WorkspaceContext, type PanelKind, type WorkspaceActions } from './components/workspaceContext'
+import { useNotifications } from './hooks/notifications'
+import { useShortcuts, type Shortcut } from './hooks/shortcuts'
+import { useRailStatus } from './hooks/useRailStatus'
+import { useWork } from './hooks/useWork'
+import { FirstRun } from './pages/FirstRun'
+import { SECTIONS, SettingsOverlay, SettingsPage, type SettingsSection } from './pages/SettingsPage'
+import { loadPanel, panelReducer, savePanel } from './state/panelTabs'
+import { isActive, statusCounts, type StatusGroup } from './state/session'
 import { useSessionState } from './state/useSessionState'
-import { useTheme } from './theme'
+import { resumeTarget } from './state/workers'
+import { useTheme, type Theme } from './theme'
 
-const hashId = () => decodeURIComponent(window.location.hash.replace(/^#\/?s\//, '')) || null
+type Route = { kind: 'session'; id: string | null } | { kind: 'settings'; section: SettingsSection }
+
+function parseRoute(): Route {
+  const hash = window.location.hash.replace(/^#\/?/, '')
+  const settings = /^settings(?:\/(\w+))?/.exec(hash)
+  if (settings) {
+    const section = SECTIONS.find((s) => s === settings[1]) ?? 'session'
+    return { kind: 'settings', section }
+  }
+  const session = /^s\/(.+)$/.exec(hash)
+  return { kind: 'session', id: session ? decodeURIComponent(session[1]) : null }
+}
+
+function subscribeHash(onChange: () => void) {
+  window.addEventListener('hashchange', onChange)
+  return () => window.removeEventListener('hashchange', onChange)
+}
+
+/** The current hash route; navigation writes `location.hash`. */
+function useRoute(): Route {
+  const hash = useSyncExternalStore(subscribeHash, () => window.location.hash)
+  // Parsing is cheap; recompute when the hash text changes.
+  return useMemo(() => parseRoute(), [hash]) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+function useMedia(query: string): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const list = window.matchMedia?.(query)
+      list?.addEventListener?.('change', onChange)
+      return () => list?.removeEventListener?.('change', onChange)
+    },
+    () => window.matchMedia?.(query).matches ?? false,
+  )
+}
+
+const PANEL_WIDTH_KEY = 'tinycua-panel-width'
+const PANEL_MIN = 320
+const PANEL_MAX = 960
+const VIEW_KEYS: PanelKind[] = ['agents', 'tasks', 'trace', 'changes', 'screen']
+const VIEW_LABELS: Record<PanelKind, string> = { agents: 'Agents', tasks: 'Tasks', trace: 'Trace', changes: 'Changes', screen: 'Screen' }
+
+const clampWidth = (w: number) => Math.min(PANEL_MAX, Math.max(PANEL_MIN, Math.round(w)))
+
+function readWidth(): number {
+  const n = Number(localStorage.getItem(PANEL_WIDTH_KEY))
+  return Number.isFinite(n) && n > 0 ? clampWidth(n) : 448
+}
+
+/** Drag or arrow-key handle between the conversation and the side panel. */
+function PanelResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
+  function onPointerDown(event: React.PointerEvent) {
+    event.preventDefault()
+    const startX = event.clientX
+    const start = width
+    const move = (e: PointerEvent) => onWidth(clampWidth(start + startX - e.clientX))
+    const up = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+  }
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize side panel"
+      aria-valuenow={width}
+      aria-valuemin={PANEL_MIN}
+      aria-valuemax={PANEL_MAX}
+      tabIndex={0}
+      className="w-1.5 shrink-0 cursor-col-resize bg-rule/40 hover:bg-action focus-visible:bg-action max-[900px]:hidden"
+      onPointerDown={onPointerDown}
+      onKeyDown={(e) => {
+        const step = e.key === 'ArrowLeft' ? 32 : e.key === 'ArrowRight' ? -32 : 0
+        if (!step) return
+        e.preventDefault()
+        onWidth(clampWidth(width + step))
+      }}
+    />
+  )
+}
 
 interface WorkspaceProps {
   session: Session
-  panelOpen: boolean
-  onOpenPanel: () => void
-  header: (stream: StreamStatus, strip: StripCounts) => React.ReactNode
-  maxContext?: number
+  profile: ModelProfile | null
+  model: ModelChoice
+  header: (stream: StreamStatus, strip: StripCounts, extra: HeaderExtra) => React.ReactNode
+  /** Registers this workspace's command list and shortcut handler with the shell. */
+  onCommands: (commands: Command[]) => void
+  /** Pending approvals in this session (for the YOLO confirmation in settings). */
+  onPending: (n: number) => void
+  shortcut: { name: Shortcut; n: number } | null
 }
 
-function Workspace({ session, panelOpen, onOpenPanel, header, maxContext }: WorkspaceProps) {
-  const { state, dispatch, stream } = useSessionState(session.id)
-  const [focus, setFocus] = useState<{ id: string; n: number } | null>(null)
-  const [filter, setFilter] = useState<StatusGroup | null>(null)
-  const [agentsRequest, setAgentsRequest] = useState<{ n: number } | null>(null)
-  const select = useCallback((id: string) => setFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })), [])
-  const counts = useMemo(() => statusCounts(Object.values(state.agents)), [state.agents])
+interface HeaderExtra {
+  interrupted: string[]
+  onResumeInterrupted: () => void
+  onShowAgent: (id: string) => void
+  panelOpen: boolean
+  onTogglePanel: () => void
+  pending: number
+}
 
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (isApprovalShortcut(event) && focusNextApproval()) event.preventDefault()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+const AWAY_TYPES = new Set(['worker.finished', 'approval.requested'])
+
+function Workspace({ session, profile, model, header, onCommands, onPending, shortcut }: WorkspaceProps) {
+  // On a narrow screen the panel is a full-screen sheet, so the chat shows first.
+  const [panel, panelDispatch] = useReducer(panelReducer, session.id, (id: string) => {
+    const saved = loadPanel(id)
+    return window.matchMedia?.('(max-width: 900px)').matches ? { ...saved, open: false, expanded: false } : saved
+  })
+  const [width, setWidth] = useState(readWidth)
+  const [prefill, setPrefill] = useState<DraftRequest | null>(null)
+  const [filter, setFilter] = useState<StatusGroup | null>(null)
+  const [approvalsOpen, setApprovalsOpen] = useState(false)
+  const [awayEvents, setAwayEvents] = useState<StreamEvent[]>([])
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const openTab = useCallback((kind: PanelKind, scope?: string) => panelDispatch({ type: 'open', kind, scope }), [])
+  const notify = useNotifications(session.title || 'Untitled', (event) => {
+    if (event.type === 'approval.requested') focusNextApproval()
+    else if (event.agent_run_id) openTab('trace', event.agent_run_id)
+  })
+  const { state, dispatch, stream } = useSessionState(session.id, (event) => {
+    notify(event)
+    if (event.seq !== null && AWAY_TYPES.has(event.type)) setAwayEvents((list) => [...list, event])
+  })
+  const { work } = useWork(session.id, state.workVersion)
+
+  useEffect(() => savePanel(session.id, panel), [session.id, panel])
+  useEffect(() => localStorage.setItem(PANEL_WIDTH_KEY, String(width)), [width])
+
+  const actions = useMemo<WorkspaceActions>(
+    () => ({ openTab, prefill: (text) => setPrefill((p) => ({ text, n: (p?.n ?? 0) + 1 })) }),
+    [openTab],
+  )
+  const agents = useMemo(() => state.agentOrder.map((id) => state.agents[id]).filter(Boolean), [state.agentOrder, state.agents])
+  const counts = useMemo(() => statusCounts(agents), [agents])
+  const summaries = useMemo(() => Object.fromEntries((work ?? []).map((w) => [w.worker_id, w.goal_summary])), [work])
+  const interrupted = agents.filter((a) => a.status === 'interrupted').map((a) => a.id)
+  const pendingIds = useMemo(
+    () => new Set(Object.values(state.approvals).filter((a) => a.status === 'pending').map((a) => a.id)),
+    [state.approvals],
+  )
+  useEffect(() => onPending(pendingIds.size), [pendingIds.size, onPending])
+  const mainBusy = isActive(state.mainId ? state.agents[state.mainId]?.status : undefined)
+
+  const resumeAll = useCallback(() => {
+    const targets = new Set(interrupted.map((id) => resumeTarget(state.agents[id]).id))
+    Promise.all([...targets].map((id) => api.controlAgent(id, 'resume'))).then(
+      (rows) => dispatch({ type: 'agents', agents: rows }),
+      (e: unknown) => setActionError(errorMessage(e)),
+    )
+  }, [interrupted, state.agents, dispatch])
 
   function onCount(group: StatusGroup) {
     if (group === 'need') {
-      focusNextApproval()
+      if (pendingIds.size >= 2) setApprovalsOpen(true)
+      else focusNextApproval()
       return
     }
     const next = filter === group ? null : group
     setFilter(next)
-    if (next) {
-      onOpenPanel()
-      setAgentsRequest((r) => ({ n: (r?.n ?? 0) + 1 }))
-    }
+    if (next) openTab('agents')
   }
 
+  // Shell shortcuts arrive as requests (`n` makes repeats distinct).
+  useEffect(() => {
+    if (!shortcut) return
+    const { name } = shortcut
+    if (name === 'interrupt') {
+      if (panel.expanded) panelDispatch({ type: 'collapse' })
+      else if (mainBusy) api.interrupt(session.id).catch((e: unknown) => setActionError(errorMessage(e)))
+    } else if (name === 'approval') {
+      if (!focusNextApproval() && pendingIds.size > 0) setApprovalsOpen(true)
+    } else if (name.startsWith('view:')) {
+      openTab(VIEW_KEYS[Number(name.slice(5)) - 1])
+    }
+  }, [shortcut]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    onCommands([
+      ...VIEW_KEYS.map((kind, i) => ({ id: `view:${kind}`, label: `Open ${VIEW_LABELS[kind]}`, group: 'Views', keys: String(i + 1), run: () => openTab(kind) })),
+      { id: 'panel', label: panel.open ? 'Hide side panel' : 'Show side panel', group: 'Views', run: () => panelDispatch({ type: 'toggle' }) },
+      ...(pendingIds.size > 0 ? [{ id: 'approvals', label: 'Show pending approvals', group: 'Actions', keys: 'A', run: () => setApprovalsOpen(true) }] : []),
+      ...(mainBusy ? [{ id: 'interrupt', label: "Interrupt the main agent's turn", group: 'Actions', keys: 'Esc', run: () => void api.interrupt(session.id) }] : []),
+      ...agents.map((a) => ({ id: `agent:${a.id}`, label: `Trace of ${a.role} ${a.id.split('-').pop()}`, group: 'Agents', run: () => openTab('trace', a.id) })),
+    ])
+  }, [agents, panel.open, pendingIds.size, mainBusy, session.id, openTab, onCommands])
+
+  const disabledReason = session.model_profile_id ? null : 'This session has no model profile. Choose one to send messages.'
+  const panelOpen = panel.open
+
   return (
-    <AgentLinks agents={state.agents} select={select}>
-      {header(stream, { counts, filter, onCount })}
-      <div className="flex min-h-0 flex-1">
-        <main className="min-w-0 flex-1">
-          <ChatView sessionId={session.id} state={state} dispatch={dispatch} />
-        </main>
-        {panelOpen && (
-          <div className="w-[28rem] max-w-[45vw] border-l border-rule bg-sheet">
-            <RightPanel
+    <WorkspaceContext.Provider value={actions}>
+      <AgentLinks agents={state.agents} select={(id) => openTab('trace', id)}>
+        {header(
+          stream,
+          { counts, filter, onCount },
+          {
+            interrupted,
+            onResumeInterrupted: resumeAll,
+            onShowAgent: (id) => openTab('trace', id),
+            panelOpen,
+            onTogglePanel: () => panelDispatch({ type: 'toggle' }),
+            pending: pendingIds.size,
+          },
+        )}
+        {actionError && (
+          <p role="alert" className="bg-danger/10 px-4 py-2 text-sm text-danger">
+            {actionError}
+            <button className="ml-2 underline" onClick={() => setActionError(null)}>
+              Dismiss
+            </button>
+          </p>
+        )}
+        <div className="flex min-h-0 flex-1">
+          <main className={`min-w-0 flex-1 ${panelOpen && panel.expanded ? 'hidden' : ''}`}>
+            <ChatView
               sessionId={session.id}
               state={state}
               dispatch={dispatch}
-              workdir={session.workdir}
-              focus={focus}
-              maxContext={maxContext}
-              filter={filter}
-              onClearFilter={() => setFilter(null)}
-              agentsRequest={agentsRequest}
+              model={model}
+              prefill={prefill}
+              summaries={summaries}
+              approvalsOpen={approvalsOpen}
+              onCloseApprovals={() => setApprovalsOpen(false)}
+              disabledReason={disabledReason}
+              banner={<AwaySummary sessionId={session.id} events={awayEvents} lastSeq={state.lastSeq} lastAt={state.lastAt} pendingIds={pendingIds} />}
             />
-          </div>
-        )}
-      </div>
-    </AgentLinks>
+          </main>
+          {panelOpen && (
+            <>
+              {!panel.expanded && <PanelResizer width={width} onWidth={setWidth} />}
+              <div
+                style={panel.expanded ? undefined : { width }}
+                className={`min-w-0 border-l border-rule bg-sheet max-[900px]:fixed max-[900px]:inset-0 max-[900px]:z-30 max-[900px]:w-full! ${panel.expanded ? 'flex-1' : 'max-w-[60vw] max-[900px]:max-w-none'}`}
+              >
+                <SidePanel
+                  sessionId={session.id}
+                  state={state}
+                  dispatch={dispatch}
+                  workdir={session.workdir}
+                  maxContext={profile?.max_context}
+                  panel={panel}
+                  panelDispatch={panelDispatch}
+                  work={work}
+                  summaries={summaries}
+                  filter={filter}
+                  onClearFilter={() => setFilter(null)}
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </AgentLinks>
+    </WorkspaceContext.Provider>
   )
 }
 
+function go(hash: string) {
+  window.location.hash = hash
+}
+
 export default function App() {
-  const { theme, toggle } = useTheme()
+  const { theme, setTheme } = useTheme()
+  const route = useRoute()
+  const narrow = useMedia('(max-width: 600px)')
   const [sessions, setSessions] = useState<Session[]>([])
-  const [profiles, setProfiles] = useState<ModelProfile[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(hashId)
-  const [sidebarOpen, setSidebarOpen] = useState(true)
-  const [panelOpen, setPanelOpen] = useState(true)
-  const [dialog, setDialog] = useState<'new' | 'settings' | null>(null)
+  const [profiles, setProfiles] = useState<ModelProfile[] | null>(null)
+  const [lastSessionId, setLastSessionId] = useState<string | null>(route.kind === 'session' ? route.id : null)
+  const [railCollapsed, setRailCollapsed] = useState(narrow)
+  // Becoming narrow collapses the rail; there it opens as an overlay (FR-025).
+  const [wasNarrow, setWasNarrow] = useState(narrow)
+  if (narrow !== wasNarrow) {
+    setWasNarrow(narrow)
+    if (narrow) setRailCollapsed(true)
+  }
+  const [dialog, setDialog] = useState<'new' | 'session-settings' | 'shortcuts' | 'palette' | null>(null)
+  const [workspaceCommands, setWorkspaceCommands] = useState<Command[]>([])
+  const [openPending, setOpenPending] = useState(0)
+  const [shortcut, setShortcut] = useState<{ name: Shortcut; n: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const loadProfiles = useCallback(() => {
-    api.listProfiles().then(setProfiles, (e: unknown) => setError(errorMessage(e)))
+    api.listProfiles().then(setProfiles, (e: unknown) => {
+      setProfiles((p) => p ?? [])
+      setError(errorMessage(e))
+    })
   }, [])
 
   useEffect(() => {
@@ -99,45 +324,154 @@ export default function App() {
     loadProfiles()
   }, [loadProfiles])
 
-  const select = (id: string) => {
-    setSelectedId(id)
-    window.location.hash = `/s/${encodeURIComponent(id)}`
-  }
-  const closeDialog = useCallback(() => setDialog(null), [])
+  // Remember the open session so Settings → Back returns to it (adjusted during render).
+  if (route.kind === 'session' && route.id && route.id !== lastSessionId) setLastSessionId(route.id)
+  const selectedId = route.kind === 'session' ? route.id : lastSessionId
+
   const session = sessions.find((s) => s.id === selectedId) ?? null
+  const railStatus = useRailStatus(sessions, session?.id ?? null)
+  const profile = profiles?.find((p) => p.id === session?.model_profile_id) ?? null
+  const select = useCallback((id: string) => go(`/s/${encodeURIComponent(id)}`), [])
+  const closeDialog = useCallback(() => setDialog(null), [])
 
-  function update(patch: SessionInput) {
-    if (!session) return
-    api.updateSession(session.id, patch).then(
-      (row) => setSessions((rows) => rows.map((r) => (r.id === row.id ? row : r))),
-      (e: unknown) => setError(errorMessage(e)),
-    )
-  }
+  const update = useCallback(
+    async (patch: SessionInput) => {
+      if (!session) return
+      try {
+        const row = await api.updateSession(session.id, patch)
+        setSessions((rows) => rows.map((r) => (r.id === row.id ? row : r)))
+      } catch (e) {
+        setError(errorMessage(e))
+        throw e
+      }
+    },
+    [session],
+  )
 
-  const header = (stream: StreamStatus | null, strip?: StripCounts) => (
+  useShortcuts((name) => {
+    if (name === 'help') setDialog('shortcuts')
+    else if (name === 'palette') setDialog((d) => (d === 'palette' ? null : 'palette'))
+    else if (route.kind !== 'session' || !session) return false
+    else setShortcut((s) => ({ name, n: (s?.n ?? 0) + 1 }))
+  })
+
+  const commands = useMemo<Command[]>(
+    () => [
+      { id: 'new', label: 'New session', group: 'Actions', run: () => setDialog('new') },
+      { id: 'settings', label: 'Open settings', group: 'Actions', run: () => go('/settings/session') },
+      { id: 'theme', label: theme === 'dark' ? 'Use light theme' : 'Use dark theme', group: 'Actions', run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
+      { id: 'shortcuts', label: 'Show keyboard shortcuts', group: 'Actions', keys: '?', run: () => setDialog('shortcuts') },
+      { id: 'rail', label: railCollapsed ? 'Expand session list' : 'Collapse session list', group: 'Actions', run: () => setRailCollapsed((c) => !c) },
+      ...(route.kind === 'session' && session ? workspaceCommands : []),
+      ...sessions.map((s) => ({ id: `s:${s.id}`, label: s.title || 'Untitled', group: 'Sessions', run: () => select(s.id) })),
+    ],
+    [theme, setTheme, railCollapsed, route.kind, session, workspaceCommands, sessions, select],
+  )
+
+  const header = (stream: StreamStatus | null, strip?: StripCounts, extra?: HeaderExtra) => (
     <TopBar
       session={session}
-      profiles={profiles}
       stream={stream}
       strip={strip}
-      theme={theme}
-      onToggleTheme={toggle}
-      onToggleSidebar={() => setSidebarOpen((o) => !o)}
-      onTogglePanel={() => setPanelOpen((o) => !o)}
-      onUpdate={update}
+      onToggleSidebar={() => setRailCollapsed((c) => !c)}
+      onTogglePanel={extra?.onTogglePanel ?? (() => {})}
+      onOpenSettings={() => setDialog('session-settings')}
+      modelName={session ? (profile?.name ?? null) : undefined}
+      onFixModel={() => setDialog('session-settings')}
+      interrupted={extra?.interrupted}
+      onResumeInterrupted={extra?.onResumeInterrupted}
+      onShowAgent={extra?.onShowAgent}
+      panelOpen={extra?.panelOpen}
     />
   )
 
+  // First run stays until the user starts a session, so a saved profile can be tested first.
+  const [onboarding, setOnboarding] = useState(false)
+  if (!onboarding && profiles !== null && profiles.length === 0) setOnboarding(true)
+  const firstRun = onboarding && route.kind !== 'settings'
+  let body: React.ReactNode
+  if (profiles === null) {
+    body = <div className="flex-1" aria-busy="true" />
+  } else if (firstRun) {
+    body = (
+      <FirstRun
+        onProfileCreated={loadProfiles}
+        onNewSession={() => {
+          setOnboarding(false)
+          setDialog('new')
+        }}
+      />
+    )
+  } else if (route.kind === 'settings') {
+    body = (
+      <SettingsPage
+        section={route.section}
+        onSection={(s) => go(`/settings/${s}`)}
+        onBack={() => go(lastSessionId ? `/s/${encodeURIComponent(lastSessionId)}` : '/')}
+        profiles={profiles}
+        sessions={sessions}
+        onProfilesChanged={loadProfiles}
+        session={session}
+        onUpdateSession={update}
+        theme={theme}
+        onThemeChange={(t: Theme) => setTheme(t)}
+      />
+    )
+  } else if (session) {
+    body = (
+      <Workspace
+        key={session.id}
+        session={session}
+        profile={profile}
+        model={{ profiles, profileId: session.model_profile_id, onChange: (id) => void update({ model_profile_id: id }).catch(() => {}) }}
+        header={(stream, strip, extra) => header(stream, strip, extra)}
+        onCommands={setWorkspaceCommands}
+        onPending={setOpenPending}
+        shortcut={shortcut}
+      />
+    )
+  } else {
+    body = (
+      <>
+        {header(null)}
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted">
+          <p>{sessions.length ? 'Select a session or start a new one.' : 'No sessions yet.'}</p>
+          <button className="btn btn-primary" onClick={() => setDialog('new')}>
+            New session
+          </button>
+        </div>
+      </>
+    )
+  }
+
   return (
-    <div className="flex h-screen bg-ground text-ink">
-      {sidebarOpen && (
-        <Sidebar
+    <div className="flex h-dvh bg-ground text-ink">
+      {!firstRun && profiles !== null && narrow && !railCollapsed && (
+        <div className="fixed inset-0 z-40 bg-scrim/40" aria-hidden onClick={() => setRailCollapsed(true)} />
+      )}
+      {!firstRun && profiles !== null && !(narrow && railCollapsed) && (
+        <div className={narrow ? 'fixed inset-y-0 left-0 z-50 shadow-lg' : 'contents'}>
+        <SessionRail
           sessions={sessions}
-          selectedId={selectedId}
-          onSelect={select}
+          selectedId={route.kind === 'session' ? (session?.id ?? null) : null}
+          status={railStatus}
+          onSelect={(id) => {
+            select(id)
+            if (narrow) setRailCollapsed(true)
+          }}
           onNew={() => setDialog('new')}
-          onSettings={() => setDialog('settings')}
+          onSettings={() => go('/settings/session')}
+          onRenamed={(row) => setSessions((rows) => rows.map((r) => (r.id === row.id ? row : r)))}
+          onDeleted={(id) => {
+            setSessions((rows) => rows.filter((r) => r.id !== id))
+            if (id === selectedId) {
+              setLastSessionId(null)
+              go('/')
+            }
+          }}
+          collapsed={narrow ? false : railCollapsed}
         />
+        </div>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
         {error && (
@@ -148,28 +482,9 @@ export default function App() {
             </button>
           </p>
         )}
-        {session ? (
-          <Workspace
-            key={session.id}
-            session={session}
-            panelOpen={panelOpen}
-            onOpenPanel={() => setPanelOpen(true)}
-            header={header}
-            maxContext={profiles.find((p) => p.id === session.model_profile_id)?.max_context}
-          />
-        ) : (
-          <>
-            {header(null)}
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 text-muted">
-              <p>Select a session or start a new one.</p>
-              <button className="btn btn-primary" onClick={() => setDialog('new')}>
-                New session
-              </button>
-            </div>
-          </>
-        )}
+        {body}
       </div>
-      {dialog === 'new' && (
+      {dialog === 'new' && profiles && (
         <NewSessionDialog
           profiles={profiles}
           onClose={closeDialog}
@@ -180,9 +495,17 @@ export default function App() {
           }}
         />
       )}
-      {dialog === 'settings' && (
-        <SettingsDialog profiles={profiles} onProfilesChanged={loadProfiles} onClose={closeDialog} />
+      {dialog === 'session-settings' && profiles && (
+        <SettingsOverlay
+          onClose={closeDialog}
+          session={session}
+          onUpdateSession={update}
+          profiles={profiles}
+          pending={openPending}
+        />
       )}
+      {dialog === 'shortcuts' && <ShortcutSheet onClose={closeDialog} />}
+      {dialog === 'palette' && <CommandPalette commands={commands} onClose={closeDialog} />}
     </div>
   )
 }

@@ -1,12 +1,27 @@
-import { useEffect, useReducer } from 'react'
+import { useEffect, useReducer, useRef } from 'react'
+import type { StreamEvent } from '../api/types'
 import { api, urls } from '../api/client'
 import { useEventStream } from '../api/useEventStream'
 import { initialSessionState, sessionReducer } from './session'
 
 /** Live store for one session: REST snapshots + the SSE event stream. */
-export function useSessionState(sessionId: string) {
+export function useSessionState(sessionId: string, onEvent?: (event: StreamEvent) => void) {
   const [state, dispatch] = useReducer(sessionReducer, undefined, initialSessionState)
-  const stream = useEventStream(urls.events(sessionId), (event) => dispatch({ type: 'event', event }))
+  const listener = useRef(onEvent)
+  useEffect(() => {
+    listener.current = onEvent
+  })
+  const stream = useEventStream(urls.events(sessionId), (event) => {
+    dispatch({ type: 'event', event })
+    listener.current?.(event)
+  })
+
+  // A reconnect mid-turn may have dropped live text (FR-054).
+  const previous = useRef(stream)
+  useEffect(() => {
+    if (previous.current === 'reconnecting' && stream === 'open') dispatch({ type: 'reconnected' })
+    previous.current = stream
+  }, [stream])
 
   useEffect(() => {
     api.listAgents(sessionId).then((agents) => dispatch({ type: 'agents', agents }), () => {})

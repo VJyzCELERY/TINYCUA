@@ -1,20 +1,81 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { AttachmentChips, attachedList, useAttachments } from './AttachmentChips'
+import { ModelPicker, type ModelChoice } from './ModelPicker'
+
+export type { ModelChoice } from './ModelPicker'
+
+/** A text to put into the draft; `n` makes repeats distinct. */
+export interface DraftRequest {
+  text: string
+  n: number
+}
 
 interface Props {
+  /** Keeps the draft per session and enables attachments. */
+  sessionId?: string
+  /** The main turn is running: Send queues and Stop interrupts. */
   busy: boolean
   onSend: (text: string) => void
   onStop: () => void
+  model?: ModelChoice
+  /** Text added to the draft without sending (a quoted comment, a deny reason). */
+  prefill?: DraftRequest | null
+  /** A message that failed to send: replaces the draft when it is empty or still the last restored text. */
+  restore?: DraftRequest | null
+  /** Shown under the card, e.g. that sending pauses running workers. */
+  note?: ReactNode
+  /** Composer is disabled with this reason (e.g. no model profile). */
+  disabledReason?: string | null
 }
 
-/** Message box: Enter sends, Shift+Enter inserts a newline. */
-export function Composer({ busy, onSend, onStop }: Props) {
-  const [draft, setDraft] = useState('')
+const draftKey = (sessionId: string) => `tinycua-draft-${sessionId}`
+
+/** LanguageGUI prompt box: chips, message, and a tool row with attach, model and Send (style.md §6.3). */
+export function Composer({ sessionId, busy, onSend, onStop, model, prefill, restore, note, disabledReason }: Props) {
+  const [draft, setDraftState] = useState(() => (sessionId && localStorage.getItem(draftKey(sessionId))) || '')
+  const [dragging, setDragging] = useState(false)
+  const files = useRef<HTMLInputElement>(null)
+  const textarea = useRef<HTMLTextAreaElement>(null)
+  const attachments = useAttachments(sessionId)
+  const vision = model?.profiles.find((p) => p.id === model.profileId)?.supports_vision ?? true
+
+  function setDraft(text: string) {
+    setDraftState(text)
+    if (!sessionId) return
+    if (text) localStorage.setItem(draftKey(sessionId), text)
+    else localStorage.removeItem(draftKey(sessionId))
+  }
+
+  // Requests from outside: adjust state while rendering (no effect needed).
+  const [seenPrefill, setSeenPrefill] = useState(prefill)
+  if (prefill !== seenPrefill) {
+    setSeenPrefill(prefill)
+    if (prefill) setDraft(draft.trim() ? `${draft}\n\n${prefill.text}` : prefill.text)
+  }
+  const [seenRestore, setSeenRestore] = useState(restore)
+  const [restored, setRestored] = useState('')
+  if (restore !== seenRestore) {
+    setSeenRestore(restore)
+    if (restore && (!draft.trim() || draft === restored)) {
+      setDraft(restore.text)
+      setRestored(restore.text)
+    }
+  }
+
+  useEffect(() => {
+    if (prefill) textarea.current?.focus()
+  }, [prefill])
+
+  const uploading = attachments.items.some((a) => a.status !== 'ready')
+  const ready = attachments.items.some((a) => a.status === 'ready')
+  const canSend = !disabledReason && !uploading && (draft.trim() !== '' || ready)
 
   function submit(event?: FormEvent) {
     event?.preventDefault()
-    const text = draft.trim()
-    if (!text) return
+    if (!canSend) return
+    const text = `${draft.trim()}${attachedList(attachments.items)}`.trim()
     setDraft('')
+    attachments.clear()
     onSend(text)
   }
 
@@ -22,25 +83,92 @@ export function Composer({ busy, onSend, onStop }: Props) {
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) submit(event)
   }
 
+  function onPaste(event: ClipboardEvent) {
+    if (!attachments.supported) return
+    const pasted = [...event.clipboardData.files]
+    if (pasted.length) {
+      event.preventDefault()
+      attachments.add(pasted)
+    }
+  }
+
+  function onDrop(event: DragEvent) {
+    setDragging(false)
+    if (!attachments.supported || event.dataTransfer.files.length === 0) return
+    event.preventDefault()
+    attachments.add(event.dataTransfer.files)
+  }
+
   return (
-    <form onSubmit={submit} className="card flex items-end gap-2 p-2">
-      <textarea
-        aria-label="Message"
-        rows={2}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={onKeyDown}
-        placeholder="Send a message (Enter to send, Shift+Enter for a new line)"
-        className="max-h-60 min-h-10 flex-1 resize-y bg-transparent px-2 py-1 outline-none"
-      />
-      {busy && (
-        <button type="button" className="btn btn-danger" onClick={onStop}>
-          Stop
-        </button>
-      )}
-      <button type="submit" className="btn btn-primary" disabled={!draft.trim()}>
-        Send
-      </button>
-    </form>
+    <div>
+      <form
+        onSubmit={submit}
+        onDragOver={(e) => attachments.supported && (e.preventDefault(), setDragging(true))}
+        onDragLeave={() => setDragging(false)}
+        onDrop={onDrop}
+        className={`flex flex-col gap-2 rounded-2xl border bg-sheet p-3 shadow-md dark:border-rule ${dragging ? 'border-action' : 'border-transparent'}`}
+      >
+        <AttachmentChips items={attachments.items} noVision={!vision} onRemove={attachments.remove} onRetry={attachments.retry} />
+        <textarea
+          ref={textarea}
+          aria-label="Message"
+          rows={2}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
+          placeholder="Ask the main agent…"
+          className="field-sizing-content max-h-52 min-h-12 resize-none bg-transparent px-1 text-base outline-none"
+        />
+        <div className="flex flex-wrap items-center gap-1">
+          {attachments.supported && (
+            <>
+              <button type="button" className="btn btn-ghost btn-xs size-8 p-0" aria-label="Attach files" title="Attach files" onClick={() => files.current?.click()}>
+                <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden>
+                  <path d="M13.5 6.5 7.6 12.4a1.7 1.7 0 0 0 2.4 2.4l6-6a3.3 3.3 0 0 0-4.7-4.7l-6.2 6.2a5 5 0 0 0 7 7l4.4-4.4" />
+                </svg>
+              </button>
+              <input
+                ref={files}
+                type="file"
+                multiple
+                aria-label="Files to attach"
+                tabIndex={-1}
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files) attachments.add(e.target.files)
+                  e.target.value = ''
+                }}
+              />
+            </>
+          )}
+          {attachments.supported === false && <span className="sr-only">This server can't receive files</span>}
+          {model && <ModelPicker {...model} onChange={model.onChange} />}
+          <div className="ml-auto flex gap-2">
+            {busy && (
+              <button type="button" className="btn btn-danger" onClick={onStop} aria-keyshortcuts="Escape">
+                Stop
+              </button>
+            )}
+            <button type="submit" className="btn btn-primary" disabled={!canSend}>
+              {busy ? 'Queue' : 'Send'}
+            </button>
+          </div>
+        </div>
+      </form>
+      <div className="mt-1 space-y-0.5 px-2 text-xs text-muted">
+        {disabledReason && <p className="text-warn">{disabledReason}</p>}
+        {model && model.profiles.length > 0 && <p>Applies from the next turn. Running agents keep their model.</p>}
+        {note}
+        {attachments.note && (
+          <p role="status">
+            {attachments.note}{' '}
+            <button type="button" className="underline" onClick={attachments.dismissNote}>
+              Dismiss
+            </button>
+          </p>
+        )}
+      </div>
+    </div>
   )
 }

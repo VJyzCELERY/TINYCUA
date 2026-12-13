@@ -5,7 +5,7 @@ import { Field } from './Dialog'
 
 interface Props {
   profile: ModelProfile | null
-  onSaved: () => void
+  onSaved: (profile: ModelProfile) => void
   onCancel: () => void
 }
 
@@ -41,8 +41,7 @@ export function ProfileForm({ profile, onSaved, onCancel }: Props) {
     const body = { ...form }
     if (!body.api_key) delete body.api_key
     try {
-      await (profile ? api.updateProfile(profile.id, body) : api.createProfile(body))
-      onSaved()
+      onSaved(await (profile ? api.updateProfile(profile.id, body) : api.createProfile(body)))
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -62,6 +61,7 @@ export function ProfileForm({ profile, onSaved, onCancel }: Props) {
             className="input font-mono"
             required
             list={listId}
+            aria-label="Model"
             value={form.model}
             onChange={(e) => set({ model: e.target.value })}
           />
@@ -76,7 +76,10 @@ export function ProfileForm({ profile, onSaved, onCancel }: Props) {
         </datalist>
       </Field>
       {models.length > 0 && <p className="text-xs text-muted">{models.length} models available; pick one in the Model field.</p>}
-      <Field label="API key" hint={profile?.has_api_key ? 'Leave empty to keep the stored key.' : 'Optional.'}>
+      <Field
+        label="API key"
+        hint={profile?.has_api_key ? 'A key is stored. Leave this blank to keep it, or type a new one to replace it.' : 'No key stored. Optional: leave blank if the endpoint needs none.'}
+      >
         <input
           className="input"
           type="password"

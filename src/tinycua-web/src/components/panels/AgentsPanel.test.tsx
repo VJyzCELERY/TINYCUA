@@ -104,7 +104,7 @@ const crew = () => [
 test('lays agents out as a table with agent, status and context columns', () => {
   render(<AgentsPanel state={sessionWith(crew())} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
   expect(screen.getByRole('table')).toBeInTheDocument()
-  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Agent', 'Status', 'Context', 'Actions'])
+  expect(screen.getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Agent', 'Status', 'Context', 'Task', 'Actions'])
   expect(screen.getAllByRole('row')).toHaveLength(4)
 })
 
@@ -153,4 +153,41 @@ test.each([
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'agents', agents: [row] }))
   expect(fetchMock).toHaveBeenCalledWith('/api/agents/d1/control', expect.objectContaining({ body: JSON.stringify(body) }))
   expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+test('an interrupted subagent offers Resume worker, which resumes its worker', async () => {
+  const fetchMock = vi.fn(() => Promise.resolve(Response.json({ ...agent('information_digester-aaaa1111', 'information_digester', null), status: 'running' })))
+  vi.stubGlobal('fetch', fetchMock)
+  const executor = { ...agent('task_executor-bbbb2222', 'task_executor', '/sb'), status: 'interrupted' as const, worker_id: 'information_digester-aaaa1111' }
+  const state = { ...initialSessionState(), agents: { [executor.id]: executor }, agentOrder: [executor.id] }
+  render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Resume worker aaaa1111' }))
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/agents/information_digester-aaaa1111/control', expect.objectContaining({ body: '{"action":"resume"}' })))
+})
+
+test('a worker paused by the main turn reads "Paused for your message"', () => {
+  const main = agent('m1', 'main', null)
+  const worker = { ...agent('d1', 'information_digester', '/sb', 'm1'), status: 'paused' as const }
+  const state = { ...initialSessionState(), mainId: 'm1', agents: { m1: main, d1: worker }, agentOrder: ['m1', 'd1'] }
+  render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  expect(screen.getByText('Paused for your message')).toBeInTheDocument()
+})
+
+test('uses the backend context size and window when the agent carries them', () => {
+  const a = { ...agent('m1', 'main', null), context_tokens: 9000, max_context: 10000 }
+  const state = { ...initialSessionState(), agents: { m1: a }, agentOrder: ['m1'], contextUse: { m1: 100 } }
+  render(<AgentsPanel state={state} dispatch={vi.fn()} selectedId={null} onSelect={vi.fn()} workdir="/w" maxContext={50000} />)
+  expect(screen.getByLabelText(/Context: 9k \/ 10k tokens, 90%, near full/)).toBeInTheDocument()
+})
+
+test('resume with a message records a steering message', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json(agent('d1', 'information_digester', '/sb')))))
+  const worker = { ...agent('d1', 'information_digester', '/sb'), status: 'paused' as const, hold: true }
+  const state = { ...initialSessionState(), agents: { d1: worker }, agentOrder: ['d1'] }
+  const dispatch = vi.fn()
+  render(<AgentsPanel state={state} dispatch={dispatch} selectedId={null} onSelect={vi.fn()} workdir="/w" />)
+  fireEvent.click(screen.getByRole('button', { name: 'Resume information_digester' }))
+  fireEvent.change(screen.getByRole('textbox', { name: /Message to information_digester/ }), { target: { value: 'use port 80' } })
+  fireEvent.click(screen.getAllByRole('button', { name: 'Resume' }).at(-1)!)
+  await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'steer-sent', agentId: 'd1', text: 'use port 80' }))
 })

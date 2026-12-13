@@ -1,0 +1,132 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, expect, test, vi } from 'vitest'
+import { api } from '../../api/client'
+import type { Attachment, ModelProfile } from '../../api/types'
+import { Composer } from './Composer'
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  localStorage.clear()
+})
+
+const profile = (id: string, name: string, vision = false) =>
+  ({ id, name, model: `${id}-model`, supports_vision: vision, max_context: 32768 }) as ModelProfile
+
+test('the model picker lists profiles with their details and changes the session model', () => {
+  const onChange = vi.fn()
+  const onManage = vi.fn()
+  render(
+    <Composer
+      busy={false}
+      onSend={vi.fn()}
+      onStop={vi.fn()}
+      model={{ profiles: [profile('p1', 'Local Qwen'), profile('p2', 'Remote', true)], profileId: 'p1', onChange, onManage }}
+    />,
+  )
+  fireEvent.click(screen.getByRole('button', { name: /Model profile: Local Qwen/ }))
+  const menu = screen.getByRole('listbox', { name: 'Model profiles' })
+  expect(within(menu).getByRole('option', { name: /Local Qwen/ })).toHaveAttribute('aria-selected', 'true')
+  expect(within(menu).getByRole('option', { name: /Remote/ })).toHaveTextContent('vision')
+  expect(menu).toHaveTextContent('32.8k')
+  fireEvent.click(within(menu).getByRole('option', { name: /Remote/ }))
+  expect(onChange).toHaveBeenCalledWith('p2')
+  expect(screen.getByText('Applies from the next turn. Running agents keep their model.')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /Model profile/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Manage profiles…' }))
+  expect(onManage).toHaveBeenCalled()
+})
+
+test('without profiles the picker links to adding one', () => {
+  const onManage = vi.fn()
+  render(<Composer busy={false} onSend={vi.fn()} onStop={vi.fn()} model={{ profiles: [], profileId: null, onChange: vi.fn(), onManage }} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Add a model profile' }))
+  expect(onManage).toHaveBeenCalled()
+})
+
+test('a prefill lands in the draft without sending', () => {
+  const onSend = vi.fn()
+  const { rerender } = render(<Composer busy={false} onSend={onSend} onStop={vi.fn()} />)
+  rerender(<Composer busy={false} onSend={onSend} onStop={vi.fn()} prefill={{ text: 'Comment on `a.py` line 3: fix', n: 1 }} />)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('Comment on `a.py` line 3: fix')
+  expect(onSend).not.toHaveBeenCalled()
+})
+
+test('keeps the draft per session across remounts', () => {
+  const { unmount } = render(<Composer sessionId="s9" busy={false} onSend={vi.fn()} onStop={vi.fn()} />)
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'half typed' } })
+  unmount()
+  render(<Composer sessionId="s9" busy={false} onSend={vi.fn()} onStop={vi.fn()} />)
+  expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half typed')
+})
+
+test('while a turn runs Send queues and Stop interrupts', () => {
+  const onSend = vi.fn()
+  const onStop = vi.fn()
+  render(<Composer busy onSend={onSend} onStop={onStop} />)
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'next' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+  expect(onSend).toHaveBeenCalledWith('next')
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  expect(onStop).toHaveBeenCalled()
+})
+
+function attachable(upload: (file: File, onProgress: (f: number) => void) => Promise<Attachment>) {
+  vi.spyOn(api, 'attachmentsSupported').mockResolvedValue(true)
+  vi.spyOn(api, 'uploadAttachment').mockImplementation((_id, file, onProgress) => upload(file, onProgress))
+}
+
+test('attached files upload, block Send until ready, and end the message with an Attached list', async () => {
+  let finish: (a: Attachment) => void = () => {}
+  attachable((_file, onProgress) => {
+    onProgress(0.4)
+    return new Promise((resolve) => (finish = resolve))
+  })
+  const onSend = vi.fn()
+  render(<Composer sessionId="s1" busy={false} onSend={onSend} onStop={vi.fn()} />)
+  const input = await screen.findByLabelText('Files to attach')
+  fireEvent.change(input, { target: { files: [new File(['x'], 'notes.md', { type: 'text/markdown' })] } })
+  expect(await screen.findByText('Uploading 40%')).toBeInTheDocument()
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'read this' } })
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  await act(async () => finish({ path: '.tinycua/attachments/notes.md', name: 'notes.md', size: 1, content_type: 'text/markdown', is_image: false }))
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(onSend).toHaveBeenCalledWith('read this\n\nAttached:\n- .tinycua/attachments/notes.md')
+  expect(screen.queryByText('notes.md')).toBeNull()
+})
+
+test('removing a ready chip deletes its stored file; a failed delete still removes it with a note', async () => {
+  attachable(() => Promise.resolve({ path: '.tinycua/attachments/a.txt', name: 'a.txt', size: 1, content_type: 'text/plain', is_image: false }))
+  const remove = vi.spyOn(api, 'deleteAttachment').mockRejectedValue(new Error('boom'))
+  render(<Composer sessionId="s1" busy={false} onSend={vi.fn()} onStop={vi.fn()} />)
+  fireEvent.change(await screen.findByLabelText('Files to attach'), { target: { files: [new File(['x'], 'a.txt')] } })
+  const chip = await screen.findByRole('button', { name: 'Remove a.txt' })
+  fireEvent.click(chip)
+  await waitFor(() => expect(remove).toHaveBeenCalledWith('s1', '.tinycua/attachments/a.txt'))
+  expect(await screen.findByText('Removed from the message. The file stays in the session folder.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Remove a.txt' })).toBeNull()
+})
+
+test('a rejected upload marks the chip failed with the reason and Retry', async () => {
+  const { ApiError } = await import('../../api/client')
+  attachable(() => Promise.reject(new ApiError(413, 'too_large', 'File is over 10 MB.')))
+  render(<Composer sessionId="s1" busy={false} onSend={vi.fn()} onStop={vi.fn()} />)
+  fireEvent.change(await screen.findByLabelText('Files to attach'), { target: { files: [new File(['x'], 'big.bin')] } })
+  expect(await screen.findByText('File is over 10 MB.')).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Retry big.bin' })).toBeInTheDocument()
+})
+
+test('warns when an image is attached on a profile without vision', async () => {
+  attachable(() => Promise.resolve({ path: '.tinycua/attachments/s.png', name: 's.png', size: 1, content_type: 'image/png', is_image: true }))
+  render(
+    <Composer sessionId="s1" busy={false} onSend={vi.fn()} onStop={vi.fn()} model={{ profiles: [profile('p1', 'Text only')], profileId: 'p1', onChange: vi.fn() }} />,
+  )
+  fireEvent.change(await screen.findByLabelText('Files to attach'), { target: { files: [new File(['x'], 's.png', { type: 'image/png' })] } })
+  expect(await screen.findByText("This model can't view images; the agent gets the file path only.")).toBeInTheDocument()
+})
+
+test('hides the attach button with a reason on a server without uploads', async () => {
+  vi.spyOn(api, 'attachmentsSupported').mockResolvedValue(false)
+  render(<Composer sessionId="s1" busy={false} onSend={vi.fn()} onStop={vi.fn()} />)
+  expect(await screen.findByText("This server can't receive files")).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Attach files' })).toBeNull()
+})

@@ -40,39 +40,58 @@ server serves `dist/` (or `$TINYCUA_WEB_DIST`) with an SPA fallback.
 
 ## UI overview
 
-- **Sidebar:** new session, session list, settings.
-- **Top bar:** session title, model profile picker, Ask/YOLO approval-mode
-  toggle, sidebar and side-panel toggles, theme toggle.
-- **Chat:** the main agent's conversation with collapsible reasoning,
-  markdown, tool calls (diff-aware results), worker report cards, inline
-  approve/deny cards for pending approvals, and a live stream of the current
-  turn. A tool call shows up while its arguments stream (`llm.tool_delta`) as
-  a "writing arguments… (N chars)" card with the last 2,000 characters, and
-  becomes the normal tool card when it starts (the Trace view does the same).
-  Enter sends, Shift+Enter inserts a newline, Stop interrupts the main
-  turn.
-- **Agent chips:** agent ids (`<role>-<8 hex>`) in markdown text, worker
-  report cards and tool calls that address an agent (`agent_id` or
-  `worker_id` argument) render as chips (role, short id, status dot; the
-  tooltip has the full id, status, task and title). Clicking one opens that
-  agent's trace in the side panel. Ids inside fenced code blocks stay text.
-- **Side panel tabs** (Left/Right arrows switch tabs):
+- **Routes:** `#/s/<session id>` opens a session, `#/settings/<section>`
+  opens Settings (session, profiles, limits, web, storage, notifications,
+  display). With no model profile the app shows a first-run page that saves
+  a profile, offers a connection test, and then starts a session.
+- **Session rail:** sessions grouped by day with live and "needs you" marks
+  (other sessions are polled every 30 s and on focus), a filter (All, Needs
+  you, Live, Ended), collapse, and a session menu (right-click or the
+  context-menu key): Open in new browser tab, Rename, Export, Delete.
+  Projects, pins, unread, archive and fork wait for the backend additions.
+- **Top bar / call strip:** title, workdir, read-only model label (or "No
+  model profile"), approval-mode label that opens the session settings,
+  status counts (the "need" count jumps to the next approval, or lists all
+  when two or more wait), interrupted workers with Resume all, connection
+  state, and the side-panel toggle.
+- **Chat:** the main agent's conversation with a detail setting (Normal,
+  Reasoning, Verbose), worker report labels, inline approval cards (deny
+  reason, outcome text, steer delivery state), a worker row above the
+  composer, a "Since you were away" summary, and a message queue while the
+  main turn runs. Failed sends keep the text and offer Retry. Messages, tool
+  arguments and results have Copy.
+- **Composer:** draft kept per session, model picker ("Applies from the next
+  turn"), attachments by button, drag and drop and paste (hidden with a
+  reason when the server lacks the upload endpoint).
+- **Agent chips:** agent ids (`<role>-<8 hex>`) render as chips that open
+  the agent's trace in the side panel. Ids inside fenced code stay text.
+- **Side panel:** closable tabs (Left/Right switch, Delete closes), a new-tab
+  page with search over agents, tasks and files, expand (⤢) and hide (▯),
+  a resizable width (`tinycua-panel-width`), and per-session tabs. Below
+  900 px it is a full-screen sheet; below 600 px the session rail opens as
+  an overlay.
 
 | Tab | Shows |
 |---|---|
-| Agents | Live agent tree with status, hold indicator and short agent id (full id in the tooltip, copy button); pause, resume, cancel. Selecting an agent opens its trace. |
-| Tasks | Per worker: status, current goal (collapsed to "Goal vN — <summary>", the full goal when expanded), task tree with statuses and results, and recorded facts (source and agent). Refreshes when work tools finish or a worker ends. Selecting a worker opens its trace. |
-| Trace | Message timeline of the selected agent (default: main) with token usage, and JSON/JSONL export links. |
-| Changes | Recorded file changes with diffs and revert. |
-| Screen | Each agent has its own virtual display. Shows the latest frame of the agent that captured last, with a "Screen of" picker for the other agents with frames. |
+| Agents | Call-sheet table: status mark, role and title, current task, context bar (near full at 80 %), estimated t/s, pause, resume (with message), cancel. |
+| Tasks | Per worker: goal with revision colours and changed-line markers, task tree with the agents that worked on each task, and facts linked to the agent that recorded them. |
+| Trace | Session totals, agent and role pickers, token totals, context curve, links to the agent's changed files and screen; Conversation or Steps view. Steps filter by kind and tool, search with next/previous, and show per-step tokens, running total and t/s. |
+| Changes | Diffs with revert, a link to the agent that made each change, and line comments: sent to that agent as a resume message while it is live, otherwise drafted for the main agent. |
+| Screen | Latest frame per agent, agent status and waiting approvals, and a filmstrip of every frame (capture time; a step link when the server lists frames; "pruned" when the image is gone). |
 
-- **Dialogs:** Settings (model profiles with "Fetch models", max parallel LLM
-  calls, max agent iterations, max fix rounds per task, SearXNG URL, private fetch, retention) and New session (title,
-  workdir, profile, approval mode; server-side workdir errors are shown
-  inline). Esc closes dialogs.
+- **Keyboard:** ⌘K / Ctrl+K command palette, `A` next approval, Esc
+  interrupts the main turn (or restores an expanded panel), `1`–`5` open
+  views, `?` lists the shortcuts.
+- **Notifications:** opt-in in Settings; when the tab is hidden, approvals,
+  finished workers and failures notify (at most one per session per 10 s).
 
-The theme follows `prefers-color-scheme` until toggled in the top bar
-(stored in `localStorage`).
+The theme follows `prefers-color-scheme` until changed in Settings → Display
+(stored in `localStorage`). Generation speed is estimated in the browser
+from stream timing and can be hidden there too.
+
+Newer backend routes (goal history, frame list, attachments, profile test,
+context fields) are detected per response; on an older server the UI uses
+the fallbacks described in `docs/ui-redesign/spec.md`.
 
 ## Layout
 
@@ -83,5 +102,7 @@ The theme follows `prefers-color-scheme` until toggled in the top bar
   tree, the main agent's live stream, approvals, usage and screen frames
   (persisted events are deduplicated by `seq`); `chat.ts` turns stored
   messages into chat items.
-- `src/components/`: shell (`Sidebar`, `TopBar`), `chat/`, `panels/` and
-  `dialogs/`.
+- `src/components/`: shell (`TopBar`, `CommandPalette`), `rail/`, `chat/`,
+  `panel/` (side panel and launcher), `panels/`, `settings/` and `dialogs/`.
+- `src/pages/`: `SettingsPage` and `FirstRun`.
+- `src/hooks/`: shortcuts, notifications, rail status and work polling.

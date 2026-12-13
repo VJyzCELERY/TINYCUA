@@ -27,6 +27,7 @@
   --font-sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-script: "Courier Prime", "Courier New", Courier, monospace;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "DM Serif Display", Georgia, serif;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
@@ -165,4 +166,13 @@
 }
 .hljs-deletion {
   @apply text-danger;
+}
+
+/* Goal revision band (style.md §2.4): tint in light mode; 4 px colour edge over an 18% tint in dark mode. */
+.goal-band {
+  background: var(--rev);
+}
+.dark .goal-band {
+  background: var(--rev-dark);
+  border-left: 4px solid var(--rev);
 }

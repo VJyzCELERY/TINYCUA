@@ -14,6 +14,9 @@ import {
 import { AgentIdLabel } from '../AgentRef'
 import { ContextBar } from '../ContextBar'
 import { PathLabel } from '../PathLabel'
+import { agentStatusLabel, resumeTarget } from '../../state/workers'
+import { shortId } from '../../state/agentIds'
+import { SpeedReadout } from '../SpeedReadout'
 import { groupLabel } from '../statusGroups'
 import { StatusMark } from '../StatusMark'
 
@@ -29,6 +32,8 @@ interface Props {
   /** Show only agents of this call-strip status group, as a flat list. */
   filter?: StatusGroup | null
   onClearFilter?: () => void
+  /** Task titles by id, for the current-task column. */
+  taskTitles?: Record<number, string>
 }
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
@@ -38,23 +43,30 @@ function flatten(nodes: AgentNode[], depth = 0): { agent: AgentSummary; depth: n
 }
 
 /** Agent call sheet: one row per agent with status, context use and pause/resume/cancel. */
-export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, maxContext, filter = null, onClearFilter }: Props) {
+export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, maxContext, filter = null, onClearFilter, taskTitles = {} }: Props) {
   const [error, setError] = useState<string | null>(null)
   const [resuming, setResuming] = useState<string | null>(null)
   const [message, setMessage] = useState('')
   const agents = state.agentOrder.map((id) => state.agents[id])
+  const mainBusy = isActive(state.mainId ? state.agents[state.mainId]?.status : undefined)
   const rows = filter
     ? agents.filter((agent) => statusGroup(agent) === filter).map((agent) => ({ agent, depth: 0 }))
     : flatten(agentTree(agents))
 
   function control(agent: AgentSummary, action: 'pause' | 'resume' | 'cancel', text?: string) {
     setError(null)
-    api.controlAgent(agent.id, action, text).then(
+    const target = action === 'resume' ? resumeTarget(agent).id : agent.id
+    api.controlAgent(target, action, text).then(
       (row) => {
         dispatch({ type: 'agents', agents: [row] })
         if (action === 'resume') setResuming(null)
+        if (action === 'resume' && text) dispatch({ type: 'steer-sent', agentId: target, text })
       },
-      (e: unknown) => setError(errorMessage(e)),
+      (e: unknown) => {
+        const via = resumeTarget(agent)
+        const hint = action === 'resume' && !via.viaWorker && agent.worker_id && agent.role !== 'information_digester'
+        setError(hint ? `${errorMessage(e)} Try resuming its worker ${shortId(agent.worker_id!)}.` : errorMessage(e))
+      },
     )
   }
 
@@ -73,7 +85,11 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
     const canResume = agent.hold || agent.status === 'paused' || agent.status === 'interrupted'
     return (
       <div className="absolute top-1/2 right-2 flex -translate-y-1/2 gap-1 rounded-lg border border-rule bg-sheet p-0.5 opacity-0 shadow-sm transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100 pointer-coarse:opacity-100">
-        {canResume ? (
+        {canResume && resumeTarget(agent).viaWorker ? (
+          <button className="btn btn-xs" onClick={() => control(agent, 'resume')} aria-label={`Resume worker ${shortId(agent.worker_id!)}`}>
+            Resume worker {shortId(agent.worker_id!)}
+          </button>
+        ) : canResume ? (
           <button className="btn btn-xs" onClick={() => openResume(agent)} aria-label={`Resume ${agent.role}`} aria-expanded={resuming === agent.id}>
             Resume
           </button>
@@ -93,7 +109,7 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
     const fieldId = `resume-${agent.id}`
     return (
       <tr key={`${agent.id}-resume`}>
-        <td colSpan={4} className="border-b border-rule px-2 pb-2">
+        <td colSpan={5} className="border-b border-rule px-2 pb-2">
           <form
             className="flex items-center gap-2"
             onSubmit={(e) => submitResume(e, agent)}
@@ -147,11 +163,21 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
           </div>
         </td>
         <td className="py-1.5 pr-2 whitespace-nowrap">
-          <StatusMark status={agent.status} hold={agent.hold} />
+          <StatusMark status={agent.status} hold={agent.hold} label={agentStatusLabel(agent, mainBusy)} />
           {agent.hold && agent.status !== 'paused' && <span className="ml-1.5 text-xs text-warn">held</span>}
         </td>
         <td className="py-1.5 pr-2">
-          <ContextBar used={state.contextUse[agent.id]} window={maxContext} />
+          <ContextBar used={agent.context_tokens ?? state.contextUse[agent.id]} window={agent.max_context ?? maxContext} />
+          <SpeedReadout calls={state.calls[agent.id]} />
+        </td>
+        <td className="max-w-0 truncate py-1.5 pr-2 text-xs" title={agent.task_id != null ? taskTitles[agent.task_id] : undefined}>
+          {agent.task_id != null ? (
+            <>
+              <span className="text-muted">#{agent.task_id}</span> {taskTitles[agent.task_id] ?? ''}
+            </>
+          ) : (
+            <span className="text-muted">—</span>
+          )}
         </td>
         <td className="relative w-px p-0">{actions(agent)}</td>
       </tr>,
@@ -179,13 +205,21 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
         </p>
       )}
       {rows.length === 0 ? (
-        <p className="p-3 text-muted">{filter ? 'No agents with this status.' : 'No agents yet.'}</p>
+        filter ? (
+          <p className="p-3 text-muted">No agents with this status.</p>
+        ) : (
+          <div className="p-3">
+            <p>No agents yet.</p>
+            <p className="text-xs text-muted">The main agent appears with your first message. It starts workers for bigger jobs, and each worker starts its own helpers.</p>
+          </div>
+        )
       ) : (
         <table className="w-full table-fixed border-collapse">
           <colgroup>
             <col />
             <col className="w-24" />
             <col className="w-32" />
+            <col className="w-28" />
             <col className="w-px" />
           </colgroup>
           <thead className="sticky top-0 z-10 bg-sheet text-left text-xs text-muted">
@@ -198,6 +232,9 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
               </th>
               <th scope="col" className="py-1.5 pr-2 font-semibold">
                 Context
+              </th>
+              <th scope="col" className="py-1.5 pr-2 font-semibold">
+                Task
               </th>
               <th scope="col" className="p-0">
                 <span className="sr-only">Actions</span>

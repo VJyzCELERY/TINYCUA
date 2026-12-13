@@ -218,6 +218,8 @@ describe('other events', () => {
     expect(state.usage.w1).toEqual({ input: 15, output: 3, total: 18 })
     expect(state.frames).toEqual({ a1: 'f9', a2: 'f8' })
     expect(state.frameAgent).toBe('a1')
+    expect(state.frameHistory.a1.map((f) => f.id)).toEqual(['f7', 'f9'])
+    expect(state.frameHistory.a2).toEqual([{ id: 'f8', at: 0, seq: expect.any(Number) }])
   })
 
   test('context use is the latest input token count per agent', () => {
@@ -292,5 +294,55 @@ describe('status groups', () => {
     const agents = statuses.map((status, i) => ({ ...agent(`a${i}`, 'task_executor'), status }) as AgentSummary)
     agents.push({ ...agent('h1', 'information_digester'), status: 'paused', hold: true })
     expect(statusCounts(agents)).toEqual({ need: 1, running: 2, paused: 2, done: 1, stopped: 3 })
+  })
+})
+
+describe('steering messages', () => {
+  test('a sent steer turns delivered on the matching run.steered event', () => {
+    let state = sessionReducer(initialSessionState(), { type: 'steer-sent', agentId: 'e1', text: 'use port 80' })
+    state = sessionReducer(state, { type: 'steer-sent', agentId: 'e2', text: 'stop' })
+    expect(state.steers.map((s) => s.status)).toEqual(['sent', 'sent'])
+    state = apply([ev('run.steered', { content: 'User says: use port 80' }, 'e1')], state)
+    expect(state.steers.map((s) => s.status)).toEqual(['delivered', 'sent'])
+  })
+})
+
+describe('stream gaps', () => {
+  test('a reconnect marks agents with live output until their messages sync', () => {
+    let state = apply([ev('llm.delta', { delta: 'hel' }, 'm1', null)])
+    state = sessionReducer(state, { type: 'reconnected' })
+    expect(state.gaps).toEqual({ m1: true })
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
+    expect(state.gaps).toEqual({})
+  })
+
+  test('a reconnect with nothing streaming marks nothing', () => {
+    expect(sessionReducer(initialSessionState(), { type: 'reconnected' }).gaps).toEqual({})
+  })
+})
+
+describe('calls', () => {
+  test('records each LLM call with tokens and the speed watched live', () => {
+    const at = (type: string, payload: Record<string, unknown>, t: number, seq: number | null) => ({
+      ...ev(type, payload, 'a1', seq),
+      created_at: t,
+    })
+    const state = apply([
+      at('llm.usage', { input_tokens: 100, output_tokens: 20 }, 5, nextSeq++),
+      at('llm.delta', { delta: 'x' }, 10, null),
+      at('llm.delta', { delta: 'y' }, 10.5, null),
+      at('llm.usage', { input_tokens: 150, output_tokens: 50 }, 12, nextSeq++),
+    ])
+    expect(state.calls.a1).toEqual([
+      { input: 100, output: 20, tps: null, at: 5 },
+      { input: 150, output: 50, tps: 25, at: 12 },
+    ])
+  })
+})
+
+describe('worker reports', () => {
+  test('remembers the latest worker.finished for report-turn labels', () => {
+    const state = apply([ev('worker.finished', { worker_id: 'w1', status: 'done', summary: 'ok' }, 'w1')])
+    expect(state.lastReport).toEqual({ workerId: 'w1', status: 'done', summary: 'ok' })
   })
 })

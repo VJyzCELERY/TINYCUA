@@ -17,7 +17,15 @@ export interface WorkerReport {
 export type ChatItem =
   | { kind: 'user'; seq: number; text: string }
   | { kind: 'report'; seq: number; report: WorkerReport }
-  | { kind: 'assistant'; seq: number; text: string; reasoning: string; tools: ToolItem[] }
+  | {
+      kind: 'assistant'
+      seq: number
+      text: string
+      reasoning: string
+      tools: ToolItem[]
+      /** Set when this reply belongs to a main turn started by a worker report (FR-045). */
+      reportOn?: WorkerReport
+    }
 
 const REPORT = /^\[worker (\S+) finished: (\w+)\]\n?([\s\S]*)$/
 
@@ -60,10 +68,12 @@ export function buildChat(messages: TraceMessage[]): ChatItem[] {
     if (id) results.set(id, textOf(m.content))
   }
   const items: ChatItem[] = []
+  let reportOn: WorkerReport | undefined
   for (const m of messages) {
     const text = textOf(m.content)
     if (m.role === 'user') {
       const report = parseWorkerReport(text)
+      reportOn = report ?? undefined
       items.push(report ? { kind: 'report', seq: m.seq, report } : { kind: 'user', seq: m.seq, text })
     } else if (m.role === 'assistant') {
       const tools = (m.tool_calls ?? []).map((call) => ({
@@ -72,8 +82,16 @@ export function buildChat(messages: TraceMessage[]): ChatItem[] {
         arguments: parseArgs(call.function.arguments),
         ...(results.has(call.id) ? { result: results.get(call.id) } : {}),
       }))
-      items.push({ kind: 'assistant', seq: m.seq, text, reasoning: m.reasoning_content ?? '', tools })
+      items.push({ kind: 'assistant', seq: m.seq, text, reasoning: m.reasoning_content ?? '', tools, ...(reportOn ? { reportOn } : {}) })
     }
   }
   return items
+}
+
+/** Characters the live `tool.finished` payload keeps of a result. */
+export const LIVE_RESULT_CUT = 4000
+
+/** True when a live tool result reached the payload cut and may be incomplete (FR-055). */
+export function isCut(result: string | undefined): boolean {
+  return result !== undefined && result.length >= LIVE_RESULT_CUT
 }

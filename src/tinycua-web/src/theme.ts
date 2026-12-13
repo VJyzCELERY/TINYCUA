@@ -17,11 +17,10 @@ export function useTheme() {
     document.documentElement.classList.toggle('dark', theme === 'dark')
   }, [theme])
 
-  function toggle() {
-    const next = theme === 'dark' ? 'light' : 'dark'
+  function choose(next: Theme) {
     localStorage.setItem(KEY, next)
     setTheme(next)
   }
 
-  return { theme, toggle }
+  return { theme, setTheme: choose }
 }

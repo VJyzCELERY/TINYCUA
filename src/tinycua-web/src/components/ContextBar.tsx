@@ -1,5 +1,5 @@
 /** Token count as "27.5k", or the plain number under 1,000. */
-function formatTokens(n: number): string {
+export function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k` : String(n)
 }
 

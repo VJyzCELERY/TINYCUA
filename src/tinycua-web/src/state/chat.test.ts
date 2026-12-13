@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { buildChat, isDiff, parseWorkerReport, textOf } from './chat'
+import { buildChat, isCut, isDiff, parseWorkerReport, textOf } from './chat'
 import type { TraceMessage } from '../api/types'
 
 describe('worker reports', () => {
@@ -54,4 +54,24 @@ test('attaches stored tool_result rows (role tool_result, call_id) to their call
   expect(items).toHaveLength(1)
   const assistant = items[0]
   expect(assistant.kind === 'assistant' && assistant.tools[0].result).toBe('started worker w1')
+})
+
+test('labels assistant turns after a worker report with that report', () => {
+  // Condition: a report turn, then a user turn.
+  // Expected: only the reply between the report and the next user message is a report turn.
+  const items = buildChat([
+    { seq: 1, role: 'user', content: '[worker w1 finished: done]\nok' },
+    { seq: 2, role: 'assistant', content: 'Worker w1 is done' },
+    { seq: 3, role: 'user', content: 'thanks' },
+    { seq: 4, role: 'assistant', content: 'welcome' },
+  ])
+  const [, reply, , answer] = items
+  expect(reply.kind === 'assistant' && reply.reportOn).toEqual({ workerId: 'w1', status: 'done', summary: 'ok' })
+  expect(answer.kind === 'assistant' && answer.reportOn).toBeUndefined()
+})
+
+test('isCut flags results at the live payload cut', () => {
+  expect(isCut('x'.repeat(4000))).toBe(true)
+  expect(isCut('x'.repeat(3999))).toBe(false)
+  expect(isCut(undefined)).toBe(false)
 })

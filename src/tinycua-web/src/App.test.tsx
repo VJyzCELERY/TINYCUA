@@ -1,17 +1,85 @@
-import { render, screen } from '@testing-library/react'
-import { afterEach, expect, test, vi } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import App from './App'
 
+const SESSION = { id: 's1', title: 'Fix bug', workdir: '/w', model_profile_id: 'p1', approval_mode: 'ask', created_at: 0, updated_at: 0 }
+const PROFILE = { id: 'p1', name: 'Local', base_url: 'http://x/v1', model: 'qwen', max_context: 32000, has_api_key: false }
+
+function serve(routes: Record<string, unknown>) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string) => Promise.resolve(Response.json(url in routes ? routes[url] : []))),
+  )
+}
+
+beforeEach(() => {
+  window.location.hash = ''
+  localStorage.clear()
+})
 afterEach(() => vi.unstubAllGlobals())
 
-test('renders the shell with sessions from the API', async () => {
-  vi.stubGlobal('fetch', vi.fn((url: string) =>
-    Promise.resolve(Response.json(url === '/api/sessions'
-      ? [{ id: 's1', title: 'Fix bug', workdir: '/w', model_profile_id: null, approval_mode: 'ask', created_at: 0, updated_at: 0 }]
-      : [])),
-  ))
+test('without a model profile it shows the first-run page', async () => {
+  // Condition: the server has no model profiles.
+  // Expected: the welcome page explains profiles instead of the empty workspace.
+  serve({ '/api/sessions': [], '/api/model-profiles': [] })
   render(<App />)
-  expect(screen.getByRole('heading', { name: 'TinyCUA' })).toBeInTheDocument()
-  expect(await screen.findByRole('button', { name: 'Fix bug' })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: '+ New session' })).toBeInTheDocument()
+  expect(await screen.findByRole('heading', { name: 'Welcome to TinyCUA' })).toBeInTheDocument()
+})
+
+test('lists sessions in the rail and opens one from its route', async () => {
+  // Condition: one session and one profile; the URL names the session.
+  // Expected: the rail lists it as current, the workspace shows the model and the side panel.
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  window.location.hash = '#/s/s1'
+  render(<App />)
+  expect(await screen.findByRole('button', { name: 'Fix bug' })).toHaveAttribute('aria-current', 'page')
+  expect(await screen.findByText('Local')).toBeInTheDocument()
+  expect(screen.getByRole('complementary', { name: 'Side panel' })).toBeInTheDocument()
+  expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
+})
+
+test('the settings route shows the settings page and Back returns', async () => {
+  // Condition: the URL is #/settings/display.
+  // Expected: the Settings page opens on Display; Back leaves the settings route.
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  window.location.hash = '#/settings/display'
+  render(<App />)
+  expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: /Back/ }))
+  expect(window.location.hash).not.toMatch(/settings/)
+})
+
+test('? opens the shortcut sheet and Cmd+K the command palette', async () => {
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  render(<App />)
+  await screen.findByRole('button', { name: 'Fix bug' })
+  fireEvent.keyDown(document.body, { key: '?' })
+  expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeInTheDocument()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  fireEvent.keyDown(document.body, { key: 'k', metaKey: true })
+  expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+})
+
+test('after saving the first profile the first-run page stays to offer Start', async () => {
+  // Condition: no profiles; the user saves one.
+  // Expected: the page confirms the save and offers to start a session instead of leaving.
+  let profiles: unknown[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init?: RequestInit) => {
+      if (url === '/api/model-profiles' && init?.method === 'POST') {
+        profiles = [PROFILE]
+        return Promise.resolve(Response.json(PROFILE))
+      }
+      if (url === '/api/model-profiles') return Promise.resolve(Response.json(profiles))
+      return Promise.resolve(Response.json([]))
+    }),
+  )
+  render(<App />)
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Name' }), { target: { value: 'Local' } })
+  fireEvent.change(screen.getByRole('combobox', { name: /^Model/ }), { target: { value: 'qwen' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save profile' }))
+  expect(await screen.findByText(/Profile "Local" saved/)).toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'Welcome to TinyCUA' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Start a session' })).toBeInTheDocument()
 })

@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from 'react'
-import type { ModelProfile, Session, SessionInput } from '../api/types'
+import type { Session } from '../api/types'
 import type { StreamStatus } from '../api/useEventStream'
 import type { StatusGroup } from '../state/session'
+import { shortId } from '../state/agentIds'
 import { PathLabel } from './PathLabel'
 import { STATUS_GROUPS } from './statusGroups'
 import { StatusMark } from './StatusMark'
@@ -16,14 +17,20 @@ export interface StripCounts {
 
 interface Props {
   session: Session | null
-  profiles: ModelProfile[]
   stream: StreamStatus | null
-  theme: 'light' | 'dark'
-  onToggleTheme: () => void
   onToggleSidebar: () => void
   onTogglePanel: () => void
-  onUpdate: (patch: SessionInput) => void
+  /** Open the session settings (the mode label leads there). */
+  onOpenSettings: () => void
   strip?: StripCounts
+  /** Session model profile name; null when the session has none. */
+  modelName?: string | null
+  onFixModel?: () => void
+  /** Interrupted worker ids (FR-047). */
+  interrupted?: string[]
+  onResumeInterrupted?: () => void
+  onShowAgent?: (id: string) => void
+  panelOpen?: boolean
 }
 
 function subscribeOnline(onChange: () => void) {
@@ -82,61 +89,83 @@ function Counts({ counts, filter, onCount }: StripCounts) {
   )
 }
 
-/** Call strip: session, agent counts by status, connection state and view toggles. */
-export function TopBar(props: Props) {
-  const { session, profiles, stream, strip } = props
+function Interrupted({ ids, onResume, onShow }: { ids: string[]; onResume?: () => void; onShow?: (id: string) => void }) {
   return (
-    <header className="flex min-h-13 items-center gap-3 border-b border-rule bg-sheet px-3 py-1.5">
+    <div role="group" aria-label="Interrupted workers" className="flex shrink-0 items-center gap-1.5 rounded-lg border border-warn px-2 py-0.5 text-xs text-warn">
+      <StatusMark status="interrupted" hideLabel />
+      <span className="font-semibold">
+        {ids.length} {ids.length === 1 ? 'worker' : 'workers'} interrupted
+      </span>
+      {ids.map((id) => (
+        <button key={id} className="font-mono underline" onClick={() => onShow?.(id)} title={id}>
+          W·{shortId(id)}
+        </button>
+      ))}
+      <button className="btn btn-xs" onClick={onResume}>
+        Resume all
+      </button>
+    </div>
+  )
+}
+
+/** Call strip: session, model and mode labels, agent counts, connection state and view toggles. */
+export function TopBar(props: Props) {
+  const { session, stream, strip, modelName, interrupted = [], panelOpen = true } = props
+  const need = strip?.counts.need ?? 0
+  const yolo = session?.approval_mode === 'yolo'
+  return (
+    <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rule bg-sheet px-3 py-1.5">
       <button className="btn btn-ghost btn-xs" onClick={props.onToggleSidebar} aria-label="Toggle sidebar">
         ☰
       </button>
       <div className="min-w-0 flex-1">
-        <h1 className="truncate font-semibold">{session ? session.title || 'Untitled' : 'TinyCUA'}</h1>
+        <h1 className="truncate text-base font-semibold">{session ? session.title || 'Untitled' : 'TinyCUA'}</h1>
         {session && <PathLabel label="workdir" path={session.workdir} className="max-w-xl" />}
       </div>
+      {session && modelName !== undefined && (
+        modelName === null ? (
+          <button className="btn btn-xs border-warn text-warn" onClick={props.onFixModel} aria-label="No model profile. Choose one">
+            No model profile
+          </button>
+        ) : (
+          <span className="max-w-48 shrink-0 truncate text-xs text-muted" title="Model profile (change it in the message box)">
+            {modelName}
+          </span>
+        )
+      )}
+      {session &&
+        (yolo ? (
+          <button
+            className="btn btn-xs border-warn text-warn hover:bg-warn/10"
+            onClick={props.onOpenSettings}
+            aria-label="YOLO: tools run without asking. Open settings"
+            title="Approval mode is YOLO. Change it in the session settings."
+          >
+            YOLO: tools run without asking
+          </button>
+        ) : (
+          <button className="btn btn-ghost btn-xs font-normal text-muted" onClick={props.onOpenSettings} aria-label="Approval mode: Ask. Open session settings">
+            Ask
+          </button>
+        ))}
       {session && strip && <Counts {...strip} />}
+      {interrupted.length > 0 && <Interrupted ids={interrupted} onResume={props.onResumeInterrupted} onShow={props.onShowAgent} />}
       {stream && <Connection stream={stream} />}
       {session && (
-        <>
-          <label className="sr-only" htmlFor="profile-picker">
-            Model profile
-          </label>
-          <select
-            id="profile-picker"
-            className="input w-auto py-1"
-            value={session.model_profile_id ?? ''}
-            onChange={(e) => props.onUpdate({ model_profile_id: e.target.value || null })}
-          >
-            <option value="">No model</option>
-            {profiles.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <div className="flex shrink-0 items-center gap-2">
-            <div role="group" aria-label="Approval mode" className="flex overflow-hidden rounded-lg border border-edge text-xs">
-              {(['ask', 'yolo'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  aria-pressed={session.approval_mode === mode}
-                  className={`px-2 py-1 uppercase ${session.approval_mode === mode ? (mode === 'yolo' ? 'bg-danger text-sheet' : 'bg-ink text-sheet') : ''}`}
-                  onClick={() => props.onUpdate({ approval_mode: mode })}
-                >
-                  {mode}
-                </button>
-              ))}
-            </div>
-            {session.approval_mode === 'yolo' && <span className="text-xs font-semibold text-danger">Tools run without asking</span>}
-          </div>
-          <button className="btn btn-ghost btn-xs" onClick={props.onTogglePanel} aria-label="Toggle side panel">
-            ▥
-          </button>
-        </>
+        <button
+          className="relative grid size-8 place-items-center rounded-full bg-ground text-ink hover:bg-action-soft"
+          onClick={props.onTogglePanel}
+          aria-label={panelOpen ? 'Hide side panel' : need > 0 ? `Show side panel (${need} need you)` : 'Show side panel'}
+          aria-pressed={panelOpen}
+        >
+          ▯
+          {!panelOpen && need > 0 && (
+            <span aria-hidden className="absolute -top-1 -right-1 rounded-full bg-action px-1 text-[10px] font-semibold text-on-action">
+              {need}
+            </span>
+          )}
+        </button>
       )}
-      <button className="btn btn-ghost btn-xs" onClick={props.onToggleTheme} aria-label={`Switch to ${props.theme === 'dark' ? 'light' : 'dark'} theme`}>
-        {props.theme === 'dark' ? '☀' : '☾'}
-      </button>
     </header>
   )
 }

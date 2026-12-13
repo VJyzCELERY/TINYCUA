@@ -22,6 +22,19 @@ export interface Settings {
   max_iterations: number
   /** Review fix rounds per task; 0 = no limit. */
   max_fix_rounds: number
+  /** Approval mode new sessions start in. */
+  default_approval_mode: ApprovalMode
+}
+
+/** Visible sub-folders of a folder on the server, for the folder picker. */
+export interface FolderListing {
+  path: string
+  /** Null at the filesystem root. */
+  parent: string | null
+  writable: boolean
+  folders: { name: string; path: string }[]
+  /** More sub-folders exist than were listed. */
+  truncated: boolean
 }
 
 export interface ModelProfile {
@@ -77,6 +90,11 @@ export interface AgentSummary {
   sandbox_dir: string | null
   /** Task whose execute_task delegation chain the agent belongs to. */
   task_id?: number | null
+  /** Backend addition (BE-FR-009): prompt size of the agent's latest LLM call. */
+  context_tokens?: number | null
+  context_tokens_estimated?: boolean
+  /** Backend addition (BE-FR-010): window the agent runs against. */
+  max_context?: number | null
 }
 
 export interface ToolCall {
@@ -165,4 +183,46 @@ export interface WorkerWork {
   goal_summary: string | null
   tasks: WorkTask[]
   facts: WorkFact[]
+  /** Backend addition (BE-FR-001): every goal version, ascending. */
+  goal_versions?: GoalVersionEntry[]
+}
+
+export interface GoalVersionEntry {
+  version: number
+  goal: string
+  goal_summary: string
+  created_at: number
+}
+
+/** Backend addition (BE-FR-004): one captured frame. */
+export interface FrameEntry {
+  frame_id: string
+  agent_run_id: string
+  width: number | null
+  height: number | null
+  created_at: number
+  event_seq: number
+  message_seq: number | null
+  available: boolean
+}
+
+/** Backend addition (BE-FR-014): a stored attachment. */
+export interface Attachment {
+  path: string
+  name: string
+  size: number
+  content_type: string
+  is_image: boolean
+}
+
+/** Backend addition (BE-FR-030): one connection check. */
+export interface ProfileCheck {
+  ok: boolean | null
+  latency_ms: number | null
+  error: { code: string; message: string } | null
+}
+
+export interface ProfileTestResult {
+  chat: ProfileCheck
+  tool_call: ProfileCheck
 }
