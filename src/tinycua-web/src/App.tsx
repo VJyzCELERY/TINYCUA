@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useState, useSyncExternalStore } from 'react'
 import { api, errorMessage } from './api/client'
-import type { ModelProfile, Session, SessionInput, StreamEvent } from './api/types'
+import type { ApprovalMode, ModelProfile, Session, SessionInput, StreamEvent } from './api/types'
 import type { StreamStatus } from './api/useEventStream'
 import { focusNextApproval } from './approvalJump'
 import { AgentLinks } from './components/AgentRef'
@@ -334,6 +334,11 @@ export default function App() {
   const select = useCallback((id: string) => go(`/s/${encodeURIComponent(id)}`), [])
   const closeDialog = useCallback(() => setDialog(null), [])
 
+  // The approval mode is global: the backend applies it to every session (FR-052).
+  const applyApprovalMode = useCallback((mode: ApprovalMode) => {
+    setSessions((rows) => rows.map((r) => ({ ...r, approval_mode: mode })))
+  }, [])
+
   const update = useCallback(
     async (patch: SessionInput) => {
       if (!session) return
@@ -413,6 +418,7 @@ export default function App() {
         onProfilesChanged={loadProfiles}
         session={session}
         onUpdateSession={update}
+        onApprovalModeChange={applyApprovalMode}
         theme={theme}
         onThemeChange={(t: Theme) => setTheme(t)}
       />
@@ -501,6 +507,7 @@ export default function App() {
           onClose={closeDialog}
           session={session}
           onUpdateSession={update}
+          onApprovalModeChange={applyApprovalMode}
           profiles={profiles}
           pending={openPending}
         />

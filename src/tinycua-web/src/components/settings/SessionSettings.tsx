@@ -9,13 +9,13 @@ const MODES: { value: ApprovalMode; label: string; hint: string }[] = [
 
 export const DEFAULT_PROFILE_KEY = 'tinycua-default-profile'
 
-/** YOLO confirmation for the open session (FR-052). */
+/** YOLO confirmation for the global approval mode (FR-052). */
 export function yoloConfirmText(pending: number): string {
   const waiting =
     pending > 0
       ? ` ${pending} pending ${pending === 1 ? 'approval stays' : 'approvals stay'} pending and still ${pending === 1 ? 'needs' : 'need'} your decision.`
       : ''
-  return `Switch this session to YOLO? New gated tool calls from all agents, including running ones, will run without asking.${waiting}`
+  return `Switch all sessions to YOLO? New gated tool calls from every agent, including running ones, will run without asking.${waiting}`
 }
 
 function ModeChoice({ label, name, value, onChange }: { label: string; name: string; value: ApprovalMode | undefined; onChange: (v: ApprovalMode) => void }) {
@@ -40,10 +40,12 @@ interface Props {
   profiles: ModelProfile[]
   /** Pending approvals in the open session, for the YOLO confirmation. */
   pending?: number
+  /** Called after the global approval mode is saved, so the app can mirror it on every session. */
+  onApprovalModeChange?: (mode: ApprovalMode) => void
 }
 
-/** The open session's title and approval mode, its workdir, and new-session defaults (FR-020). */
-export function SessionSettings({ session, onUpdateSession, profiles, pending = 0 }: Props) {
+/** The open session's title and workdir, the global approval mode, and new-session defaults (FR-020). */
+export function SessionSettings({ session, onUpdateSession, profiles, pending = 0, onApprovalModeChange }: Props) {
   const [settings, setSettings] = useState<Settings | null>(null)
   const [title, setTitle] = useState(session?.title ?? '')
   const [status, setStatus] = useState<string | null>(null)
@@ -54,25 +56,15 @@ export function SessionSettings({ session, onUpdateSession, profiles, pending = 
     api.getSettings().then(setSettings, (e: unknown) => setError(errorMessage(e)))
   }, [])
 
-  async function setSessionMode(mode: ApprovalMode) {
+  async function saveApprovalMode(mode: ApprovalMode) {
     if (mode === 'yolo' && !window.confirm(yoloConfirmText(pending))) return
-    setError(null)
-    try {
-      await onUpdateSession({ approval_mode: mode })
-      setStatus(mode === 'ask' ? 'Ask applies from the next gated call.' : 'YOLO is on for this session.')
-    } catch (e) {
-      setError(errorMessage(e))
-    }
-  }
-
-  async function saveDefaultMode(mode: ApprovalMode) {
-    if (mode === 'yolo' && !window.confirm('Switch new sessions to YOLO? Their tool calls will run without asking.')) return
     setError(null)
     setStatus(null)
     try {
       const stored = await api.putSettings({ default_approval_mode: mode })
       setSettings((s) => (s ? { ...s, default_approval_mode: stored.default_approval_mode } : stored))
-      setStatus('Saved')
+      onApprovalModeChange?.(stored.default_approval_mode)
+      setStatus(mode === 'ask' ? 'Ask applies to every session from its next gated call.' : 'YOLO is on for every session.')
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -103,7 +95,6 @@ export function SessionSettings({ session, onUpdateSession, profiles, pending = 
             <span className="label">Title</span>
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} onBlur={saveTitle} onKeyDown={(e) => e.key === 'Enter' && saveTitle()} />
           </label>
-          <ModeChoice label="This session" name="session-mode" value={session.approval_mode} onChange={setSessionMode} />
           <div className="text-sm">
             <span className="label block">Working directory</span>
             <code className="font-mono text-xs break-all">{session.workdir}</code>
@@ -111,9 +102,12 @@ export function SessionSettings({ session, onUpdateSession, profiles, pending = 
           </div>
         </section>
       )}
+      <section aria-label="Approval mode" className="space-y-1.5">
+        {settings && <ModeChoice label="Approval mode" name="approval-mode" value={settings.default_approval_mode} onChange={saveApprovalMode} />}
+        <p className="text-xs text-muted">Applies to every session, new and existing.</p>
+      </section>
       <section aria-label="New session defaults" className="space-y-3">
         <h3 className="font-semibold">New session defaults</h3>
-        {settings && <ModeChoice label="Default for new sessions" name="default-mode" value={settings.default_approval_mode} onChange={saveDefaultMode} />}
         <label className="block space-y-1 text-sm">
           <span className="label">Default model profile</span>
           <select className="input" value={defaultProfile} onChange={(e) => chooseDefaultProfile(e.target.value)}>

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorMessage } from '../api/client'
-import type { ModelProfile, Session, SessionInput, Settings } from '../api/types'
+import type { ApprovalMode, ModelProfile, Session, SessionInput, Settings } from '../api/types'
 import { Field } from '../components/dialogs/Dialog'
 import { ProfileForm } from '../components/dialogs/ProfileForm'
 import { ProfileTest } from '../components/settings/ProfileTest'
@@ -49,6 +49,7 @@ interface Props {
   session: Session | null
   onUpdateSession: (patch: SessionInput) => Promise<void> | void
   pending?: number
+  onApprovalModeChange?: (mode: ApprovalMode) => void
   theme: Theme
   onThemeChange: (theme: Theme) => void
 }
@@ -249,7 +250,7 @@ export function SettingsPage(props: Props) {
   let body: ReactNode
   switch (section) {
     case 'session':
-      body = <SessionSettings session={props.session} onUpdateSession={props.onUpdateSession} profiles={props.profiles} pending={props.pending} />
+      body = <SessionSettings session={props.session} onUpdateSession={props.onUpdateSession} profiles={props.profiles} pending={props.pending} onApprovalModeChange={props.onApprovalModeChange} />
       break
     case 'profiles':
       body = <ProfilesSection profiles={props.profiles} sessions={props.sessions} onChanged={props.onProfilesChanged} />

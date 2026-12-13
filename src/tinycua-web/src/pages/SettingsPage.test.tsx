@@ -73,36 +73,35 @@ test('limits state when they apply and save with the same wording', async () => 
   expect(await screen.findByRole('status')).toHaveTextContent('the iteration limit applies to agent runs started from now')
 })
 
-test('saves the default approval mode for new sessions at once after a YOLO confirm', async () => {
+test('one approval mode applies to every session, with no per-session copy', async () => {
   const put = vi.spyOn(api, 'putSettings').mockImplementation((s) => Promise.resolve({ ...settings, ...s }))
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-  page('session')
-  const group = await screen.findByRole('radiogroup', { name: 'Default for new sessions' })
-  expect(screen.queryByRole('radiogroup', { name: 'This session' })).toBeNull()
+  const props = page('session', { session, pending: 2, onApprovalModeChange: vi.fn() })
+  const group = await screen.findByRole('radiogroup', { name: 'Approval mode' })
+  expect(screen.getAllByRole('radiogroup')).toHaveLength(1)
+  expect(screen.getByText(/Applies to every session, new and existing/)).toBeInTheDocument()
   fireEvent.click(within(group).getByRole('radio', { name: /YOLO/ }))
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/new sessions to YOLO/))
+  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/all sessions to YOLO.*2 pending approvals stay pending/))
   await waitFor(() => expect(put).toHaveBeenCalledWith({ default_approval_mode: 'yolo' }))
+  await waitFor(() => expect(props.onApprovalModeChange).toHaveBeenCalledWith('yolo'))
+  expect(props.onUpdateSession).not.toHaveBeenCalled()
+  expect(within(group).getByRole('radio', { name: /YOLO/ })).toBeChecked()
 })
 
-test('switching the open session to YOLO says how many approvals stay pending', async () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
-  const props = page('session', { session, pending: 2 })
-  const group = await screen.findByRole('radiogroup', { name: 'This session' })
-  fireEvent.click(within(group).getByRole('radio', { name: /YOLO/ }))
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining('2 pending approvals stay pending'))
-  await waitFor(() => expect(props.onUpdateSession).toHaveBeenCalledWith({ approval_mode: 'yolo' }))
-  expect(screen.getByText('/w')).toBeInTheDocument()
+test('the approval mode is shown without an open session', async () => {
+  page('session')
+  const group = await screen.findByRole('radiogroup', { name: 'Approval mode' })
+  expect(within(group).getByRole('radio', { name: /Ask/ })).toBeChecked()
 })
 
 test('declining the YOLO confirmation keeps Ask', async () => {
   vi.spyOn(window, 'confirm').mockReturnValue(false)
   const put = vi.spyOn(api, 'putSettings')
-  const props = page('session', { session })
-  const current = await screen.findByRole('radiogroup', { name: 'This session' })
-  fireEvent.click(within(current).getByRole('radio', { name: /YOLO/ }))
-  expect(props.onUpdateSession).not.toHaveBeenCalled()
+  page('session', { session })
+  const group = await screen.findByRole('radiogroup', { name: 'Approval mode' })
+  fireEvent.click(within(group).getByRole('radio', { name: /YOLO/ }))
   expect(put).not.toHaveBeenCalled()
-  expect(within(current).getByRole('radio', { name: /Ask/ })).toBeChecked()
+  expect(within(group).getByRole('radio', { name: /Ask/ })).toBeChecked()
 })
 
 test('deleting a profile names the sessions that use it', () => {
