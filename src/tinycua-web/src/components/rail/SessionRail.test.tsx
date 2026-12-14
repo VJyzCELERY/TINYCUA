@@ -47,6 +47,15 @@ test('the Needs you filter keeps only sessions with a pending approval', () => {
   expect(localStorage.getItem('tinycua-rail-filter')).toBe('need')
 })
 
+test('the Running filter keeps only sessions with an active agent', () => {
+  rail({ status: { s1: { pending: 0, live: 1 }, s2: { pending: 0, live: 0 } } })
+  fireEvent.click(screen.getByRole('button', { name: 'Filter sessions' }))
+  fireEvent.click(screen.getByRole('menuitemradio', { name: 'Running' }))
+  expect(screen.getByText('Login bug')).toBeInTheDocument()
+  expect(screen.queryByText('Docs pass')).toBeNull()
+  expect(localStorage.getItem('tinycua-rail-filter')).toBe('live')
+})
+
 test('the session menu renames inline with R', async () => {
   const fetchMock = vi.fn(() => Promise.resolve(Response.json({ ...sessions[1], title: 'Docs v2' })))
   vi.stubGlobal('fetch', fetchMock)

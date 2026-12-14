@@ -21,7 +21,7 @@ interface Props {
 const FILTERS: { value: RailFilter; label: string }[] = [
   { value: 'all', label: 'All' },
   { value: 'need', label: 'Needs you' },
-  { value: 'live', label: 'Live' },
+  { value: 'live', label: 'Running' },
   { value: 'ended', label: 'Ended' },
 ]
 
