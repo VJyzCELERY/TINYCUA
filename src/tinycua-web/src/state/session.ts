@@ -110,6 +110,8 @@ export interface SessionState {
   callStart: Record<string, number>
   /** Latest `worker.finished` report seen. */
   lastReport: WorkerReport | null
+  /** Increments when the session is rewound (refetch agents, approvals and history). */
+  rewinds: number
 }
 
 export type SessionAction =
@@ -167,6 +169,7 @@ export function initialSessionState(): SessionState {
     calls: {},
     callStart: {},
     lastReport: null,
+    rewinds: 0,
   }
 }
 
@@ -348,6 +351,18 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
       })
     case 'approval.decided':
       return decideApproval(state, String(payload.id), String(payload.status))
+    case 'session.rewound':
+      // Later agents, output and approvals are gone: start over from REST snapshots.
+      return {
+        ...initialSessionState(),
+        lastSeq: state.lastSeq,
+        lastAt: state.lastAt,
+        mainId: state.mainId,
+        pendingUser: state.pendingUser,
+        changesVersion: state.changesVersion + 1,
+        workVersion: state.workVersion + 1,
+        rewinds: state.rewinds + 1,
+      }
     case 'screen.frame':
       if (!agentId) return state
       return {

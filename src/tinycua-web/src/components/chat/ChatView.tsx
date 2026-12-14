@@ -69,6 +69,27 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
     [sessionId, dispatch, setError],
   )
 
+  const rewind = useCallback(
+    (seq: number, text: string) => {
+      setError(null)
+      setFailure(null)
+      setInFlight(true)
+      dispatch({ type: 'send', text })
+      api
+        .rewind(sessionId, seq, text)
+        .then((result) => {
+          dispatch({ type: 'main', id: result.main_id })
+          setReload((n) => n + 1)
+        })
+        .catch((e: unknown) => {
+          dispatch({ type: 'send-failed', text })
+          setError(`Not rewound: ${errorMessage(e)}`)
+        })
+        .finally(() => setInFlight(false))
+    },
+    [sessionId, dispatch, setError],
+  )
+
   // Send queued messages one at a time, each after the previous turn ended; stop on a failure.
   useEffect(() => {
     if (busy || failure || queue.items.length === 0) return
@@ -120,6 +141,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         name="Main agent"
         liveReport={mainBusy && !inFlight ? state.lastReport : null}
         gap={state.mainId ? Boolean(state.gaps[state.mainId]) : false}
+        onRewind={disabledReason ? undefined : rewind}
       >
         {banner}
         {approvalsOpen && pending.length > 0 ? (

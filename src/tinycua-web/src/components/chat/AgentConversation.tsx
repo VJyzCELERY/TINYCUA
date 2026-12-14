@@ -23,6 +23,8 @@ interface Props {
   liveReport?: WorkerReport | null
   /** The stream reconnected mid-turn; live text may be missing (FR-054). */
   gap?: boolean
+  /** Rewind to before a user message and send text in its place (main chat only). */
+  onRewind?: (seq: number, text: string) => void
 }
 
 /** Pixels from the bottom within which the view keeps following new output. */
@@ -44,6 +46,7 @@ export function AgentConversation({
   name,
   liveReport,
   gap = false,
+  onRewind,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -64,7 +67,7 @@ export function AgentConversation({
       <div className={`space-y-4 ${className}`}>
         {empty && emptyText && <p className="pt-20 text-center text-muted">{emptyText}</p>}
         {items.map((item) => (
-          <ChatItemView key={item.seq} item={item} agentId={agentId} name={name} />
+          <ChatItemView key={item.seq} item={item} agentId={agentId} name={name} onRewind={onRewind} />
         ))}
         {pendingUser.map((text, i) => (
           <UserBubble key={`pending-${i}`} text={text} queued />

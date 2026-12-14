@@ -104,6 +104,8 @@ export const api = {
 
   sendMessage: (id: string, text: string) =>
     request<SendResult>('POST', `${session(id)}/messages`, { text }),
+  rewind: (id: string, seq: number, text: string) =>
+    request<SendResult & { restored: string[] }>('POST', `${session(id)}/rewind`, { seq, text }),
   interrupt: (id: string) => request<{ stopped: boolean }>('POST', `${session(id)}/interrupt`),
   listAgents: (id: string) => request<AgentSummary[]>('GET', `${session(id)}/agents`),
   controlAgent: (id: string, action: 'pause' | 'resume' | 'cancel', message?: string) =>

@@ -23,10 +23,12 @@ export function useSessionState(sessionId: string, onEvent?: (event: StreamEvent
     previous.current = stream
   }, [stream])
 
+  // Refetch on open and after a rewind cleared the store.
+  const rewinds = state.rewinds
   useEffect(() => {
     api.listAgents(sessionId).then((agents) => dispatch({ type: 'agents', agents }), () => {})
     api.pendingApprovals(sessionId).then((approvals) => dispatch({ type: 'approvals', approvals }), () => {})
-  }, [sessionId])
+  }, [sessionId, rewinds])
 
   return { state, dispatch, stream }
 }

@@ -16,6 +16,7 @@ export const EVENT_TYPES = [
   'worker.finished',
   'screen.frame',
   'message',
+  'session.rewound',
 ] as const
 
 export type StreamStatus = 'connecting' | 'open' | 'reconnecting'

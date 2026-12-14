@@ -346,3 +346,29 @@ describe('worker reports', () => {
     expect(state.lastReport).toEqual({ workerId: 'w1', status: 'done', summary: 'ok' })
   })
 })
+
+describe('rewind', () => {
+  test('a session.rewound event forgets later agents and output but keeps the stream position', () => {
+    // Condition: main and a worker streamed output; the user has a message pending.
+    // Expected: agents, live output and approvals are cleared, the main id,
+    // pending message and event position stay, and the rewind counter bumps.
+    let state = apply([
+      ev('agent.created', agent('m1', 'main') as unknown as Record<string, unknown>, 'm1'),
+      ev('agent.created', agent('w1', 'information_digester', 'm1') as unknown as Record<string, unknown>, 'w1'),
+      ev('llm.delta', { content: 'hello' }, 'm1'),
+      ev('approval.requested', { id: 'ap1', tool: 'bash', args: {} }, 'w1'),
+    ])
+    state = sessionReducer(state, { type: 'main', id: 'm1' })
+    state = sessionReducer(state, { type: 'send', text: 'edited' })
+    const before = state
+    state = apply([ev('session.rewound', { seq: 2 }, null)], state)
+    expect(state.agentOrder).toEqual([])
+    expect(state.live).toEqual({})
+    expect(state.approvals).toEqual({})
+    expect(state.mainId).toBe('m1')
+    expect(state.pendingUser).toEqual(['edited'])
+    expect(state.lastSeq).toBeGreaterThan(before.lastSeq)
+    expect(state.rewinds).toBe(before.rewinds + 1)
+    expect(state.changesVersion).toBe(before.changesVersion + 1)
+  })
+})
