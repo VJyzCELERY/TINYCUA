@@ -8,6 +8,10 @@ or ask the user a question the worker ended with. A successful
 ``start_worker`` ends main's turn at once (the SDK's ``StopRun``); its reply
 is generated, so main starts workers at most once per turn.
 
+``rewind`` takes the session back to just before one of the user's messages:
+it stops the main turn and the workers started since, restores the files
+they changed, and drops that message and everything after it.
+
 A user cancel is final: a worker cancelled by the user (API/UI) is marked on
 its row (``error``: ``cancelled by the user``) and gets a report turn that
 says so. In any main turn not started by a user message (report turns),
@@ -25,11 +29,13 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from tinycua_sdk import StopRun, Tool, tool
 
 from tinycua.roles import build_spec
+from tinycua.runtime import rewind as rewinding
 from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec
 from tinycua.runtime.control import SessionControl
 from tinycua.runtime.supervision import supervision_tools
@@ -159,6 +165,66 @@ class Conductor:
                 return await self._turn(session_id, text, by_user=True)
             finally:
                 await self.control.auto_resume(session_id)
+
+    async def rewind(self, session_id: str, seq: int) -> list[str]:
+        """Rewind the session to just before the user's message ``seq``.
+
+        Stops the main turn and every agent main started since that message,
+        restores the files they changed since, then deletes the message, the
+        history after it and those agents. Agents of older workers keep running.
+
+        Args:
+            session_id: Session to rewind.
+            seq: Main-agent message seq of a message the user sent.
+
+        Returns:
+            Paths of the files restored.
+
+        Raises:
+            RewindError: If ``seq`` is not a user message, or a file to restore
+                changed since TinyCUA last edited it (nothing is deleted then).
+        """
+        mid = await self.main_id(session_id)
+        db = self.host.db
+        since = await rewinding.rewind_point(db, mid, seq)
+        # Stop before taking the lock: a running turn holds it until it ends.
+        await self._stop(mid)
+        async with self._lock(session_id):
+            await self._stop(mid)
+            agents = await rewinding.later_agents(db, session_id, mid, since)
+            for aid in agents:
+                if (await self.host.get(aid))["role"] == "information_digester":
+                    await self.workers.cancel_worker(aid)
+            for aid in agents:
+                await self._stop(aid)
+            ctx = await self.workers.contexts(session_id)
+            restored = await rewinding.restore_files(
+                db,
+                ctx.changes,
+                Path(ctx.session["workdir"]),
+                session_id=session_id,
+                main_id=mid,
+                agents=agents,
+                since=since,
+            )
+            self.control.forget(session_id, agents)
+            self._user_cancelled.difference_update(agents)
+            self._report_cancel.difference_update(agents)
+            await rewinding.forget(
+                db,
+                session_id=session_id,
+                main_id=mid,
+                seq=seq,
+                since=since,
+                agents=agents,
+            )
+            await self.host.bus.publish(session_id, "session.rewound", {"seq": seq})
+            return restored
+
+    async def _stop(self, agent_id: str) -> None:
+        if self.host.live(agent_id) is not None:
+            await self.host.cancel(agent_id)
+            await self.host.wait(agent_id)
 
     async def drain(self) -> None:
         """Wait until every watched worker and its report turn has finished."""

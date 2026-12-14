@@ -69,6 +69,14 @@ class SessionControl:
                 resumed.append(aid)
         return resumed
 
+    def forget(self, session_id: str, agent_ids: list[str]) -> None:
+        """Drop deleted agents from the session's interrupt bookkeeping."""
+        if session_id in self._interrupted:
+            gone = set(agent_ids)
+            self._interrupted[session_id] = [
+                a for a in self._interrupted[session_id] if a not in gone
+            ]
+
     async def hold(self, agent_id: str) -> bool:
         """User/UI pause that survives auto-resume.
 
