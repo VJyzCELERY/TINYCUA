@@ -219,14 +219,13 @@ Inputs are 36 px tall with a `sheet` fill, a 1 px `edge` border and an 8 px radi
 - **Send:** a primary button on the right, which becomes Stop while the main turn runs. Send is disabled while the text is empty and no attachment is ready, and while any upload is in progress.
 - **Ask/YOLO is not in the composer.** It lives in Settings → Session (FR-020), and the call strip shows it only as a read-only label.
 
-### 6.4 Messages (LanguageGUI message cards)
+### 6.4 Messages (Claude and Codex-style conversation)
 
-- **Header row:** a 24 px avatar (an initial for the user, the TinyCUA mark for the main agent), the name in `text-sm` 600, and the time in `muted` `text-xs`.
-- **User messages:** no card, `ink` text, aligned left with the header.
-- **Assistant messages:** a `sheet` card with a 12 px radius, `shadow-sm` and 16 px padding.
+- **User messages:** a right-aligned `tile` bubble, at most 80% of the column wide, with a 16 px radius (6 px on the bottom-right corner). No avatar or name header. A queued message says "sending…" under the bubble, next to the copy button.
+- **Assistant messages:** plain `ink` text on the page, aligned left. No card, avatar or name header; the agent name is in the accessible label only. A turn that answers a worker report starts with a `muted` "Report on worker" line.
   - Reasoning is a collapsible `muted` italic block.
   - Tool calls are one-line rows with a mark, tool name and preview, expandable.
-  - The action row at the foot holds ghost icon buttons (copy, show in Trace), revealed on hover and focus and always shown on touch.
+  - The action row at the foot holds ghost icon buttons (copy), revealed on hover and focus and always shown on touch.
 - **Worker report cards:** the worker's status mark, its title, and the goal summary in Courier Prime.
 - **Approval cards:** a `sheet` card with a 2 px `action` border, the only 2 px border in the app. Header "Needs you · <tool>", with the requesting agent and its task. The arguments show in a code block. Approve (primary) and Deny (danger) are reachable by keyboard.
 - **Attachments in a sent message:** the same chips, read-only: no × on hover and no Remove in the menu, because the agent may already have read the file. Clicking one opens the file in the Changes view's file viewer, or an image in a lightbox.

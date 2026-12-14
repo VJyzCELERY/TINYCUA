@@ -6,25 +6,19 @@ import { Markdown } from '../Markdown'
 import { StatusMark } from '../StatusMark'
 import { ToolCallView } from './ToolCallView'
 
-function Avatar({ label }: { label: string }) {
-  return (
-    <span aria-hidden className="grid size-6 shrink-0 place-items-center rounded-full bg-tile text-[11px] font-semibold text-ink">
-      {label}
-    </span>
-  )
-}
+const REVEAL = 'opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100'
 
-/** The user's message: header row, then plain text (style.md §6.4). */
+/** The user's message: a right-aligned bubble, so it stands apart from replies (style.md §6.4). */
 export function UserBubble({ text, queued = false }: { text: string; queued?: boolean }) {
   return (
-    <article aria-label="Your message" className="group">
-      <div className="mb-1 flex items-center gap-2 text-sm font-semibold">
-        <Avatar label="Y" />
-        You
-        {queued && <span className="text-xs font-normal text-muted">sending…</span>}
-        <CopyButton text={text} label="Copy message" className="ml-auto opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100" />
+    <article aria-label="Your message" className="group flex justify-end">
+      <div className="flex max-w-[80%] flex-col items-end gap-1">
+        <div className="rounded-2xl rounded-br-md bg-tile px-4 py-2.5 whitespace-pre-wrap break-words text-ink">{text}</div>
+        <div className="flex h-6 items-center gap-2 text-xs text-muted">
+          {queued && <span>sending…</span>}
+          <CopyButton text={text} label="Copy message" className={REVEAL} />
+        </div>
       </div>
-      <div className="pl-8 whitespace-pre-wrap">{text}</div>
     </article>
   )
 }
@@ -42,23 +36,16 @@ interface AssistantProps {
   name?: string
 }
 
-/** Assistant turn as a card: reasoning, markdown text, tool calls and an action row. */
+/** Assistant turn as plain left-aligned text: reasoning, markdown, tool calls and an action row. */
 export function AssistantBlock({ text, reasoning, tools = [], reportOn, agentId, live = false, name = 'Agent' }: AssistantProps) {
   const [detail] = usePref('detail')
   return (
-    <article aria-label={reportOn ? 'Report turn' : `${name} message`} className="group card p-4">
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-sm font-semibold">
-        <Avatar label="T" />
-        {name}
-        {reportOn && (
-          <span className="flex items-center gap-1 text-xs font-normal text-muted">
-            Report on worker <AgentChip id={reportOn.workerId} /> · <StatusMark status={reportOn.status} />
-          </span>
-        )}
-        {text && (
-          <CopyButton text={text} label="Copy message" className="ml-auto opacity-0 group-hover:opacity-100 focus:opacity-100 pointer-coarse:opacity-100" />
-        )}
-      </div>
+    <article aria-label={reportOn ? 'Report turn' : `${name} message`} className="group">
+      {reportOn && (
+        <div className="mb-2 flex items-center gap-1 text-xs text-muted">
+          Report on worker <AgentChip id={reportOn.workerId} /> · <StatusMark status={reportOn.status} />
+        </div>
+      )}
       {reasoning && (
         <details key={detail} open={detail !== 'normal'} className="mb-2 text-sm text-muted">
           <summary className="cursor-pointer select-none">Reasoning</summary>
@@ -69,6 +56,11 @@ export function AssistantBlock({ text, reasoning, tools = [], reportOn, agentId,
       {tools.map((tool) => (
         <ToolCallView key={tool.id} {...tool} callId={tool.id} agentId={agentId} live={live} />
       ))}
+      {text && (
+        <div className="mt-1 flex h-6 items-center">
+          <CopyButton text={text} label="Copy message" className={REVEAL} />
+        </div>
+      )}
     </article>
   )
 }
