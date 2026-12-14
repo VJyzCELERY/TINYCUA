@@ -26,6 +26,7 @@ from tinycua.runtime import export, retention
 from tinycua.runtime.agents import AgentFactory, default_agent_factory
 from tinycua.runtime.app import Runtime
 from tinycua.runtime.changes import ChangeError
+from tinycua.runtime.rewind import RewindError
 from tinycua.runtime.sessions import SessionError
 from tinycua.runtime.work import WorkStore
 
@@ -41,6 +42,7 @@ from tinycua_backend.models import (
     DecideIn,
     MessageIn,
     ProfileIn,
+    RewindIn,
     SessionCreate,
     SessionPatch,
     SettingsUpdate,
@@ -460,11 +462,7 @@ async def send_message(
 ) -> dict[str, Any]:
     """Run one main turn; with ``wait`` also wait for workers to settle."""
     rt = _rt(request)
-    await _session(rt, session_id)
-    try:
-        await rt.sessions.profile_for(session_id)
-    except SessionError as exc:
-        raise ApiError(409, "no_model_profile", str(exc)) from None
+    await _sendable(rt, session_id)
     await rt.sessions.touch(session_id)
     reply = await rt.conductor.send(session_id, body.text)
     main_id = await rt.conductor.main_id(session_id)
@@ -482,6 +480,35 @@ async def send_message(
         "agents": [_agent_summary(r) for r in rows],
         "status": status,
     }
+
+
+async def _sendable(rt: Runtime, session_id: str) -> None:
+    """Raise unless the session exists and has a model profile to answer with."""
+    await _session(rt, session_id)
+    try:
+        await rt.sessions.profile_for(session_id)
+    except SessionError as exc:
+        raise ApiError(409, "no_model_profile", str(exc)) from None
+
+
+@sessions.post("/{session_id}/rewind")
+async def rewind(session_id: str, body: RewindIn, request: Request) -> dict[str, Any]:
+    """Rewind to just before the user's message ``seq``, then send ``text``.
+
+    The main turn and the workers main started since are stopped, the files
+    they changed since are restored, and the message and everything after it
+    are deleted before ``text`` runs as a new main turn.
+    """
+    rt = _rt(request)
+    await _sendable(rt, session_id)
+    try:
+        restored = await rt.conductor.rewind(session_id, body.seq)
+    except RewindError as exc:
+        raise ApiError(409, "rewind_refused", str(exc)) from None
+    await rt.sessions.touch(session_id)
+    reply = await rt.conductor.send(session_id, body.text)
+    main_id = await rt.conductor.main_id(session_id)
+    return {"reply": reply, "main_id": main_id, "restored": restored}
 
 
 @sessions.post("/{session_id}/interrupt")

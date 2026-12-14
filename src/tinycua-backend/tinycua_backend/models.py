@@ -80,6 +80,13 @@ class MessageIn(BaseModel):
     text: str = Field(min_length=1)
 
 
+class RewindIn(BaseModel):
+    """Resend from one of the user's messages: rewind to before it, send ``text``."""
+
+    seq: int = Field(ge=0)
+    text: str = Field(min_length=1)
+
+
 class ControlIn(BaseModel):
     """A user control action on one agent."""
 

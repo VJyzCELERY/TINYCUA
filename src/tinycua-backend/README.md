@@ -155,6 +155,7 @@ directory is created under `<data>/workspaces/<id>`. Without
 |---|---|---|
 | `POST /api/sessions/{id}/messages` | `{"text"}` | `{"reply", "main_id"}` |
 | `POST /api/sessions/{id}/messages?wait=true&timeout=1800` | `{"text"}` | `{"reply", "main_id", "agents": [AgentSummary], "status": "settled" \| "timeout"}` |
+| `POST /api/sessions/{id}/rewind` | `{"seq": int, "text": str}` | `{"reply", "main_id", "restored": [path]}` |
 | `POST /api/sessions/{id}/interrupt` | | `{"stopped": bool}` |
 | `GET /api/sessions/{id}/agents` | | `[AgentSummary]` in creation order |
 | `POST /api/agents/{id}/control` | `{"action": "pause" \| "resume" \| "cancel", "message"?}` | AgentSummary |
@@ -165,6 +166,14 @@ directory is created under `<data>/workspaces/<id>`. Without
   With `wait=true` it then waits until the conductor's watched workers and
   their report turns have finished (currently this covers every session in
   the process), and `reply` is the main agent's latest result.
+- `rewind` resends or edits one of the user's messages. `seq` is the main
+  agent's message seq. It stops the main turn and the workers main started
+  since that message, restores the files they changed since (newest first),
+  deletes the message, everything after it and those workers, publishes
+  `session.rewound`, then runs `text` as a new main turn. Workers started
+  before the message keep running. A `seq` that is not a user message, or a
+  file edited outside TinyCUA since its last recorded change, is
+  `409 rewind_refused` (the message names the files; nothing is deleted).
 - `interrupt` cancels the live main turn only; workers are not touched.
 - `control`: `pause` holds the agent (it stays paused across auto-resume),
   `resume` clears the hold and resumes a live run (steering it with

@@ -400,3 +400,66 @@ async def test_delete_session_with_running_worker_ends_cleanly(
     assert response.status_code == 204
     assert not any(rt.host.live(aid) for aid in ids)
     assert "failed" not in caplog.text
+
+
+async def _main_user_seq(client, main_id, text):
+    messages = (await client.get(f"/api/agents/{main_id}/messages")).json()
+    return next(
+        m["seq"] for m in messages if m["role"] == "user" and m["content"] == text
+    )
+
+
+async def test_rewind_resends_an_edited_message(client, session, script):
+    """Condition: two turns; the second user message is edited and resent.
+
+    Expected: the reply answers the edit, and main's history no longer holds
+    the original second message or its reply.
+    """
+    script.queue["main"] = [[{"content": "A"}], [{"content": "B"}], [{"content": "C"}]]
+    url = f"/api/sessions/{session['id']}"
+    await client.post(f"{url}/messages", json={"text": "first"})
+    main_id = (await client.post(f"{url}/messages", json={"text": "second"})).json()[
+        "main_id"
+    ]
+    seq = await _main_user_seq(client, main_id, "second")
+
+    response = await client.post(f"{url}/rewind", json={"seq": seq, "text": "edited"})
+
+    body = response.json()
+    assert response.status_code == 200
+    assert (body["reply"], body["main_id"], body["restored"]) == ("C", main_id, [])
+    messages = (await client.get(f"/api/agents/{main_id}/messages")).json()
+    assert [m["content"] for m in messages if m["role"] != "system"] == [
+        "first",
+        "A",
+        "edited",
+        "C",
+    ]
+
+
+async def test_rewind_refuses_a_bad_message_or_changed_file(
+    client, session, script, app, tmp_path
+):
+    """Condition: rewind to an assistant reply; then to a message whose later
+    file change was edited by hand.
+
+    Expected: 409 ``rewind_refused`` each time, naming the file the second time;
+    the file keeps the hand edit.
+    """
+    script.queue["main"] = [[{"content": "A"}]]
+    url = f"/api/sessions/{session['id']}"
+    main_id = (await client.post(f"{url}/messages", json={"text": "first"})).json()[
+        "main_id"
+    ]
+    seq = await _main_user_seq(client, main_id, "first")
+    rt = app.state.runtime
+    await rt.changes.record(session["id"], main_id, "notes.txt", b"v1", b"v2")
+    (tmp_path / "notes.txt").write_text("by hand")
+
+    reply = await client.post(f"{url}/rewind", json={"seq": seq + 1, "text": "x"})
+    changed = await client.post(f"{url}/rewind", json={"seq": seq, "text": "x"})
+
+    assert reply.status_code == changed.status_code == 409
+    assert reply.json()["error"]["code"] == "rewind_refused"
+    assert "notes.txt" in changed.json()["error"]["message"]
+    assert (tmp_path / "notes.txt").read_text() == "by hand"
