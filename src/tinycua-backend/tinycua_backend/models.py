@@ -56,6 +56,13 @@ class ProfileIn(BaseModel):
     max_context: int = Field(default=131072, gt=0)
 
 
+class FolderCreate(BaseModel):
+    """A folder to make: one ``name`` directly inside the absolute ``parent``."""
+
+    parent: str
+    name: str
+
+
 class SessionCreate(BaseModel):
     """New-session fields; all optional."""
 

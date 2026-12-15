@@ -146,3 +146,120 @@ async def test_folders_unreadable_is_forbidden(client, tmp_path):
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "forbidden"
+
+
+async def test_create_folder_makes_one_visible_subfolder(client, tree):
+    """Condition: a new folder name inside a writable folder.
+
+    Expected: 201 with the new entry, and the folder exists on disk.
+    """
+    response = await client.post(
+        "/api/folders", json={"parent": str(tree), "name": "  New Work  "}
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["name"] == "New Work"
+    assert body["path"] == str((tree / "New Work").resolve())
+    assert body["writable"] is True
+    assert isinstance(body["modified"], float)
+    assert (tree / "New Work").is_dir()
+
+
+async def test_create_folder_refuses_an_existing_name(client, tree):
+    """Condition: the name is already taken by a folder or a file.
+
+    Expected: 409 ``conflict`` and nothing on disk changes.
+    """
+    for name in ("Alpha", "notes.txt"):
+        response = await client.post(
+            "/api/folders", json={"parent": str(tree), "name": name}
+        )
+        assert response.status_code == 409
+        assert response.json()["error"]["code"] == "conflict"
+    assert (tree / "notes.txt").read_text() == "x"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "   ",
+        ".",
+        "..",
+        ".hidden2",
+        "a/b",
+        "../escape",
+        "a\\b",
+        "bad\x00",
+        "x" * 256,
+    ],
+)
+async def test_create_folder_rejects_bad_names(client, tree, name):
+    """Condition: empty, dot, hidden, separator, NUL or over-long names.
+
+    Expected: 422 ``invalid_input`` and no new entry anywhere.
+    """
+    before = sorted(p.name for p in tree.parent.rglob("*"))
+    response = await client.post(
+        "/api/folders", json={"parent": str(tree), "name": name}
+    )
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "invalid_input"
+    assert sorted(p.name for p in tree.parent.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    ("parent", "status", "code"),
+    [
+        ("relative/dir", 422, "invalid_input"),
+        ("/bad\x00path", 422, "invalid_input"),
+        ("/no/such/folder/xyz", 404, "not_found"),
+    ],
+)
+async def test_create_folder_rejects_bad_parents(client, parent, status, code):
+    """Condition: a relative parent, a NUL character or a missing parent.
+
+    Expected: the matching status; missing parents are never created.
+    """
+    response = await client.post("/api/folders", json={"parent": parent, "name": "new"})
+
+    assert response.status_code == status
+    assert response.json()["error"]["code"] == code
+    assert not Path("/no/such/folder/xyz").exists()
+
+
+async def test_create_folder_in_a_file_is_not_found(client, tree):
+    """Condition: the parent names a file.
+
+    Expected: 404 ``not_found``.
+    """
+    response = await client.post(
+        "/api/folders", json={"parent": str(tree / "notes.txt"), "name": "new"}
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write any folder")
+async def test_create_folder_in_a_read_only_folder_is_forbidden(client, tmp_path):
+    """Condition: the parent folder has no write permission.
+
+    Expected: 403 ``forbidden`` and no folder is made.
+    """
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o555)
+    try:
+        response = await client.post(
+            "/api/folders", json={"parent": str(locked), "name": "new"}
+        )
+        made = (locked / "new").exists()
+    finally:
+        locked.chmod(0o755)
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"
+    assert not made

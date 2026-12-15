@@ -121,6 +121,7 @@ Profile: `{"id", "name", "base_url", "model", "supports_vision", "max_context",
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/folders?path=<absolute path>` | | `{"path", "parent", "writable", "folders": [{"name", "path", "modified", "writable"}], "truncated"}` |
+| `POST /api/folders` | `{"parent", "name"}` | `201` `{"name", "path", "modified", "writable"}` |
 
 Lists the visible (not dot-prefixed) sub-folders of a folder on the server,
 sorted by name, at most 500 (`truncated` is then `true`), for the web UI's
@@ -131,6 +132,15 @@ can be a session workdir. Each sub-folder also has `modified` (epoch seconds,
 are never listed. A
 relative path or one with a NUL character is `422 invalid_input`, a missing
 path or a non-folder `404 not_found`, an unreadable folder `403 forbidden`.
+
+`POST /api/folders` makes one new folder `name` directly inside the existing
+absolute folder `parent`, for the picker's "New folder"; it never creates
+missing parents. `name` is trimmed and must be a single visible folder name: not
+empty, not starting with a dot, without `/`, `\` or control characters, at most
+255 bytes (`422 invalid_input` otherwise, as for a relative `parent` or one with
+a NUL character). A missing `parent` or a non-folder is `404 not_found`, a name
+already taken by a file or folder `409 conflict`, and a folder the server cannot
+write to `403 forbidden`.
 
 ### Sessions
 

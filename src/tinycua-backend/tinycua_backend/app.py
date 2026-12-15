@@ -40,6 +40,7 @@ from tinycua_backend.models import (
     DEFAULT_SETTINGS,
     ControlIn,
     DecideIn,
+    FolderCreate,
     MessageIn,
     ProfileIn,
     RewindIn,
@@ -151,6 +152,66 @@ def _list_folders(raw: str | None) -> dict[str, Any]:
     }
 
 
+MAX_FOLDER_NAME_BYTES = 255
+
+
+def _folder_name(raw: str) -> str:
+    """Return the trimmed name, or raise 422 unless it is one visible folder name."""
+    name = raw.strip()
+    bad = (
+        not name
+        or name.startswith(".")
+        or any(c in name for c in "/\\")
+        or any(ord(c) < 32 or ord(c) == 127 for c in name)
+        or len(name.encode()) > MAX_FOLDER_NAME_BYTES
+    )
+    if bad:
+        raise ApiError(
+            422,
+            "invalid_input",
+            "name must be one folder name: not empty, not starting with a dot,"
+            " without slashes or control characters, at most 255 bytes",
+        )
+    return name
+
+
+def _create_folder(raw_parent: str, raw_name: str) -> dict[str, Any]:
+    """Make one new folder inside an existing folder, never its parents.
+
+    Raises:
+        ApiError: 422 for a relative parent, a NUL character or a bad name;
+            404 for a missing parent or a non-folder; 409 when the name is
+            taken; 403 when the server cannot write there.
+    """
+    if "\x00" in raw_parent or not Path(raw_parent).is_absolute():
+        raise ApiError(422, "invalid_input", "parent must be an absolute path")
+    name = _folder_name(raw_name)
+    try:
+        parent = Path(raw_parent).resolve(strict=True)
+    except OSError:
+        raise _not_found("folder") from None
+    if not parent.is_dir():
+        raise _not_found("folder")
+    path = parent / name
+    try:
+        path.mkdir()
+    except FileExistsError:
+        raise ApiError(
+            409, "conflict", "a file or folder with this name exists"
+        ) from None
+    except FileNotFoundError:
+        raise _not_found("folder") from None
+    except OSError:
+        raise ApiError(403, "forbidden", "cannot create a folder here") from None
+    logger.info("folder created path=%s", path)
+    return {
+        "name": name,
+        "path": str(path),
+        "modified": path.stat().st_mtime,
+        "writable": os.access(path, os.W_OK),
+    }
+
+
 def _folder_entry(folder: Path, entry: os.DirEntry[str]) -> dict[str, Any]:
     """One listed sub-folder: name, path, mtime (null if unreadable), writability."""
     path = folder / entry.name
@@ -252,6 +313,12 @@ async def put_settings(body: SettingsUpdate, request: Request) -> dict[str, Any]
 async def list_folders(path: str | None = None) -> dict[str, Any]:
     """List the visible sub-folders of ``path`` (the home folder when omitted)."""
     return await asyncio.to_thread(_list_folders, path)
+
+
+@config.post("/folders", status_code=201)
+async def create_folder(body: FolderCreate) -> dict[str, Any]:
+    """Make the folder ``name`` inside ``parent`` for the workdir picker."""
+    return await asyncio.to_thread(_create_folder, body.parent, body.name)
 
 
 @config.get("/model-profiles")
