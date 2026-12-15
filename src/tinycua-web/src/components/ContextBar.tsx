@@ -16,9 +16,9 @@ const TRACK = 'relative h-2 w-16 shrink-0 rounded-xs border border-edge'
 export function ContextBar({ used, window }: Props) {
   if (used == null || window == null || window <= 0) {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs text-muted" aria-label="Context: no token usage reported">
+      <span className="inline-flex items-center gap-1.5 text-xs text-muted" aria-label="Context: no token usage reported" title="No token usage reported yet">
         <span className={TRACK} />
-        <span>Unknown</span>
+        <span>~%</span>
       </span>
     )
   }

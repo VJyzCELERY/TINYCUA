@@ -33,9 +33,9 @@ describe('ContextBar', () => {
     [1200, 0],
   ])('used %s of window %s is unknown', (used, window) => {
     // Condition: no usage reported, or no usable window.
-    // Expected: an empty track labelled "Unknown".
+    // Expected: an empty track labelled "~%".
     const { container } = render(<ContextBar used={used} window={window} />)
-    expect(screen.getByLabelText('Context: no token usage reported')).toHaveTextContent('Unknown')
+    expect(screen.getByLabelText('Context: no token usage reported')).toHaveTextContent(/^~%$/)
     expect(container.querySelector('[data-part="fill"]')).not.toBeInTheDocument()
   })
 })

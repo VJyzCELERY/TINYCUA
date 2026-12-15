@@ -215,7 +215,7 @@ Shape and density: 8 px radius on controls, 12 px on cards and 16 px on the comp
 |---|---|---|---|
 | `CallStrip` | session, agents, approvals, connection state | Counts as buttons; next-approval jump | No session: shows only the brand and theme. No profile: "No model profile" with a fix link |
 | `StatusMark` | `AgentStatus`, `hold` | SVG mark + visually hidden or visible label | Unknown status: hairline ring with the raw status text |
-| `ContextBar` | Context size and window (backend, or the fallback above) | Fixed-width bar; near-full at ≥80%; value on focus | Unknown size: empty bar labelled "unknown". Over 100%: full bar with overflow marker and text |
+| `ContextBar` | Context size and window (backend, or the fallback above) | Fixed-width bar; near-full at ≥80%; value on focus | Unknown size: empty bar labelled "~%". Over 100%: full bar with overflow marker and text |
 | `GoalRevisions` | Backend goal history, or goal, version and cached prior texts | Band, chips, asterisked lines | No prior text cached: band and chips only, with the note "changes from v{n−1} unavailable" |
 | `AgentsTable` | agent tree, work | Virtualised rows with actions | Control `409` (agent ended): inline "Agent already ended", row refreshes |
 | `ScreenTimeline` | frames per agent (backend frame list, or `screen.frame` events) | Filmstrip, selected frame, step link when the backend gives one | No frames: placeholder explaining that no capture exists yet. Frame listed as unavailable or image `404`: "pruned" slot. No step link: capture time instead |

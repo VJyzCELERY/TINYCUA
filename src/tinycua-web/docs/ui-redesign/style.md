@@ -303,7 +303,7 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
 - **Context bar:** a fixed 64 px track with a 1 px `edge` outline and an `ink` 60% fill.
   - From 80% the fill turns `warn` and the label "Near full" appears.
   - Over 100% the bar is full with a `danger` notch and "Over by N tokens".
-  - With no usage reported, it shows an empty track labelled "Unknown".
+  - With no usage reported, it shows an empty track labelled "~%", with the tooltip "No token usage reported yet".
   - The exact value ("27.5k / 32.8k tokens, 84%") is its accessible name.
 - **Goal revisions:** a revision band and the header "Rev N · Colour · time". The body is Courier Prime `text-lg`, with a 700-weight `*` in the left margin on changed lines. Version chips form the history.
 - **Diff view:** line numbers in `muted` and the `+` / `−` signs. Hovering or focusing a line shows a "+" in the gutter that opens an inline comment box (composer style, without the tool row).
