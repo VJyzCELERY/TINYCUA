@@ -258,8 +258,8 @@ PROJECTS                         ≡  +     ← header: filter menu, New project
 - **Delete confirm:** a danger dialog, "Delete "<title>"? Its agents stop and its history is removed. This can't be undone.", with Delete (danger, filled) and Cancel (focused by default).
 - **Foot:** Settings. (Compare is a follow-up outside this redesign.)
 - **Toggle:** the first button of the header, a sidebar icon (a window with a left column, filled while open) with `aria-expanded`. It reads "Collapse sidebar", "Expand sidebar" or, in the drawer, "Close sidebar". ⌘B / Ctrl+B does the same from anywhere.
-- **Icons:** the filter is a funnel with a 6 px `action` dot while a filter other than All is on; it is never the same glyph as the toggle.
-- **Collapsed** to 56 px, the sidebar keeps the toggle in the same place and shows actions, not sessions: New session, Filter, a needs-you button (the awaiting mark and the total pending count) that opens the first session waiting for the user, and Settings at the foot. Hiding the sessions keeps "something needs you" visible.
+- **Icons:** New session is a compose glyph (a square with a pencil out of its corner). The filter, shown only in the expanded sidebar, is a funnel with a 6 px `action` dot while a filter other than All is on; it is never the same glyph as the toggle.
+- **Collapsed** to 56 px, the sidebar keeps the toggle in the same place and shows actions, not sessions: New session, a needs-you button (the awaiting mark and the total pending count) that opens the first session waiting for the user, and Settings at the foot. Hiding the sessions keeps "something needs you" visible.
 - **Below 600 px** the sidebar is a drawer over a `scrim` at 40%. The call strip shows "Open sidebar" only while it is closed. Opening moves focus to "Close sidebar"; Esc, a tap on the scrim or choosing a session closes it, and focus returns to "Open sidebar". While open it blocks the page shortcuts, so Esc never interrupts the agent.
 
 ### 6.6 Call strip

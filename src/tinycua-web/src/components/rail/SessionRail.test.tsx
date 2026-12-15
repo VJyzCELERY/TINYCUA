@@ -109,7 +109,7 @@ test('collapsed shows actions, not one letter per session', () => {
   const props = rail({ collapsed: true })
   expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
   expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Filter sessions' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Filter sessions' })).toBeNull()
   expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: /Login bug/ })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '2 need you. Open the next session' }))
@@ -119,11 +119,4 @@ test('collapsed shows actions, not one letter per session', () => {
 test('collapsed hides the needs-you button when nothing waits', () => {
   rail({ collapsed: true, status: {} })
   expect(screen.queryByRole('button', { name: /need you/ })).toBeNull()
-})
-
-test('the filter can be changed from the collapsed rail', () => {
-  rail({ collapsed: true })
-  fireEvent.click(screen.getByRole('button', { name: 'Filter sessions' }))
-  fireEvent.click(screen.getByRole('menuitemradio', { name: 'Running' }))
-  expect(localStorage.getItem('tinycua-rail-filter')).toBe('live')
 })

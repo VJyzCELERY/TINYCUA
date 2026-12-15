@@ -21,10 +21,12 @@ export function SidebarIcon({ side = 'left', open = false, size }: { side?: 'lef
   )
 }
 
-export function PlusIcon({ size }: { size?: number }) {
+/** New session: a square with a pencil writing out of its corner. */
+export function ComposeIcon({ size }: { size?: number }) {
   return (
     <Icon size={size}>
-      <path d="M8 3.25v9.5M3.25 8h9.5" />
+      <path d="M7.25 2.75h-2.5a2 2 0 0 0-2 2v6.5a2 2 0 0 0 2 2h6.5a2 2 0 0 0 2-2v-2.5" />
+      <path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L8.5 9.5l-2.75.75.75-2.75Z" />
     </Icon>
   )
 }

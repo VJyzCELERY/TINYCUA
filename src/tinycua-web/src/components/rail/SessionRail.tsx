@@ -4,7 +4,7 @@ import type { Session } from '../../api/types'
 import { usePref } from '../../state/prefs'
 import { dayGroups, filterSessions, relativeTime, type RailFilter, type RailStatus } from '../../state/rail'
 import { Dialog } from '../dialogs/Dialog'
-import { FilterIcon, MoreIcon, PlusIcon, SettingsIcon, SidebarIcon } from '../icons'
+import { ComposeIcon, FilterIcon, MoreIcon, SettingsIcon, SidebarIcon } from '../icons'
 import { StatusMark } from '../StatusMark'
 
 interface Props {
@@ -42,12 +42,10 @@ const ICON_BUTTON = 'btn btn-ghost btn-xs relative size-8 shrink-0 p-0 text-mute
 interface FilterProps {
   filter: RailFilter
   onChange: (filter: RailFilter) => void
-  /** Open the menu beside the button rather than below it. */
-  beside?: boolean
 }
 
 /** Filter button and its menu; a dot marks an active filter. */
-function FilterButton({ filter, onChange, beside }: FilterProps) {
+function FilterButton({ filter, onChange }: FilterProps) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const label = FILTERS.find((f) => f.value === filter)?.label
@@ -77,7 +75,7 @@ function FilterButton({ filter, onChange, beside }: FilterProps) {
         <div
           role="menu"
           aria-label="Session filter"
-          className={`absolute z-40 w-44 rounded-xl border border-rule bg-sheet p-1 shadow-lg ${beside ? 'top-0 left-full ml-2' : 'top-full right-0 mt-1'}`}
+          className="absolute top-full right-0 z-40 mt-1 w-44 rounded-xl border border-rule bg-sheet p-1 shadow-lg"
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.stopPropagation()
@@ -243,9 +241,8 @@ export function SessionRail({ sessions, selectedId, status, onSelect, onNew, onS
         <div key="collapsed" className={`flex h-full flex-col items-center gap-1 py-3 ${fade}`}>
           {toggle}
           <button className={ICON_BUTTON} aria-label="New session" title="New session" onClick={onNew}>
-            <PlusIcon />
+            <ComposeIcon />
           </button>
-          <FilterButton filter={filter} onChange={setFilter} beside />
           {need > 0 && (
             <button
               className="btn btn-ghost btn-xs mt-1 h-8 gap-1 px-1.5 text-action"
@@ -274,7 +271,7 @@ export function SessionRail({ sessions, selectedId, status, onSelect, onNew, onS
           <span className="label flex-1 pl-1">Sessions</span>
           <FilterButton filter={filter} onChange={setFilter} />
           <button className={ICON_BUTTON} aria-label="New session" title="New session" onClick={onNew}>
-            <PlusIcon />
+            <ComposeIcon />
           </button>
         </div>
         {filter !== 'all' && (
