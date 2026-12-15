@@ -17,6 +17,7 @@
   --color-danger: #B3261E;
   --color-warn: #8A5A00;
   --color-add: #1A6E33;
+  --color-online: var(--color-add);
   --color-action-soft: color-mix(in srgb, var(--color-action) 10%, transparent);
   --color-scrim: #0F1629;
 

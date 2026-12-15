@@ -56,12 +56,17 @@ test('shows a button per non-empty status group and reports which one was activa
 })
 
 test.each([
-  ['open', 'Live'],
+  ['open', 'Online'],
   ['connecting', 'Connecting…'],
   ['reconnecting', 'Reconnecting…'],
 ] as const)('stream %s reads "%s"', (stream, label) => {
   strip({ stream })
   expect(screen.getByRole('status')).toHaveTextContent(label)
+})
+
+test('Online is shown in the status green', () => {
+  strip({ stream: 'open' })
+  expect(screen.getByRole('status')).toHaveClass('text-online')
 })
 
 test('says Offline while the browser has no network', () => {

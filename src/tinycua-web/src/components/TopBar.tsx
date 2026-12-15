@@ -47,12 +47,13 @@ function Connection({ stream }: { stream: StreamStatus }) {
   const [label, tone] = !online
     ? ['Offline', 'font-semibold text-danger']
     : stream === 'open'
-      ? ['Live', 'text-muted']
+      ? ['Online', 'rounded-full bg-online/12 px-2 py-0.5 font-semibold text-online']
       : stream === 'connecting'
         ? ['Connecting…', 'text-muted']
         : ['Reconnecting…', 'font-semibold text-warn']
   return (
-    <span role="status" className={`shrink-0 text-xs ${tone}`}>
+    <span role="status" className={`inline-flex shrink-0 items-center gap-1.5 text-xs ${tone}`}>
+      {online && stream === 'open' && <span aria-hidden className="size-1.5 rounded-full bg-online" />}
       {label}
     </span>
   )

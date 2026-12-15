@@ -57,6 +57,7 @@ Contrast ratios were computed with the WCAG relative-luminance formula. Text nee
 | `danger` | `#B3261E` | `#FF8A80` | Failed, deny, destructive confirms | L 6.5 · D 6.2 |
 | `warn` | `#8A5A00` | `#F2C14E` | Near-full context, interrupted, reconnecting | L 5.9 · D 8.5 |
 | `add` | `#1A6E33` | `#6FD08C` | Diff additions only (sign and 12% tint) | Sign on tint L 4.9 · D 6.5 |
+| `online` | = `add` | = `add` | The "Online" connection pill only (dot, text, 12% tint) | Text on tint L 4.9 · D 6.5 |
 
 The kit's bright blue (about `#2388FF`) is only 3.5:1 under white text and 3.2:1 on `ground`. It fails for text and button labels, so `action` uses the darker `#1A6FD6` of the same hue. `#2388FF` is not used.
 
@@ -269,7 +270,7 @@ One 52 px line on `sheet` with a bottom `rule`. It holds:
 - the model as a read-only label (it changes in the composer);
 - the Ask/YOLO label, which opens Settings → Session;
 - the status counts as ghost buttons with a mark, number and label;
-- the connection state: "Live", "Reconnecting…" in `warn`, or "Offline" in `danger`.
+- the connection state: "Online" as an `online` pill with a dot, "Reconnecting…" in `warn`, or "Offline" in `danger`.
 
 In YOLO mode the label reads "YOLO: tools run without asking" in `warn`, so the risk stays visible.
 
