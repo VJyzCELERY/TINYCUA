@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { api, errorMessage } from './api/client'
 import type { ApprovalMode, ModelProfile, Session, SessionInput, StreamEvent } from './api/types'
 import type { StreamStatus } from './api/useEventStream'
@@ -308,6 +308,15 @@ export default function App() {
     setWasNarrow(narrow)
     if (narrow) setRailCollapsed(true)
   }
+  // On a narrow screen the rail is a drawer: focus moves into it and back to its opener.
+  const drawerOpen = narrow && !railCollapsed
+  const drawer = useRef<HTMLDivElement>(null)
+  const drawerWasOpen = useRef(false)
+  useEffect(() => {
+    if (drawerOpen) drawer.current?.querySelector<HTMLElement>('[data-rail-toggle]')?.focus()
+    else if (drawerWasOpen.current) document.querySelector<HTMLElement>('[data-sidebar-open]')?.focus()
+    drawerWasOpen.current = drawerOpen
+  }, [drawerOpen])
   const [dialog, setDialog] = useState<'new' | 'session-settings' | 'shortcuts' | 'palette' | null>(null)
   const [workspaceCommands, setWorkspaceCommands] = useState<Command[]>([])
   const [openPending, setOpenPending] = useState(0)
@@ -358,6 +367,7 @@ export default function App() {
   useShortcuts((name) => {
     if (name === 'help') setDialog('shortcuts')
     else if (name === 'palette') setDialog((d) => (d === 'palette' ? null : 'palette'))
+    else if (name === 'sidebar') setRailCollapsed((c) => !c)
     else if (route.kind !== 'session' || !session) return false
     else setShortcut((s) => ({ name, n: (s?.n ?? 0) + 1 }))
   })
@@ -368,7 +378,7 @@ export default function App() {
       { id: 'settings', label: 'Open settings', group: 'Actions', run: () => go('/settings/session') },
       { id: 'theme', label: theme === 'dark' ? 'Use light theme' : 'Use dark theme', group: 'Actions', run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
       { id: 'shortcuts', label: 'Show keyboard shortcuts', group: 'Actions', keys: '?', run: () => setDialog('shortcuts') },
-      { id: 'rail', label: railCollapsed ? 'Expand session list' : 'Collapse session list', group: 'Actions', run: () => setRailCollapsed((c) => !c) },
+      { id: 'rail', label: railCollapsed ? 'Expand session list' : 'Collapse session list', group: 'Actions', keys: '⌘B', run: () => setRailCollapsed((c) => !c) },
       ...(route.kind === 'session' && session ? workspaceCommands : []),
       ...sessions.map((s) => ({ id: `s:${s.id}`, label: s.title || 'Untitled', group: 'Sessions', run: () => select(s.id) })),
     ],
@@ -381,6 +391,7 @@ export default function App() {
       stream={stream}
       strip={strip}
       onToggleSidebar={() => setRailCollapsed((c) => !c)}
+      sidebarToggle={narrow && railCollapsed}
       onTogglePanel={extra?.onTogglePanel ?? (() => {})}
       interrupted={extra?.interrupted}
       onResumeInterrupted={extra?.onResumeInterrupted}
@@ -452,11 +463,31 @@ export default function App() {
 
   return (
     <div className="flex h-dvh overflow-hidden bg-ground text-ink">
-      {!firstRun && profiles !== null && narrow && !railCollapsed && (
-        <div className="fixed inset-0 z-40 bg-scrim/40" aria-hidden onClick={() => setRailCollapsed(true)} />
+      {!firstRun && profiles !== null && narrow && (
+        <div
+          className={`fixed inset-0 z-40 bg-scrim/40 transition-opacity duration-200 ease-standard ${drawerOpen ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+          aria-hidden
+          onClick={() => setRailCollapsed(true)}
+        />
       )}
-      {!firstRun && profiles !== null && !(narrow && railCollapsed) && (
-        <div className={narrow ? 'fixed inset-y-0 left-0 z-50 shadow-lg' : 'contents'}>
+      {!firstRun && profiles !== null && (
+        <div
+          ref={drawer}
+          className={
+            narrow
+              ? `fixed inset-y-0 left-0 z-50 transition-transform ease-standard ${drawerOpen ? 'translate-x-0 shadow-lg duration-250' : '-translate-x-full duration-200'}`
+              : 'contents'
+          }
+          inert={narrow && !drawerOpen}
+          aria-hidden={narrow && !drawerOpen ? true : undefined}
+          data-overlay={drawerOpen ? '' : undefined}
+          onKeyDown={(event) => {
+            if (drawerOpen && event.key === 'Escape' && !event.defaultPrevented) {
+              event.preventDefault()
+              setRailCollapsed(true)
+            }
+          }}
+        >
         <SessionRail
           sessions={sessions}
           selectedId={route.kind === 'session' ? (session?.id ?? null) : null}
@@ -476,6 +507,8 @@ export default function App() {
             }
           }}
           collapsed={narrow ? false : railCollapsed}
+          drawer={narrow}
+          onToggle={() => setRailCollapsed((c) => !c)}
         />
         </div>
       )}

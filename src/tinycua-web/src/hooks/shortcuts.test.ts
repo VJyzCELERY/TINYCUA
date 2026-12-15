@@ -23,6 +23,12 @@ describe('shortcutFor', () => {
     expect(shortcutFor(key('6'), plain)).toBeNull()
   })
 
+  test('Cmd/Ctrl+B toggles the sidebar anywhere', () => {
+    expect(shortcutFor(key('b', { metaKey: true }), { ...plain, editable: true, composer: true })).toBe('sidebar')
+    expect(shortcutFor(key('B', { ctrlKey: true }), plain)).toBe('sidebar')
+    expect(shortcutFor(key('b'), plain)).toBeNull()
+  })
+
   test('Cmd/Ctrl+K opens the palette anywhere', () => {
     expect(shortcutFor(key('k', { metaKey: true }), { ...plain, editable: true })).toBe('palette')
     expect(shortcutFor(key('k', { ctrlKey: true }), plain)).toBe('palette')

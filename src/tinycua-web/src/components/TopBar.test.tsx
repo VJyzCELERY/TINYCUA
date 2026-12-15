@@ -98,3 +98,16 @@ test('has no model picker, approval-mode toggle or theme button', () => {
   expect(screen.queryByRole('group', { name: 'Approval mode' })).toBeNull()
   expect(screen.queryByRole('button', { name: /theme/ })).toBeNull()
 })
+
+test('shows the sidebar toggle only when the rail is hidden', () => {
+  // Condition: by default the rail carries its own toggle; on a narrow screen it is hidden.
+  // Expected: no toggle by default; with sidebarToggle an Open sidebar button that reports itself closed.
+  const onToggleSidebar = vi.fn()
+  const { rerender } = strip({ onToggleSidebar })
+  expect(screen.queryByRole('button', { name: 'Open sidebar' })).toBeNull()
+  rerender(<TopBar session={session} stream="open" onToggleSidebar={onToggleSidebar} onTogglePanel={vi.fn()} sidebarToggle />)
+  const toggle = screen.getByRole('button', { name: 'Open sidebar' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(toggle)
+  expect(onToggleSidebar).toHaveBeenCalled()
+})

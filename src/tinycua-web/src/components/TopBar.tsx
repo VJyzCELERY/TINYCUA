@@ -3,6 +3,7 @@ import type { Session } from '../api/types'
 import type { StreamStatus } from '../api/useEventStream'
 import type { StatusGroup } from '../state/session'
 import { shortId } from '../state/agentIds'
+import { SidebarIcon } from './icons'
 import { PathLabel } from './PathLabel'
 import { STATUS_GROUPS } from './statusGroups'
 import { StatusMark } from './StatusMark'
@@ -19,6 +20,8 @@ interface Props {
   session: Session | null
   stream: StreamStatus | null
   onToggleSidebar: () => void
+  /** Show the Open sidebar button: the rail is hidden, so it cannot carry its own toggle. */
+  sidebarToggle?: boolean
   onTogglePanel: () => void
   strip?: StripCounts
   /** Interrupted worker ids (FR-047). */
@@ -109,9 +112,18 @@ export function TopBar(props: Props) {
   const need = strip?.counts.need ?? 0
   return (
     <header className="flex min-h-13 flex-wrap items-center gap-x-3 gap-y-1 border-b border-rule bg-sheet px-3 py-1.5">
-      <button className="btn btn-ghost btn-xs" onClick={props.onToggleSidebar} aria-label="Toggle sidebar">
-        ☰
-      </button>
+      {props.sidebarToggle && (
+        <button
+          className="btn btn-ghost btn-xs size-8 shrink-0 p-0 text-muted hover:text-ink"
+          onClick={props.onToggleSidebar}
+          aria-label="Open sidebar"
+          aria-expanded={false}
+          title="Open sidebar (⌘B)"
+          data-sidebar-open
+        >
+          <SidebarIcon />
+        </button>
+      )}
       <div className="min-w-0 flex-1">
         <h1 className="truncate text-base font-semibold">{session ? session.title || 'Untitled' : 'TinyCUA'}</h1>
         {session && <PathLabel label="workdir" path={session.workdir} className="max-w-xl" />}
@@ -126,7 +138,7 @@ export function TopBar(props: Props) {
           aria-label={panelOpen ? 'Hide side panel' : need > 0 ? `Show side panel (${need} need you)` : 'Show side panel'}
           aria-pressed={panelOpen}
         >
-          ▯
+          <SidebarIcon side="right" open={panelOpen} />
           {!panelOpen && need > 0 && (
             <span aria-hidden className="absolute -top-1 -right-1 rounded-full bg-action px-1 text-[10px] font-semibold text-on-action">
               {need}

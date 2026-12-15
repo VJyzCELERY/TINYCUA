@@ -1,7 +1,7 @@
 /** Global keyboard shortcuts (FR-032): one document handler with text-field and overlay guards. */
 import { useEffect, useRef } from 'react'
 
-export type Shortcut = 'interrupt' | 'help' | 'palette' | 'approval' | `view:${1 | 2 | 3 | 4 | 5}`
+export type Shortcut = 'interrupt' | 'help' | 'palette' | 'sidebar' | 'approval' | `view:${1 | 2 | 3 | 4 | 5}`
 
 export interface KeyContext {
   /** Focus is in a text field. */
@@ -15,6 +15,7 @@ export interface KeyContext {
 /** Every shortcut, for the `?` sheet and the command palette. */
 export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: '⌘K / Ctrl+K', action: 'Open the command palette' },
+  { keys: '⌘B / Ctrl+B', action: 'Show or hide the session list' },
   { keys: 'A', action: 'Jump to the next pending approval' },
   { keys: 'Esc', action: "Interrupt the main agent's turn (closes an open dialog first)" },
   { keys: '1 – 5', action: 'Open Agents, Tasks, Trace, Changes or Screen' },
@@ -24,6 +25,7 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
 
 export function shortcutFor(event: KeyboardEvent, ctx: KeyContext): Shortcut | null {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') return 'palette'
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'b') return 'sidebar'
   if (event.metaKey || event.ctrlKey || event.altKey) return null
   if (event.key === 'Escape') return ctx.overlay || (ctx.editable && !ctx.composer) ? null : 'interrupt'
   if (ctx.editable || ctx.overlay) return null

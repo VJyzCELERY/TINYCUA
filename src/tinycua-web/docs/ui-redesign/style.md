@@ -138,7 +138,7 @@ Rules:
 
 - **Spacing (4 px base):** 4, 8, 12, 16, 24, 32, 48.
 - **Shell:**
-  - Session sidebar: 264 px (collapsed 64 px).
+  - Session sidebar: 256 px (collapsed 56 px; below 600 px a drawer over the page).
   - Call strip: 52 px.
   - Conversation column: max 760 px, centred.
   - Work panel: 440 px by default (min 320 px, max 60% of the window; width persisted).
@@ -256,7 +256,10 @@ PROJECTS                         ≡  +     ← header: filter menu, New project
 - **Fork:** the menu item has a second line, "New session with this conversation as context · same folder". The new session opens with a composer chip "Forked from <title>" (`ground` fill, 8 px radius, ×), plus "· earlier turns trimmed" when that applies.
 - **Delete confirm:** a danger dialog, "Delete "<title>"? Its agents stop and its history is removed. This can't be undone.", with Delete (danger, filled) and Cancel (focused by default).
 - **Foot:** Settings. (Compare is a follow-up outside this redesign.)
-- Collapsed to 64 px, the sidebar shows project initials with their marks and badges only.
+- **Toggle:** the first button of the header, a sidebar icon (a window with a left column, filled while open) with `aria-expanded`. It reads "Collapse sidebar", "Expand sidebar" or, in the drawer, "Close sidebar". ⌘B / Ctrl+B does the same from anywhere.
+- **Icons:** the filter is a funnel with a 6 px `action` dot while a filter other than All is on; it is never the same glyph as the toggle.
+- **Collapsed** to 56 px, the sidebar keeps the toggle in the same place and shows actions, not sessions: New session, Filter, a needs-you button (the awaiting mark and the total pending count) that opens the first session waiting for the user, and Settings at the foot. Hiding the sessions keeps "something needs you" visible.
+- **Below 600 px** the sidebar is a drawer over a `scrim` at 40%. The call strip shows "Open sidebar" only while it is closed. Opening moves focus to "Close sidebar"; Esc, a tap on the scrim or choosing a session closes it, and focus returns to "Open sidebar". While open it blocks the page shortcuts, so Esc never interrupts the agent.
 
 ### 6.6 Call strip
 
@@ -294,7 +297,7 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
   - **Open:** a `heading-1` label in `muted`, with a "⋯" ghost button on the right holding "Close all tabs" and "Reset panel".
   - **Tiles:** 96 px tall, 16 px radius, `tile` fill and no border. Each has a 20 px icon top-left and the kind name in `text-base` bottom-left. They sit in a grid of `minmax(120px, 1fr)` columns with a 12 px gap. Hover gives the `action-soft` fill and focus the standard ring. The order is Agents, Tasks, Trace, Changes, Screen.
 - **Expanded:** the panel covers the conversation column; the sidebar and call strip stay. Content keeps its max widths (tables full width, goal and chat text at most 72 characters per line).
-- **Hidden:** the panel collapses to nothing. The call strip's ▯ button shows the number of needs-you approvals as a badge, so hiding the panel never hides that something needs the user.
+- **Hidden:** the panel collapses to nothing. The call strip's panel button (a window with a right column, filled while open) shows the number of needs-you approvals as a badge, so hiding the panel never hides that something needs the user.
 - Tab icons are inline SVG, 16 px, 1.5 px stroke: Agents (a people outline), Tasks (a checklist), Trace (stacked lines), Changes (a ± square), Screen (a monitor).
 - **Agents table:** columns are agent (mark, role, 8-character id suffix, indent), status, context bar, current task and actions. The header is sticky, and actions show on hover and focus.
 - **Speed readout:** tabular figures in `text-sm` `muted`, always shown as an estimate, for example "≈ 42 t/s", with the tooltip "Estimated in your browser from stream timing". The live readout updates at most once per second and never animates. In trace steps it sits after the token count. Calls not watched live show "—" with the tooltip "Speed is only measured while this page is open".
@@ -328,6 +331,7 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
 
 - 150 ms for hover and press, 200 ms for panels, sheets and an arriving approval, with `cubic-bezier(0.2, 0, 0, 1)`.
 - Only state changes move: an approval arriving, a row's status changing (a 1 s `action-soft` flash), sheets opening, an attachment chip appearing, the running mark.
+- The sidebar's width eases over 200 ms between its two forms and the new content fades in over 180 ms. The narrow-screen drawer slides in over 250 ms and out over 200 ms while the scrim fades.
 - Nothing animates on load. Under `prefers-reduced-motion` everything is instant and the running mark is static.
 
 ## 8. Copy and Voice

@@ -61,6 +61,32 @@ test('? opens the shortcut sheet and Cmd+K the command palette', async () => {
   expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
 })
 
+test('Cmd+B collapses and expands the session rail', async () => {
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  render(<App />)
+  await screen.findByRole('button', { name: 'Fix bug' })
+  fireEvent.keyDown(document.body, { key: 'b', metaKey: true })
+  expect(screen.getByRole('button', { name: 'Expand sidebar' })).toBeInTheDocument()
+  fireEvent.keyDown(document.body, { key: 'b', ctrlKey: true })
+  expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBeInTheDocument()
+})
+
+test('on a narrow screen the rail is a drawer that Escape closes', async () => {
+  // Condition: the window is narrow; the user opens the drawer, then presses Escape.
+  // Expected: the drawer takes focus, Escape closes it without interrupting, focus returns to Open sidebar.
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('600px'), addEventListener() {}, removeEventListener() {} }))
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  render(<App />)
+  const open = await screen.findByRole('button', { name: 'Open sidebar' })
+  expect(screen.queryByRole('navigation', { name: 'Sessions' })).toBeNull()
+  fireEvent.click(open)
+  const close = screen.getByRole('button', { name: 'Close sidebar' })
+  expect(close).toHaveFocus()
+  fireEvent.keyDown(close, { key: 'Escape' })
+  expect(screen.queryByRole('navigation', { name: 'Sessions' })).toBeNull()
+  expect(screen.getByRole('button', { name: 'Open sidebar' })).toHaveFocus()
+})
+
 test('after saving the first profile the first-run page stays to offer Start', async () => {
   // Condition: no profiles; the user saves one.
   // Expected: the page confirms the save and offers to start a session instead of leaving.

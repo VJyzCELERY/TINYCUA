@@ -30,6 +30,13 @@
   --font-display: "DM Serif Display", Georgia, serif;
 
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --animate-fade-in: fade-in 180ms var(--ease-standard);
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
 }
 
 @layer base {

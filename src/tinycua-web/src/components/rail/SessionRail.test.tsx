@@ -25,6 +25,7 @@ function rail(over: Partial<Parameters<typeof SessionRail>[0]> = {}) {
     onSettings: vi.fn(),
     onRenamed: vi.fn(),
     onDeleted: vi.fn(),
+    onToggle: vi.fn(),
     collapsed: false,
     ...over,
   }
@@ -91,7 +92,38 @@ test('delete asks for confirmation that names the session', async () => {
   await waitFor(() => expect(props.onDeleted).toHaveBeenCalledWith('s2'))
 })
 
-test('collapsed shows initials with the pending count', () => {
+test('the sidebar toggle sits in the rail header and collapses it', () => {
+  const props = rail()
+  const toggle = screen.getByRole('button', { name: 'Collapse sidebar' })
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  fireEvent.click(toggle)
+  expect(props.onToggle).toHaveBeenCalled()
+})
+
+test('in a drawer the toggle closes the sidebar', () => {
+  rail({ drawer: true })
+  expect(screen.getByRole('button', { name: 'Close sidebar' })).toHaveAttribute('aria-expanded', 'true')
+})
+
+test('collapsed shows actions, not one letter per session', () => {
+  const props = rail({ collapsed: true })
+  expect(screen.getByRole('button', { name: 'Expand sidebar' })).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.getByRole('button', { name: 'New session' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Filter sessions' })).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Settings' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: /Login bug/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '2 need you. Open the next session' }))
+  expect(props.onSelect).toHaveBeenCalledWith('s1')
+})
+
+test('collapsed hides the needs-you button when nothing waits', () => {
+  rail({ collapsed: true, status: {} })
+  expect(screen.queryByRole('button', { name: /need you/ })).toBeNull()
+})
+
+test('the filter can be changed from the collapsed rail', () => {
   rail({ collapsed: true })
-  expect(screen.getByRole('button', { name: /Login bug, 2 pending/ })).toHaveTextContent('L')
+  fireEvent.click(screen.getByRole('button', { name: 'Filter sessions' }))
+  fireEvent.click(screen.getByRole('menuitemradio', { name: 'Running' }))
+  expect(localStorage.getItem('tinycua-rail-filter')).toBe('live')
 })
