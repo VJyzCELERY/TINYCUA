@@ -163,22 +163,6 @@ export function SidePanel({ sessionId, state, dispatch, workdir, maxContext, pan
             +
           </button>
         </div>
-        <button
-          className="grid size-9 shrink-0 place-items-center rounded-full text-ink hover:bg-action-soft"
-          aria-label={panel.expanded ? 'Restore panel' : 'Expand panel'}
-          aria-pressed={panel.expanded}
-          title={panel.expanded ? 'Restore panel (Esc)' : 'Expand panel'}
-          onClick={() => panelDispatch({ type: 'expand' })}
-        >
-          ⤢
-        </button>
-        <button
-          className="grid size-9 shrink-0 place-items-center rounded-full bg-ground text-ink hover:bg-action-soft"
-          aria-label="Hide panel"
-          onClick={() => panelDispatch({ type: 'toggle' })}
-        >
-          ▯
-        </button>
       </div>
       <div id="panel-view" role="tabpanel" aria-labelledby={`panel-tab-${panel.selected}`} className="min-h-0 flex-1 overflow-y-auto">
         {view}

@@ -39,6 +39,21 @@ test('lists sessions in the rail and opens one from its route', async () => {
   expect(screen.getByRole('textbox', { name: 'Message' })).toBeInTheDocument()
 })
 
+test('the side panel has no expand or hide button and slides out when hidden', async () => {
+  // Condition: a session is open; the user hides the side panel from the top bar.
+  // Expected: the panel header carries no expand or hide button; hidden, the panel stays mounted but inert.
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  window.location.hash = '#/s/s1'
+  render(<App />)
+  const panel = await screen.findByRole('complementary', { name: 'Side panel' })
+  expect(screen.queryByRole('button', { name: /Expand panel|Restore panel|Hide panel/ })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Hide side panel' }))
+  const sheet = panel.closest('[data-side-panel]')
+  expect(sheet).toHaveAttribute('inert')
+  fireEvent.click(screen.getByRole('button', { name: 'Show side panel' }))
+  expect(sheet).not.toHaveAttribute('inert')
+})
+
 test('the settings route shows the settings page and Back returns', async () => {
   // Condition: the URL is #/settings/display.
   // Expected: the Settings page opens on Display; Back leaves the settings route.

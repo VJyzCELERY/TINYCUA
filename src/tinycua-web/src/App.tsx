@@ -76,14 +76,16 @@ function readWidth(): number {
 }
 
 /** Drag or arrow-key handle between the conversation and the side panel. */
-function PanelResizer({ width, onWidth }: { width: number; onWidth: (w: number) => void }) {
+function PanelResizer({ width, onWidth, onDrag }: { width: number; onWidth: (w: number) => void; onDrag: (dragging: boolean) => void }) {
   function onPointerDown(event: React.PointerEvent) {
     event.preventDefault()
     const startX = event.clientX
     const start = width
     const move = (e: PointerEvent) => onWidth(clampWidth(start + startX - e.clientX))
+    onDrag(true)
     const up = () => {
       window.removeEventListener('pointermove', move)
+      onDrag(false)
       window.removeEventListener('pointerup', up)
     }
     window.addEventListener('pointermove', move)
@@ -138,10 +140,11 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
   // On a narrow screen the panel is a full-screen sheet, so the chat shows first.
   const [panel, panelDispatch] = useReducer(panelReducer, session.id, (id: string) => {
     const saved = loadPanel(id)
-    return window.matchMedia?.('(max-width: 900px)').matches ? { ...saved, open: false, expanded: false } : saved
+    return window.matchMedia?.('(max-width: 900px)').matches ? { ...saved, open: false } : saved
   })
   const [width, setWidth] = useState(readWidth)
   const [prefill, setPrefill] = useState<DraftRequest | null>(null)
+  const [resizing, setResizing] = useState(false)
   const [filter, setFilter] = useState<StatusGroup | null>(null)
   const [approvalsOpen, setApprovalsOpen] = useState(false)
   const [awayEvents, setAwayEvents] = useState<StreamEvent[]>([])
@@ -200,8 +203,7 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
     if (!shortcut) return
     const { name } = shortcut
     if (name === 'interrupt') {
-      if (panel.expanded) panelDispatch({ type: 'collapse' })
-      else if (mainBusy) api.interrupt(session.id).catch((e: unknown) => setActionError(errorMessage(e)))
+      if (mainBusy) api.interrupt(session.id).catch((e: unknown) => setActionError(errorMessage(e)))
     } else if (name === 'approval') {
       if (!focusNextApproval() && pendingIds.size > 0) setApprovalsOpen(true)
     } else if (name.startsWith('view:')) {
@@ -246,7 +248,7 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
           </p>
         )}
         <div className="flex min-h-0 flex-1">
-          <main className={`min-w-0 flex-1 ${panelOpen && panel.expanded ? 'hidden' : ''}`}>
+          <main className="min-w-0 flex-1">
             <ChatView
               sessionId={session.id}
               state={state}
@@ -261,29 +263,31 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
               banner={<AwaySummary sessionId={session.id} events={awayEvents} lastSeq={state.lastSeq} lastAt={state.lastAt} pendingIds={pendingIds} />}
             />
           </main>
-          {panelOpen && (
-            <>
-              {!panel.expanded && <PanelResizer width={width} onWidth={setWidth} />}
-              <div
-                style={panel.expanded ? undefined : { width }}
-                className={`min-w-0 border-l border-rule bg-sheet max-[900px]:fixed max-[900px]:inset-0 max-[900px]:z-30 max-[900px]:w-full! ${panel.expanded ? 'flex-1' : 'max-w-[60vw] max-[900px]:max-w-none'}`}
-              >
-                <SidePanel
-                  sessionId={session.id}
-                  state={state}
-                  dispatch={dispatch}
-                  workdir={session.workdir}
-                  maxContext={profile?.max_context}
-                  panel={panel}
-                  panelDispatch={panelDispatch}
-                  work={work}
-                  summaries={summaries}
-                  filter={filter}
-                  onClearFilter={() => setFilter(null)}
-                />
-              </div>
-            </>
-          )}
+          {panelOpen && <PanelResizer width={width} onWidth={setWidth} onDrag={setResizing} />}
+          {/* The panel stays mounted so it can slide: its width eases to 0 (below 900 px the sheet slides off). */}
+          <div
+            data-side-panel
+            inert={!panelOpen}
+            aria-hidden={panelOpen ? undefined : true}
+            style={{ width: panelOpen ? width : 0 }}
+            className={`max-w-[60vw] shrink-0 overflow-hidden transition-[width,translate] ease-standard max-[900px]:fixed max-[900px]:inset-0 max-[900px]:z-30 max-[900px]:w-full! max-[900px]:max-w-none ${resizing ? 'duration-0' : panelOpen ? 'duration-250' : 'duration-200 max-[900px]:translate-x-full'}`}
+          >
+            <div style={{ width }} className="h-full min-w-0 max-w-[60vw] border-l border-rule bg-sheet max-[900px]:w-full! max-[900px]:max-w-none">
+              <SidePanel
+                sessionId={session.id}
+                state={state}
+                dispatch={dispatch}
+                workdir={session.workdir}
+                maxContext={profile?.max_context}
+                panel={panel}
+                panelDispatch={panelDispatch}
+                work={work}
+                summaries={summaries}
+                filter={filter}
+                onClearFilter={() => setFilter(null)}
+              />
+            </div>
+          </div>
         </div>
       </AgentLinks>
     </WorkspaceContext.Provider>

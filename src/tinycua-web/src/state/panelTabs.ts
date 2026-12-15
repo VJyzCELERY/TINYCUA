@@ -11,7 +11,6 @@ export interface PanelState {
   tabs: PanelTab[]
   selected: number
   open: boolean
-  expanded: boolean
 }
 
 export type PanelAction =
@@ -23,13 +22,11 @@ export type PanelAction =
   | { type: 'reset' }
   | { type: 'toggle' }
   | { type: 'show' }
-  | { type: 'expand' }
-  | { type: 'collapse' }
 
 const KINDS = new Set(['agents', 'tasks', 'trace', 'changes', 'screen', 'new'])
 const NEW_PAGE: PanelTab = { kind: 'new' }
 
-export const defaultPanel = (): PanelState => ({ tabs: [{ kind: 'agents' }], selected: 0, open: true, expanded: false })
+export const defaultPanel = (): PanelState => ({ tabs: [{ kind: 'agents' }], selected: 0, open: true })
 
 const same = (a: PanelTab, b: PanelTab) => a.kind === b.kind && (a.scope ?? null) === (b.scope ?? null)
 
@@ -64,13 +61,9 @@ export function panelReducer(state: PanelState, action: PanelAction): PanelState
     case 'reset':
       return defaultPanel()
     case 'toggle':
-      return { ...state, open: !state.open, expanded: state.open ? false : state.expanded }
+      return { ...state, open: !state.open }
     case 'show':
       return { ...state, open: true }
-    case 'expand':
-      return { ...state, open: true, expanded: !state.expanded }
-    case 'collapse':
-      return state.expanded ? { ...state, expanded: false } : state
   }
 }
 
@@ -87,7 +80,7 @@ export function loadPanel(sessionId: string): PanelState {
       .map((t) => (t.scope ? { kind: t.kind, scope: t.scope } : { kind: t.kind }))
     if (tabs.length === 0) return defaultPanel()
     const selected = Number.isInteger(value.selected) ? Math.min(Math.max(0, value.selected as number), tabs.length - 1) : 0
-    return { tabs, selected, open: value.open !== false, expanded: value.expanded === true }
+    return { tabs, selected, open: value.open !== false }
   } catch {
     return defaultPanel()
   }

@@ -279,7 +279,7 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
 
 ```text
 ┌────────────────────────────────────────────────┐
-│ [▤ Agents ×] [≡ Trace · W·3fa1 ×] [+]    ⤢   ▯ │  ← 52 px header
+│ [▤ Agents ×] [≡ Trace · W·3fa1 ×] [+]          │  ← 52 px header
 ├────────────────────────────────────────────────┤
 │ focused view                                   │
 └────────────────────────────────────────────────┘
@@ -290,14 +290,12 @@ The panel shows one focused view at a time on `sheet`, with a 1 px `rule` on its
   - The selected tab has a `tile` fill with `ink` text and its × always shown; other tabs have no fill and `muted` text, with `action-soft` on hover. The fill is a weak cue on its own (1.2:1 against `sheet` in dark mode), so selection is also carried by the text colour, the visible ×, and `aria-selected`. Measured on `#2A3657`: `ink` 9.9, `muted` 4.9.
   - A scoped tab shows its scope after a middle dot ("Trace · W·3fa1", "Changes · app.py"), truncated at 24 characters with the full name in the tooltip.
   - "+" is a 32 px ghost icon button after the last tab, labelled "New tab". The strip scrolls horizontally and keeps the selected tab in view.
-  - On the right, two 36 px round ghost icon buttons: expand ⤢ ("Expand panel" / "Restore panel") and the panel toggle ▯ ("Hide panel"). The toggle on a `ground` circle marks it as the panel's main control.
 - **Keyboard:** the strip is a `tablist`. Arrow keys move between tabs, Delete or Backspace on a focused tab closes it, and the 1–5 keys open or focus a tab of that kind.
 - **New-tab page:**
   - **Search:** a 56 px pill (full radius) on `ground` with `shadow-sm` in light mode, a 20 px search icon and the placeholder "Search agents, tasks or files" in `muted` `text-base`. It sits a third of the way down the panel. Results replace the tiles as a list grouped by kind (Agents, Tasks, Files), with the status mark where one applies; Enter opens the first.
   - **Open:** a `heading-1` label in `muted`, with a "⋯" ghost button on the right holding "Close all tabs" and "Reset panel".
   - **Tiles:** 96 px tall, 16 px radius, `tile` fill and no border. Each has a 20 px icon top-left and the kind name in `text-base` bottom-left. They sit in a grid of `minmax(120px, 1fr)` columns with a 12 px gap. Hover gives the `action-soft` fill and focus the standard ring. The order is Agents, Tasks, Trace, Changes, Screen.
-- **Expanded:** the panel covers the conversation column; the sidebar and call strip stay. Content keeps its max widths (tables full width, goal and chat text at most 72 characters per line).
-- **Hidden:** the panel collapses to nothing. The call strip's panel button (a window with a right column, filled while open) shows the number of needs-you approvals as a badge, so hiding the panel never hides that something needs the user.
+- **Hidden:** the call strip's panel button is the only toggle. The panel eases its width to nothing (250 ms open, 200 ms close, `ease-standard`); below 900 px the full-screen sheet slides off to the right instead. It stays mounted but `inert` while hidden, and resizing by drag never animates. That button (a window with a right column, filled while open) shows the number of needs-you approvals as a badge, so hiding the panel never hides that something needs the user.
 - Tab icons are inline SVG, 16 px, 1.5 px stroke: Agents (a people outline), Tasks (a checklist), Trace (stacked lines), Changes (a ± square), Screen (a monitor).
 - **Agents table:** columns are agent (mark, role, 8-character id suffix, indent), status, context bar, current task and actions. The header is sticky, and actions show on hover and focus.
 - **Speed readout:** tabular figures in `text-sm` `muted`, always shown as an estimate, for example "≈ 42 t/s", with the tooltip "Estimated in your browser from stream timing". The live readout updates at most once per second and never animates. In trace steps it sits after the token count. Calls not watched live show "—" with the tooltip "Speed is only measured while this page is open".

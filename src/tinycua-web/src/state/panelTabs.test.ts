@@ -49,15 +49,15 @@ describe('panel tabs', () => {
     let s = open(defaultPanel(), 'tasks')
     s = panelReducer(s, { type: 'close-all' })
     expect(s.tabs).toEqual([{ kind: 'new' }])
-    s = panelReducer(panelReducer(s, { type: 'expand' }), { type: 'reset' })
+    s = panelReducer(panelReducer(s, { type: 'toggle' }), { type: 'reset' })
     expect(s).toEqual(defaultPanel())
   })
 })
 
 describe('persistence', () => {
   test('restores per session and drops unknown kinds', () => {
-    savePanel('s1', { tabs: [{ kind: 'trace', scope: 'w1' }, { kind: 'bogus' as never }], selected: 0, open: true, expanded: true })
-    expect(loadPanel('s1')).toEqual({ tabs: [{ kind: 'trace', scope: 'w1' }], selected: 0, open: true, expanded: true })
+    savePanel('s1', { tabs: [{ kind: 'trace', scope: 'w1' }, { kind: 'bogus' as never }], selected: 0, open: true })
+    expect(loadPanel('s1')).toEqual({ tabs: [{ kind: 'trace', scope: 'w1' }], selected: 0, open: true })
     expect(loadPanel('s2')).toEqual(defaultPanel())
   })
 
