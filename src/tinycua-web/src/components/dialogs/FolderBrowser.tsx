@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { api, errorMessage } from '../../api/client'
+import { api, ApiError, errorMessage } from '../../api/client'
 import type { FolderEntry, FolderListing } from '../../api/types'
 
 interface Props {
@@ -72,6 +72,25 @@ function PlaceIcon({ kind }: { kind: 'home' | 'computer' | 'recent' | 'folder' }
   return <FolderIcon className="text-action" />
 }
 
+function NewFolderIcon() {
+  return (
+    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden>
+      <path d="M2.75 6a1.5 1.5 0 0 1 1.5-1.5h3.4l1.6 1.7h6.5a1.5 1.5 0 0 1 1.5 1.5v6.8a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5Z" />
+      <path d="M10 8.75v4.5M7.75 11h4.5" />
+    </svg>
+  )
+}
+
+const UNTITLED = 'untitled folder'
+
+/** Why a new folder could not be made, in the picker's words. */
+function createError(e: unknown, name: string): string {
+  if (e instanceof ApiError && e.status === 409) return `A folder named "${name}" already exists here.`
+  if (e instanceof ApiError && e.status === 403) return "TinyCUA can't create a folder here."
+  if (e instanceof ApiError && e.status === 405) return "This server can't create folders."
+  return errorMessage(e)
+}
+
 interface History {
   paths: (string | null)[]
   at: number
@@ -82,8 +101,8 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
   const titleId = useId()
   const listId = useId()
   const listbox = useRef<HTMLDivElement>(null)
-  // An object, so asking for the same folder again reloads it.
-  const [request, setRequest] = useState<{ path?: string }>({ path: start })
+  // An object, so asking for the same folder again reloads it; `select` picks a row once loaded.
+  const [request, setRequest] = useState<{ path?: string; select?: string }>({ path: start })
   const [history, setHistory] = useState<History>({ paths: [start ?? null], at: 0 })
   const [listing, setListing] = useState<FolderListing | null>(null)
   const [home, setHome] = useState<FolderListing | null>(null)
@@ -92,6 +111,8 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
   const [selected, setSelected] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState<Sort>('name')
+  // The inline "New folder" row: its draft name, whether it is being made, and why it failed.
+  const [creating, setCreating] = useState<{ name: string; busy: boolean; error: string | null } | null>(null)
 
   // The home folder gives the standard places; it is also the first listing without `start`.
   useEffect(() => {
@@ -114,7 +135,11 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
         setListing(next)
         if (request.path === undefined) setHome(next)
         setHistory((h) => (h.paths[h.at] === null ? { ...h, paths: h.paths.with(h.at, next.path) } : h))
-        setSelected(null)
+        setSelected(request.select ?? null)
+        if (request.select) {
+          const at = next.folders.findIndex((f) => f.path === request.select)
+          requestAnimationFrame(() => document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: 'nearest' }))
+        }
         setError(null)
         setPending(false)
       },
@@ -127,7 +152,7 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
     return () => {
       live = false
     }
-  }, [request])
+  }, [request, listId])
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
@@ -135,10 +160,27 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
     return () => previous?.focus?.()
   }, [])
 
-  function load(path: string) {
+  function load(path: string, select?: string) {
     setPending(true)
     setQuery('')
-    setRequest({ path })
+    setCreating(null)
+    setRequest({ path, select })
+  }
+
+  async function createFolder() {
+    if (!creating || creating.busy || !listing) return
+    const name = creating.name.trim()
+    if (!name) {
+      setCreating({ ...creating, error: 'Type a name for the folder.' })
+      return
+    }
+    setCreating({ ...creating, busy: true, error: null })
+    try {
+      const made = await api.createFolder(listing.path, name)
+      load(listing.path, made.path)
+    } catch (e) {
+      setCreating((c) => c && { ...c, busy: false, error: createError(e, name) })
+    }
   }
 
   function go(path: string) {
@@ -316,6 +358,20 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
               >
                 ↑
               </button>
+              <button
+                type="button"
+                className="grid size-9 place-items-center rounded-lg bg-tile text-action hover:bg-action-soft disabled:opacity-40"
+                aria-label="New folder"
+                title={listing && !listing.writable ? "Read-only: can't add a folder here" : 'New folder'}
+                disabled={!listing || !listing.writable || pending}
+                onClick={() => {
+                  setQuery('')
+                  setSelected(null)
+                  setCreating({ name: UNTITLED, busy: false, error: null })
+                }}
+              >
+                <NewFolderIcon />
+              </button>
               <label className="relative flex min-w-40 flex-1 items-center">
                 <FolderIcon className="pointer-events-none absolute left-2.5 text-action" />
                 <select
@@ -374,6 +430,47 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
             </p>
           )}
 
+            {creating && (
+              <div className="mx-2 mt-2 rounded-md bg-action-soft px-3 py-1.5">
+                <div className="flex items-center gap-2">
+                  <FolderIcon className="text-action" />
+                  <input
+                    aria-label="New folder name"
+                    aria-invalid={!!creating.error}
+                    aria-describedby={creating.error ? `${listId}-new-error` : undefined}
+                    className="input min-h-8 flex-1 py-0.5 text-sm"
+                    value={creating.name}
+                    disabled={creating.busy}
+                    autoFocus
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setCreating({ ...creating, name: e.target.value, error: null })}
+                    onKeyDown={(e) => {
+                      // Keep these keys from the list and from the picker's own Escape.
+                      e.stopPropagation()
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void createFolder()
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault()
+                        setCreating(null)
+                        listbox.current?.focus()
+                      }
+                    }}
+                  />
+                  <button type="button" className="btn btn-xs btn-primary" disabled={creating.busy} onClick={() => void createFolder()}>
+                    Create
+                  </button>
+                  <button type="button" className="btn btn-xs btn-ghost" disabled={creating.busy} onClick={() => setCreating(null)}>
+                    Cancel
+                  </button>
+                </div>
+                {creating.error && (
+                  <p id={`${listId}-new-error`} role="alert" className="mt-1 pl-7 text-xs text-danger">
+                    {creating.error}
+                  </p>
+                )}
+              </div>
+            )}
           <div
             ref={listbox}
             role="listbox"
@@ -385,7 +482,7 @@ export function FolderBrowser({ start, recent = [], onUse, onClose }: Props) {
             onClick={(e) => e.target === e.currentTarget && setSelected(null)}
           >
             {rows}
-            {listing && shown.length === 0 && (
+            {listing && shown.length === 0 && !creating && (
               <p className="px-5 py-6 text-sm text-muted">{query.trim() ? 'No folders match.' : 'No sub-folders.'}</p>
             )}
             {listing?.truncated && !query && <p className="px-5 py-2 text-xs text-muted">Only the first 500 folders are shown.</p>}

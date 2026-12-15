@@ -6,6 +6,7 @@ import type {
   FrameEntry,
   ProfileTestResult,
   FileChange,
+  FolderEntry,
   FolderListing,
   ModelProfile,
   ModelProfileInput,
@@ -87,6 +88,8 @@ export const api = {
   putSettings: (patch: Partial<Settings>) => request<Settings>('PUT', '/api/settings', patch),
   listFolders: (path?: string) =>
     request<FolderListing>('GET', path ? `/api/folders?path=${encodeURIComponent(path)}` : '/api/folders'),
+  /** Make the folder `name` directly inside the existing absolute folder `parent`. */
+  createFolder: (parent: string, name: string) => request<FolderEntry>('POST', '/api/folders', { parent, name }),
 
   listProfiles: () => request<ModelProfile[]>('GET', '/api/model-profiles'),
   createProfile: (input: ModelProfileInput) =>

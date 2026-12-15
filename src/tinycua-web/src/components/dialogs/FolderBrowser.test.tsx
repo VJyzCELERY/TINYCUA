@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { api } from '../../api/client'
+import { api, ApiError } from '../../api/client'
 import type { FolderListing } from '../../api/types'
 import { FolderBrowser } from './FolderBrowser'
 
@@ -115,4 +115,63 @@ test('recent workdirs are offered as places and Escape cancels', async () => {
   await waitFor(() => expect(list).toHaveBeenLastCalledWith('/home/me/Documents/proj'))
   fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
   expect(onClose).toHaveBeenCalled()
+})
+
+test('New folder makes a folder here, selects it, and Use takes its path', async () => {
+  // Condition: the user adds "Work" inside their home folder.
+  // Expected: the server is asked for /home/me + Work, the list reloads with it selected, Use returns its path.
+  const { list, onUse } = open()
+  await waitFor(() => expect(rows()).toHaveLength(3))
+  const work = { name: 'Work', path: '/home/me/Work', modified: now, writable: true }
+  const create = vi.spyOn(api, 'createFolder').mockImplementation(async () => {
+    TREE['/home/me'] = { ...TREE['/home/me'], folders: [...TREE['/home/me'].folders, work] }
+    return work
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+  const name = screen.getByRole('textbox', { name: 'New folder name' })
+  expect(name).toHaveValue('untitled folder')
+  fireEvent.change(name, { target: { value: 'Work' } })
+  fireEvent.keyDown(name, { key: 'Enter' })
+  expect(create).toHaveBeenCalledWith('/home/me', 'Work')
+  await waitFor(() => expect(rows().find((r) => r.textContent?.includes('Work'))).toHaveAttribute('aria-selected', 'true'))
+  expect(list).toHaveBeenLastCalledWith('/home/me')
+  expect(screen.queryByRole('textbox', { name: 'New folder name' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }))
+  expect(onUse).toHaveBeenCalledWith('/home/me/Work')
+  TREE['/home/me'] = { ...TREE['/home/me'], folders: TREE['/home/me'].folders.filter((f) => f !== work) }
+})
+
+test('a taken name keeps the new-folder row with the reason, and Escape cancels only that row', async () => {
+  const { onClose } = open()
+  await waitFor(() => expect(rows()).toHaveLength(3))
+  vi.spyOn(api, 'createFolder').mockRejectedValue(new ApiError(409, 'conflict', 'a file or folder with this name exists'))
+  fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+  const name = screen.getByRole('textbox', { name: 'New folder name' })
+  fireEvent.change(name, { target: { value: 'Documents' } })
+  fireEvent.keyDown(name, { key: 'Enter' })
+  expect(await screen.findByText('A folder named "Documents" already exists here.')).toBeInTheDocument()
+  expect(name).toHaveValue('Documents')
+  fireEvent.keyDown(name, { key: 'Escape' })
+  expect(screen.queryByRole('textbox', { name: 'New folder name' })).toBeNull()
+  expect(onClose).not.toHaveBeenCalled()
+})
+
+test('New folder is off in a read-only folder and for an empty name', async () => {
+  // Condition: the user opens the read-only "locked" folder, then a writable one with a blank name.
+  // Expected: New folder is disabled in "locked"; a blank name is never sent.
+  TREE['/home/me/locked'] = { path: '/home/me/locked', parent: '/home/me', writable: false, folders: [], truncated: false }
+  const create = vi.spyOn(api, 'createFolder')
+  const { list } = open()
+  await waitFor(() => expect(rows()).toHaveLength(3))
+  fireEvent.doubleClick(rows()[2])
+  await waitFor(() => expect(list).toHaveBeenLastCalledWith('/home/me/locked'))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'New folder' })).toBeDisabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+  await waitFor(() => expect(screen.getByRole('button', { name: 'New folder' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'New folder' }))
+  const name = screen.getByRole('textbox', { name: 'New folder name' })
+  fireEvent.change(name, { target: { value: '   ' } })
+  fireEvent.keyDown(name, { key: 'Enter' })
+  expect(create).not.toHaveBeenCalled()
+  delete TREE['/home/me/locked']
 })
