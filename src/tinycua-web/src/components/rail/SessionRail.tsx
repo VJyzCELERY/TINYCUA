@@ -30,11 +30,26 @@ const FILTERS: { value: RailFilter; label: string }[] = [
   { value: 'ended', label: 'Ended' },
 ]
 
+/** Running: a dot with a pulsing halo. Finished and not yet opened: a still dot. */
 function rowMark(st: RailStatus | undefined) {
   if (!st) return null
   if (st.pending > 0) return <StatusMark status="awaiting_approval" hideLabel />
-  if (st.live > 0) return <StatusMark status="running" hideLabel />
+  if (st.live > 0)
+    return (
+      <span data-dot="running" aria-hidden className="relative grid size-2.5 place-items-center">
+        <span className="absolute size-2.5 animate-ping rounded-full bg-action opacity-60 motion-reduce:animate-none" />
+        <span className="relative size-2 rounded-full bg-action" />
+      </span>
+    )
+  if (st.finished) return <span data-dot="finished" aria-hidden className="block size-2 rounded-full bg-online" />
   return null
+}
+
+function rowState(st: RailStatus | undefined): string {
+  if (st?.pending) return `, ${st.pending} pending`
+  if (st?.live) return ', running'
+  if (st?.finished) return ', finished'
+  return ''
 }
 
 const ICON_BUTTON = 'btn btn-ghost btn-xs relative size-8 shrink-0 p-0 text-muted hover:text-ink'
@@ -330,7 +345,8 @@ export function SessionRail({ sessions, selectedId, status, onSelect, onNew, onS
                       <button
                         className={`flex h-9 w-full items-center gap-2 rounded-lg pr-8 pl-2 text-left text-sm ${current ? 'bg-action-soft' : 'hover:bg-action-soft'}`}
                         aria-current={current ? 'page' : undefined}
-                        aria-label={`${title}${st?.pending ? `, ${st.pending} pending` : ''}`}
+                        aria-label={`${title}${rowState(st)}`}
+                        title={st?.live ? 'Running' : st?.finished ? 'Finished' : undefined}
                         onClick={() => onSelect(s.id)}
                         onContextMenu={(e) => {
                           e.preventDefault()
@@ -343,7 +359,7 @@ export function SessionRail({ sessions, selectedId, status, onSelect, onNew, onS
                           }
                         }}
                       >
-                        <span className="w-2.5 shrink-0">{rowMark(st)}</span>
+                        <span className="grid w-2.5 shrink-0 place-items-center">{rowMark(st)}</span>
                         <span className="min-w-0 flex-1 truncate">{title}</span>
                         {st?.pending ? (
                           <span className="shrink-0 rounded-full bg-action px-1.5 text-[11px] font-semibold text-on-action">{st.pending} pending</span>

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { Session } from '../api/types'
-import { dayGroups, filterSessions, relativeTime, toMs } from './rail'
+import { dayGroups, filterSessions, nextRailStatus, relativeTime, toMs } from './rail'
 
 const DAY = 86_400
 function session(id: string, updated: number): Session {
@@ -47,5 +47,24 @@ describe('filterSessions', () => {
     ['ended', ['c']],
   ] as const)('%s', (filter, ids) => {
     expect(filterSessions(sessions, status, filter).map((s) => s.id)).toEqual(ids)
+  })
+})
+
+describe('nextRailStatus', () => {
+  test('marks a session finished when its last live agent stops', () => {
+    expect(nextRailStatus({ pending: 0, live: 1 }, { pending: 0, live: 0 })).toEqual({ pending: 0, live: 0, finished: true })
+  })
+
+  test('keeps the finished mark across later polls', () => {
+    expect(nextRailStatus({ pending: 0, live: 0, finished: true }, { pending: 0, live: 0 }).finished).toBe(true)
+  })
+
+  test('a new run or a pending approval clears the finished mark', () => {
+    expect(nextRailStatus({ pending: 0, live: 0, finished: true }, { pending: 0, live: 1 }).finished).toBe(false)
+    expect(nextRailStatus({ pending: 0, live: 1 }, { pending: 1, live: 0 }).finished).toBe(false)
+  })
+
+  test('a session first seen idle is not finished', () => {
+    expect(nextRailStatus(undefined, { pending: 0, live: 0 }).finished).toBe(false)
   })
 })

@@ -7,6 +7,15 @@ export type RailFilter = 'all' | 'need' | 'live' | 'ended'
 export interface RailStatus {
   pending: number
   live: number
+  /** Its agents stopped while the session was not open, and it was not opened since. */
+  finished?: boolean
+}
+
+/** Status after a poll: a session whose last live agent stopped is finished until it runs again or needs you. */
+export function nextRailStatus(prev: RailStatus | undefined, polled: RailStatus): RailStatus {
+  const idle = polled.live === 0 && polled.pending === 0
+  const stopped = (prev?.live ?? 0) > 0 || prev?.finished === true
+  return { ...polled, finished: idle && stopped }
 }
 
 /** Milliseconds from a backend time (epoch seconds), epoch ms or an ISO string. */

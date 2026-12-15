@@ -39,6 +39,14 @@ test('groups sessions by day and shows pending counts as text', () => {
   expect(screen.getByText('2 pending')).toBeInTheDocument()
 })
 
+test('a running session shows a pulsing dot and a finished one a still dot', () => {
+  rail({ status: { s1: { pending: 0, live: 1 }, s2: { pending: 0, live: 0, finished: true } } })
+  const running = screen.getByRole('button', { name: 'Login bug, running' })
+  expect(running.querySelector('[data-dot="running"]')).not.toBeNull()
+  const done = screen.getByRole('button', { name: 'Docs pass, finished' })
+  expect(done.querySelector('[data-dot="finished"]')).not.toBeNull()
+})
+
 test('the Needs you filter keeps only sessions with a pending approval', () => {
   rail()
   fireEvent.click(screen.getByRole('button', { name: 'Filter sessions' }))
