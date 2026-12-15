@@ -7,6 +7,8 @@ export interface WorkspaceActions {
   openTab: (kind: PanelKind, scope?: string) => void
   /** Put text into the composer for the main agent without sending it. */
   prefill: (text: string) => void
+  /** The session's workdir, for editor links to changed files. */
+  workdir?: string
 }
 
 const noop: WorkspaceActions = { openTab: () => {}, prefill: () => {} }

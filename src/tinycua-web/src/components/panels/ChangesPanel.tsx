@@ -4,7 +4,9 @@ import type { AgentSummary, FileChange } from '../../api/types'
 import { commentQuote } from '../../state/diffComments'
 import type { SessionAction } from '../../state/session'
 import { steerAgent } from '../../state/steer'
+import { diffStats } from '../../state/changes'
 import { DiffView } from '../DiffView'
+import { EditorLink, LineCounts } from '../EditorLink'
 import { useWorkspace } from '../workspaceContext'
 
 const agentName = (id: string, agents: Record<string, AgentSummary>) => `${agents[id]?.role ?? id.replace(/-[0-9a-f]+$/, '')} ${id.split('-').pop()}`
@@ -92,9 +94,12 @@ export function ChangesPanel({ sessionId, version, path, onMissing, agents = {},
         </div>
       )}
       {changes.map((change) => (
-        <details key={change.id} className="card">
+        <details key={change.id} className="card" open={Boolean(path)}>
           <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
-            <code className="min-w-0 flex-1 truncate font-mono">{change.path}</code>
+            <code className="min-w-0 flex-1 truncate font-mono" title={change.path}>
+              {change.path}
+            </code>
+            <LineCounts {...diffStats(change.diff)} />
             {change.agent_run_id && (
               <button
                 className="text-xs text-action underline"
@@ -121,6 +126,7 @@ export function ChangesPanel({ sessionId, version, path, onMissing, agents = {},
                 Revert
               </button>
             )}
+            <EditorLink path={change.path} className="-my-1" />
           </summary>
           <div className="px-3 pb-3">
             <DiffView diff={change.diff} onComment={change.reverted_at ? undefined : (line, code, text) => comment(change, line, code, text)} />

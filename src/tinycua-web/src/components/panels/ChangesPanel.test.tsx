@@ -65,3 +65,15 @@ test('each change links to the trace of the agent that made it', async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'Trace of task_executor 0000e1e1' }))
   expect(openTab).toHaveBeenCalledWith('trace', 'task_executor-0000e1e1')
 })
+
+test('a scoped tab opens its diff with line counts and an editor link', async () => {
+  vi.spyOn(api, 'listChanges').mockResolvedValue([change])
+  render(
+    <WorkspaceContext.Provider value={{ openTab: vi.fn(), prefill: vi.fn(), workdir: '/w' }}>
+      <ChangesPanel sessionId="s1" version={0} path="src/a.py" />
+    </WorkspaceContext.Provider>,
+  )
+  expect(await screen.findByLabelText('Diff')).toBeVisible()
+  expect(screen.getByLabelText('1 added, 1 removed')).toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Open src/a.py in VS Code' })).toHaveAttribute('href', 'vscode://file/w/src/a.py')
+})

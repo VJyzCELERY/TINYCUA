@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useReducer, useState, type ComponentProps, type Dispatch, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState, type ComponentProps, type Dispatch, type ReactNode } from 'react'
 import { api, ApiError, errorMessage } from '../../api/client'
-import type { AgentSummary } from '../../api/types'
+import type { AgentSummary, FileChange } from '../../api/types'
+import { turnFiles } from '../../state/changes'
 import { emptyQueue, queueReducer } from '../../state/messageQueue'
 import { type SessionAction, type SessionState } from '../../state/session'
 import { useAgentConversation } from '../../state/useAgentConversation'
@@ -45,6 +46,23 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
   const busy = mainBusy || inFlight
   const pending = Object.values(state.approvals).filter((a) => a.status === 'pending')
   const agents = state.agentOrder.map((id) => state.agents[id])
+  const [changes, setChanges] = useState<FileChange[]>([])
+  useEffect(() => {
+    let cancelled = false
+    api.listChanges(sessionId).then(
+      (rows) => !cancelled && setChanges(rows),
+      () => {}, // No cards without the list; the Changes tab shows the error.
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, state.changesVersion])
+  // The running turn gets its card once it ends.
+  const fileCards = useMemo(() => {
+    const cards = turnFiles(items, changes)
+    if (mainBusy && items.length > 0) cards.delete(items[items.length - 1].seq)
+    return cards
+  }, [items, changes, mainBusy])
   const workerRunning = agents.some((a) => a.role === WORKER_ROLE && a.status === 'running')
 
   const post = useCallback(
@@ -142,6 +160,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         liveReport={mainBusy && !inFlight ? state.lastReport : null}
         gap={state.mainId ? Boolean(state.gaps[state.mainId]) : false}
         onRewind={disabledReason ? undefined : rewind}
+        fileCards={fileCards}
       >
         {banner}
         {approvalsOpen && pending.length > 0 ? (

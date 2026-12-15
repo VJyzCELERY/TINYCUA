@@ -15,14 +15,16 @@ export interface WorkerReport {
 }
 
 export type ChatItem =
-  | { kind: 'user'; seq: number; text: string }
-  | { kind: 'report'; seq: number; report: WorkerReport }
+  | { kind: 'user'; seq: number; text: string; at?: number }
+  | { kind: 'report'; seq: number; report: WorkerReport; at?: number }
   | {
       kind: 'assistant'
       seq: number
       text: string
       reasoning: string
       tools: ToolItem[]
+      /** Stored time (epoch seconds), from servers that send it. */
+      at?: number
       /** Set when this reply belongs to a main turn started by a worker report (FR-045). */
       reportOn?: WorkerReport
     }
@@ -71,10 +73,11 @@ export function buildChat(messages: TraceMessage[]): ChatItem[] {
   let reportOn: WorkerReport | undefined
   for (const m of messages) {
     const text = textOf(m.content)
+    const at = typeof m.created_at === 'number' ? { at: m.created_at } : {}
     if (m.role === 'user') {
       const report = parseWorkerReport(text)
       reportOn = report ?? undefined
-      items.push(report ? { kind: 'report', seq: m.seq, report } : { kind: 'user', seq: m.seq, text })
+      items.push(report ? { kind: 'report', seq: m.seq, report, ...at } : { kind: 'user', seq: m.seq, text, ...at })
     } else if (m.role === 'assistant') {
       const tools = (m.tool_calls ?? []).map((call) => ({
         id: call.id,
@@ -82,7 +85,7 @@ export function buildChat(messages: TraceMessage[]): ChatItem[] {
         arguments: parseArgs(call.function.arguments),
         ...(results.has(call.id) ? { result: results.get(call.id) } : {}),
       }))
-      items.push({ kind: 'assistant', seq: m.seq, text, reasoning: m.reasoning_content ?? '', tools, ...(reportOn ? { reportOn } : {}) })
+      items.push({ kind: 'assistant', seq: m.seq, text, reasoning: m.reasoning_content ?? '', tools, ...at, ...(reportOn ? { reportOn } : {}) })
     }
   }
   return items

@@ -1,3 +1,4 @@
+import { EDITOR_NAMES, type Editor } from '../state/changes'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorMessage } from '../api/client'
 import type { ApprovalMode, ModelProfile, Session, SessionInput, Settings } from '../api/types'
@@ -164,9 +165,15 @@ const DETAILS: { value: ChatDetail; label: string }[] = [
   { value: 'verbose', label: 'Verbose' },
 ]
 
+const EDITORS: { value: Editor; label: string }[] = [
+  ...(Object.entries(EDITOR_NAMES) as [Editor, string][]).map(([value, label]) => ({ value, label })),
+  { value: 'off', label: 'Off' },
+]
+
 function DisplaySection({ theme, onThemeChange }: { theme: Theme; onThemeChange: (t: Theme) => void }) {
   const [showTps, setShowTps] = usePref('showTps')
   const [detail, setDetail] = usePref('detail')
+  const [editor, setEditor] = usePref('editor')
   return (
     <div className="space-y-4">
       <div role="radiogroup" aria-label="Conversation detail" className="space-y-1 text-sm">
@@ -178,6 +185,16 @@ function DisplaySection({ theme, onThemeChange }: { theme: Theme; onThemeChange:
           </label>
         ))}
         <p className="text-xs text-muted">Reasoning expands the model's thinking. Verbose also expands every tool call.</p>
+      </div>
+      <div role="radiogroup" aria-label="Open files in" className="space-y-1 text-sm">
+        <span className="label block">Open files in</span>
+        {EDITORS.map((e) => (
+          <label key={e.value} className="mr-4 inline-flex items-center gap-1.5">
+            <input type="radio" name="editor" checked={editor === e.value} onChange={() => setEditor(e.value)} />
+            {e.label}
+          </label>
+        ))}
+        <p className="text-xs text-muted">The ↗ beside a changed file opens it in this editor. It must be installed on this computer.</p>
       </div>
       <Switch label="Show generation speed (tokens/s)" hint="Hides speed readouts everywhere. Token counts stay." checked={showTps === 'on'} onChange={(on) => setShowTps(on ? 'on' : 'off')} />
       <div role="radiogroup" aria-label="Theme" className="space-y-1 text-sm">

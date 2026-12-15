@@ -9,6 +9,7 @@ export const PREFS = {
   notify: { key: 'tinycua-notify', fallback: 'off', allowed: ['on', 'off'] },
   showTps: { key: 'tinycua-show-tps', fallback: 'on', allowed: ['on', 'off'] },
   railFilter: { key: 'tinycua-rail-filter', fallback: 'all', allowed: ['all', 'need', 'live', 'ended'] },
+  editor: { key: 'tinycua-editor', fallback: 'vscode', allowed: ['vscode', 'cursor', 'zed', 'off'] },
 } as const
 
 type PrefName = keyof typeof PREFS

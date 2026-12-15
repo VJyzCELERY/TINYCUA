@@ -1,6 +1,8 @@
 import { useEffect, useRef, type ReactNode } from 'react'
+import type { FileSummary } from '../../state/changes'
 import type { ChatItem, WorkerReport } from '../../state/chat'
 import type { LiveSegment } from '../../state/session'
+import { ChangedFiles } from './ChangedFiles'
 import { AssistantBlock, ChatItemView, UserBubble } from './Messages'
 import { ToolDraftView } from './ToolCallView'
 
@@ -25,6 +27,8 @@ interface Props {
   gap?: boolean
   /** Rewind to before a user message and send text in its place (main chat only). */
   onRewind?: (seq: number, text: string) => void
+  /** Files each turn changed, by the seq of the item the card follows (main chat only). */
+  fileCards?: Map<number, FileSummary[]>
 }
 
 /** Pixels from the bottom within which the view keeps following new output. */
@@ -47,6 +51,7 @@ export function AgentConversation({
   liveReport,
   gap = false,
   onRewind,
+  fileCards,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -66,9 +71,15 @@ export function AgentConversation({
     <div ref={scroller} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto" aria-live="polite">
       <div className={`space-y-4 ${className}`}>
         {empty && emptyText && <p className="pt-20 text-center text-muted">{emptyText}</p>}
-        {items.map((item) => (
-          <ChatItemView key={item.seq} item={item} agentId={agentId} name={name} onRewind={onRewind} />
-        ))}
+        {items.map((item) => {
+          const files = fileCards?.get(item.seq)
+          return (
+            <div key={item.seq}>
+              <ChatItemView item={item} agentId={agentId} name={name} onRewind={onRewind} />
+              {files && <ChangedFiles files={files} />}
+            </div>
+          )
+        })}
         {pendingUser.map((text, i) => (
           <UserBubble key={`pending-${i}`} text={text} queued />
         ))}

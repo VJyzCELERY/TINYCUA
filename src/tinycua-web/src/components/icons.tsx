@@ -76,3 +76,21 @@ export function StopIcon({ size }: { size?: number }) {
     </Icon>
   )
 }
+
+/** A code file: angle brackets, for a changed file row. */
+export function CodeIcon({ size }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5" />
+    </Icon>
+  )
+}
+
+/** Open elsewhere: an arrow leaving to the top right. */
+export function ExternalIcon({ size }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M5 11 11 5M6 5h5v5" />
+    </Icon>
+  )
+}

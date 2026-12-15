@@ -166,8 +166,8 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
   useEffect(() => localStorage.setItem(PANEL_WIDTH_KEY, String(width)), [width])
 
   const actions = useMemo<WorkspaceActions>(
-    () => ({ openTab, prefill: (text) => setPrefill((p) => ({ text, n: (p?.n ?? 0) + 1 })) }),
-    [openTab],
+    () => ({ openTab, prefill: (text) => setPrefill((p) => ({ text, n: (p?.n ?? 0) + 1 })), workdir: session.workdir }),
+    [openTab, session.workdir],
   )
   const agents = useMemo(() => state.agentOrder.map((id) => state.agents[id]).filter(Boolean), [state.agentOrder, state.agents])
   const counts = useMemo(() => statusCounts(agents), [agents])
