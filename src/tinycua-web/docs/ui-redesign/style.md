@@ -142,7 +142,7 @@ Rules:
   - Session sidebar: 256 px (collapsed 56 px; below 600 px a drawer over the page).
   - Call strip: 52 px.
   - Conversation column: max 760 px, centred.
-  - Work panel: 440 px by default (min 320 px, max 60% of the window; width persisted).
+  - Work panel: 560 px by default (min 560 px so the Agents table's columns never collide, max 60% of the window; width persisted). Where 60% of the window is narrower, the Agents table keeps a 544 px minimum and scrolls sideways.
 - **Breakpoints:** at 900 px and up, the full layout; from 600 to 899 px, the work panel becomes a sheet; below 600 px, read, approve and pause only. Always a 16 px side gutter and no horizontal page scroll.
 - **Rows:** 32 px comfortable, 28 px compact; tree indent 16 px per level.
 - **Radius:**

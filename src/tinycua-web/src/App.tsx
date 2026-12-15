@@ -63,7 +63,8 @@ function useMedia(query: string): boolean {
 }
 
 const PANEL_WIDTH_KEY = 'tinycua-panel-width'
-const PANEL_MIN = 320
+// The Agents table needs about 540 px before its columns collide.
+const PANEL_MIN = 560
 const PANEL_MAX = 960
 const VIEW_KEYS: PanelKind[] = ['agents', 'tasks', 'trace', 'changes', 'screen']
 const VIEW_LABELS: Record<PanelKind, string> = { agents: 'Agents', tasks: 'Tasks', trace: 'Trace', changes: 'Changes', screen: 'Screen' }
@@ -72,7 +73,7 @@ const clampWidth = (w: number) => Math.min(PANEL_MAX, Math.max(PANEL_MIN, Math.r
 
 function readWidth(): number {
   const n = Number(localStorage.getItem(PANEL_WIDTH_KEY))
-  return Number.isFinite(n) && n > 0 ? clampWidth(n) : 448
+  return Number.isFinite(n) && n > 0 ? clampWidth(n) : PANEL_MIN
 }
 
 /** Drag or arrow-key handle between the conversation and the side panel. */

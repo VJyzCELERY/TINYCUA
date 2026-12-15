@@ -197,7 +197,7 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
   )
 
   return (
-    <div className="text-sm">
+    <div className="overflow-x-auto text-sm">
       {filterBar}
       {error && (
         <p role="alert" className="px-3 py-2 text-danger">
@@ -214,7 +214,7 @@ export function AgentsPanel({ state, dispatch, selectedId, onSelect, workdir, ma
           </div>
         )
       ) : (
-        <table className="w-full table-fixed border-collapse">
+        <table className="w-full min-w-136 table-fixed border-collapse">
           <colgroup>
             <col />
             <col className="w-24" />

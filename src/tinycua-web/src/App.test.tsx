@@ -54,6 +54,22 @@ test('the side panel has no expand or hide button and slides out when hidden', a
   expect(sheet).not.toHaveAttribute('inert')
 })
 
+test('the side panel cannot be resized narrower than its table needs', async () => {
+  // Condition: a saved width of 300 px, then the user shrinks the panel further with the keyboard.
+  // Expected: the width is held at the 560 px minimum, so the Agents columns never overlap.
+  localStorage.setItem('tinycua-panel-width', '300')
+  serve({ '/api/sessions': [SESSION], '/api/model-profiles': [PROFILE] })
+  window.location.hash = '#/s/s1'
+  render(<App />)
+  const handle = await screen.findByRole('separator', { name: 'Resize side panel' })
+  expect(handle).toHaveAttribute('aria-valuemin', '560')
+  expect(handle).toHaveAttribute('aria-valuenow', '560')
+  fireEvent.keyDown(handle, { key: 'ArrowRight' })
+  expect(handle).toHaveAttribute('aria-valuenow', '560')
+  fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+  expect(handle).toHaveAttribute('aria-valuenow', '592')
+})
+
 test('the settings route shows the settings page and Back returns', async () => {
   // Condition: the URL is #/settings/display.
   // Expected: the Settings page opens on Display; Back leaves the settings route.
