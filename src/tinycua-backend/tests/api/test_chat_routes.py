@@ -26,6 +26,23 @@ async def test_send_message_returns_main_reply(client, session, script):
     assert messages[-1]["role"] == "assistant"
 
 
+async def test_agent_messages_include_created_at(client, session, script):
+    """Condition: a main agent replied to one message.
+
+    Expected: every stored message carries its numeric ``created_at`` time.
+    """
+    script.turns["main"] = [{"content": "Hello there!"}]
+    body = (
+        await client.post(
+            f"/api/sessions/{session['id']}/messages", json={"text": "hi"}
+        )
+    ).json()
+
+    messages = (await client.get(f"/api/agents/{body['main_id']}/messages")).json()
+
+    assert all(isinstance(m["created_at"], float) for m in messages)
+
+
 async def test_send_message_moves_session_to_top_of_list(client, session, tmp_path):
     """Condition: a newer session exists; a message goes to the older one.
 

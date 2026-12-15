@@ -675,14 +675,22 @@ async def _resume(rt: Runtime, row: dict[str, Any], message: str | None) -> None
 
 @agents.get("/agents/{agent_id}/messages")
 async def agent_messages(agent_id: str, request: Request) -> list[dict[str, Any]]:
-    """Return an agent's full stored transcript with ``seq`` numbers."""
+    """Return an agent's full stored transcript with ``seq`` and ``created_at``."""
     rt = _rt(request)
     await _agent(rt, agent_id)
     rows = await rt.db.fetch_all(
-        "SELECT seq, content_json FROM messages WHERE agent_run_id = ? ORDER BY seq",
+        "SELECT seq, content_json, created_at FROM messages"
+        " WHERE agent_run_id = ? ORDER BY seq",
         (agent_id,),
     )
-    return [{**json.loads(r["content_json"]), "seq": r["seq"]} for r in rows]
+    return [
+        {
+            **json.loads(r["content_json"]),
+            "seq": r["seq"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
 
 
 # --- trace, changes, approvals ---------------------------------------------
