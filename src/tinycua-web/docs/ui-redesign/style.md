@@ -200,7 +200,7 @@ Inputs are 36 px tall with a `sheet` fill, a 1 px `edge` border and an 8 px radi
 │ [▣ screenshot.png ×] [▤ notes.md ×]                              │  ← attachment chips (only when present)
 │ Ask the main agent…                                              │  ← textarea, 1–8 lines, then scrolls
 │                                                                  │
-│ [📎] [Qwen 3 8B · local ▾]                     [Stop] [Send ➤]  │  ← tool row
+│ [📎] [Qwen 3 8B · local ▾]                             (↑)  │  ← tool row
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -217,7 +217,7 @@ Inputs are 36 px tall with a `sheet` fill, a 1 px `edge` border and an 8 px radi
 - **Model picker:** a ghost dropdown button showing the profile name and model, for example "Qwen 3 8B · local". Its menu lists the profiles with model, vision flag and `max_context`, plus a final "Manage profiles…" entry that opens Settings.
   - Choosing a profile changes the session's model.
   - A one-line note under the card says: "Applies from the next turn. Running agents keep their model."
-- **Send:** a primary button on the right, which becomes Stop while the main turn runs. Send is disabled while the text is empty and no attachment is ready, and while any upload is in progress.
+- **Send / Stop:** one 36 px round button on the right. Idle, it is Send: an up arrow on an `action` fill. While the main turn runs it turns into Stop: a filled square on an `ink` fill (so `sheet` in dark mode), and Esc does the same. The fill eases and the icons cross-fade and scale over 200 ms, and it turns back into Send when the turn ends. Enter still queues a message during a run. A click within 400 ms of the swap is ignored, so a double-click on Send never stops the turn it started. Send is disabled (40% opacity) while the text is empty and no attachment is ready, and while any upload is in progress.
 - **Ask/YOLO is not in the composer.** It lives in Settings → Session (FR-020), and the call strip shows it only as a read-only label.
 
 ### 6.4 Messages (Claude and Codex-style conversation)

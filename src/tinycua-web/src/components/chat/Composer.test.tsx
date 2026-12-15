@@ -75,15 +75,47 @@ test('keeps the draft per session across remounts', () => {
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('half typed')
 })
 
-test('while a turn runs Send queues and Stop interrupts', () => {
+test('one button swaps between Send and Stop as a turn starts and ends', () => {
+  // Condition: idle, then a turn runs, then it ends.
+  // Expected: only Send while idle; only Stop while running (Enter still queues); Send again afterwards.
   const onSend = vi.fn()
   const onStop = vi.fn()
-  render(<Composer busy onSend={onSend} onStop={onStop} />)
-  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'next' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Queue' }))
+  const { rerender } = render(<Composer busy={false} onSend={onSend} onStop={onStop} />)
+  expect(screen.getByRole('button', { name: 'Send' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+
+  rerender(<Composer busy onSend={onSend} onStop={onStop} />)
+  expect(screen.queryByRole('button', { name: /Send|Queue/ })).toBeNull()
+  const box = screen.getByRole('textbox', { name: 'Message' })
+  fireEvent.change(box, { target: { value: 'next' } })
+  fireEvent.keyDown(box, { key: 'Enter' })
   expect(onSend).toHaveBeenCalledWith('next')
+  const stop = screen.getByRole('button', { name: 'Stop' })
+  expect(stop).toBeEnabled()
+  const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000)
+  fireEvent.click(stop)
+  now.mockRestore()
+  expect(onStop).toHaveBeenCalledTimes(1)
+
+  rerender(<Composer busy={false} onSend={onSend} onStop={onStop} />)
+  expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+})
+
+test('a click that lands just after Send turned into Stop does not stop the turn', () => {
+  // Condition: the user double-clicks Send; the second click arrives right after the turn starts.
+  // Expected: that click is ignored; a later deliberate click stops.
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  const onStop = vi.fn()
+  const { rerender } = render(<Composer busy={false} onSend={vi.fn()} onStop={onStop} />)
+  rerender(<Composer busy onSend={vi.fn()} onStop={onStop} />)
+  now.mockReturnValue(1200)
   fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
-  expect(onStop).toHaveBeenCalled()
+  expect(onStop).not.toHaveBeenCalled()
+  now.mockReturnValue(1600)
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  expect(onStop).toHaveBeenCalledTimes(1)
+  now.mockRestore()
 })
 
 function attachable(upload: (file: File, onProgress: (f: number) => void) => Promise<Attachment>) {

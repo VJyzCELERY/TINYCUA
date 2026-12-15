@@ -56,3 +56,21 @@ export function SettingsIcon({ size }: { size?: number }) {
     </Icon>
   )
 }
+
+/** Send: an arrow pointing up. */
+export function ArrowUpIcon({ size }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <path d="M8 13V3.5M3.75 7.5 8 3.25l4.25 4.25" />
+    </Icon>
+  )
+}
+
+/** Stop: a filled rounded square. */
+export function StopIcon({ size }: { size?: number }) {
+  return (
+    <Icon size={size}>
+      <rect x="4.25" y="4.25" width="7.5" height="7.5" rx="1.5" fill="currentColor" stroke="none" />
+    </Icon>
+  )
+}

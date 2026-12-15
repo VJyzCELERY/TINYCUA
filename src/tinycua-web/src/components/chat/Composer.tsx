@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AttachmentChips, attachedList, useAttachments } from './AttachmentChips'
 import type { ApprovalMode } from '../../api/types'
+import { ArrowUpIcon, StopIcon } from '../icons'
 import { ModelPicker, type ModelChoice } from './ModelPicker'
 
 export type { ModelChoice } from './ModelPicker'
@@ -14,7 +15,7 @@ export interface DraftRequest {
 interface Props {
   /** Keeps the draft per session and enables attachments. */
   sessionId?: string
-  /** The main turn is running: Send queues and Stop interrupts. */
+  /** The main turn is running: the Send button becomes Stop, and Enter queues. */
   busy: boolean
   onSend: (text: string) => void
   onStop: () => void
@@ -32,6 +33,9 @@ interface Props {
 }
 
 const draftKey = (sessionId: string) => `tinycua-draft-${sessionId}`
+
+/** A click this soon after Send turned into Stop is the tail of a double-click, not a stop. */
+const STOP_GUARD_MS = 400
 
 /** LanguageGUI prompt box: chips, message, and a tool row with attach, model, approval mode and Send (style.md §6.3). */
 export function Composer({ sessionId, busy, onSend, onStop, model, approval, prefill, restore, note, disabledReason }: Props) {
@@ -68,6 +72,16 @@ export function Composer({ sessionId, busy, onSend, onStop, model, approval, pre
   useEffect(() => {
     if (prefill) textarea.current?.focus()
   }, [prefill])
+
+  const busySince = useRef(-Infinity)
+  useEffect(() => {
+    if (busy) busySince.current = performance.now()
+  }, [busy])
+
+  function stop() {
+    if (performance.now() - busySince.current < STOP_GUARD_MS) return
+    onStop()
+  }
 
   const uploading = attachments.items.some((a) => a.status !== 'ready')
   const ready = attachments.items.some((a) => a.status === 'ready')
@@ -171,16 +185,23 @@ export function Composer({ sessionId, busy, onSend, onStop, model, approval, pre
                 </button>
               ))}
           </div>
-          <div className="ml-auto flex gap-2">
-            {busy && (
-              <button type="button" className="btn btn-danger" onClick={onStop} aria-keyshortcuts="Escape">
-                Stop
-              </button>
-            )}
-            <button type="submit" className="btn btn-primary" disabled={!canSend}>
-              {busy ? 'Queue' : 'Send'}
-            </button>
-          </div>
+          {/* One button: Send while idle, Stop while the main turn runs (Enter still queues). */}
+          <button
+            type={busy ? 'button' : 'submit'}
+            onClick={busy ? stop : undefined}
+            disabled={!busy && !canSend}
+            aria-label={busy ? 'Stop' : 'Send'}
+            title={busy ? 'Stop the main agent (Esc)' : 'Send (Enter)'}
+            aria-keyshortcuts={busy ? 'Escape' : 'Enter'}
+            className={`ml-auto grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-200 ease-standard disabled:cursor-not-allowed disabled:opacity-40 ${busy ? 'bg-ink text-sheet hover:bg-ink/85' : 'bg-action text-on-action hover:bg-action/85'}`}
+          >
+            <span aria-hidden className={`col-start-1 row-start-1 transition-[opacity,scale] duration-200 ease-standard ${busy ? 'scale-50 opacity-0' : 'scale-100 opacity-100'}`}>
+              <ArrowUpIcon size={18} />
+            </span>
+            <span aria-hidden className={`col-start-1 row-start-1 transition-[opacity,scale] duration-200 ease-standard ${busy ? 'scale-100 opacity-100' : 'scale-50 opacity-0'}`}>
+              <StopIcon size={18} />
+            </span>
+          </button>
         </div>
       </form>
       <div className="mt-1 space-y-0.5 px-2 text-xs text-muted">
