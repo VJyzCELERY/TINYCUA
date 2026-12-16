@@ -46,3 +46,10 @@ dev/
 reviews/
 tmp/
 *.lock
+
+# Local test env
+.env.test
+
+# Docker compose default workspace and data folders
+/workspace/
+/.tinycua/

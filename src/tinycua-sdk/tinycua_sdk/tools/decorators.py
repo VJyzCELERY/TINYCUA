@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import inspect
 import re
 import sys
@@ -21,6 +22,7 @@ class Tool:
     parameters: dict[str, Any]
     _callable: Callable | None
     dependencies: list[str]
+    can_end_run: bool
 
     def __init__(
         self,
@@ -29,6 +31,8 @@ class Tool:
         parameters: dict[str, Any] | None = None,
         _callable: Callable | None = None,
         dependencies: list[str] | None = None,
+        *,
+        can_end_run: bool = False,
     ) -> None:
         """Initialize a Tool instance.
 
@@ -38,6 +42,8 @@ class Tool:
             parameters: The tool parameters schema.
             _callable: The underlying callable.
             dependencies: List of external dependencies.
+            can_end_run: The tool may return ``StopRun`` to end an ``AgentRun``;
+                a tool batch holding it runs in call order.
 
         """
         self.name = name
@@ -45,6 +51,7 @@ class Tool:
         self.parameters = parameters or {}
         self._callable = _callable
         self.dependencies = dependencies or []
+        self.can_end_run = can_end_run
 
     def to_config(self) -> dict[str, Any]:
         """Return Responses API tool schema format."""
@@ -75,9 +82,27 @@ class Tool:
         return self.invoke(**kwargs)
 
     def invoke(self, **kwargs: Any) -> Any:
-        """Invoke the tool function with keyword arguments."""
+        """Invoke the tool function with keyword arguments.
+
+        Coerces each argument to its JSON-schema-declared type first, because
+        local models routinely emit ints/bools as strings (e.g. ``"7"`` for an
+        ``integer`` param) which would otherwise crash the tool
+        (``'<' not supported between str and int``). Scalars, strings, arrays,
+        and objects are all coerced; an uncoercible value raises a clear error
+        instead of a confusing TypeError deep in the tool.
+        """
         if self._callable is None:
             raise RuntimeError(f"Tool {self.name} has no function to invoke")
+        properties = self.parameters.get("properties") if isinstance(self.parameters, dict) else None
+        if isinstance(properties, dict) and properties:
+            coerced: dict[str, Any] = {}
+            for key, value in kwargs.items():
+                schema = properties.get(key)
+                if isinstance(schema, dict):
+                    coerced[key] = _coerce_arg(value, schema)
+                else:
+                    coerced[key] = value
+            return self._callable(**coerced)
         return self._callable(**kwargs)
 
     @classmethod
@@ -173,6 +198,7 @@ class Tool:
         dependencies: list[str] | None = None,
         *,
         name: str | None = None,
+        can_end_run: bool = False,
     ) -> "Tool":
         """Create a Tool from a function by inspecting its signature and docstring.
 
@@ -180,6 +206,7 @@ class Tool:
             fn: The function to convert into a Tool.
             dependencies: Optional list of external dependency names.
             name: Optional override for the tool name (defaults to function name).
+            can_end_run: The tool may return ``StopRun`` (see ``Tool``).
 
         Returns:
             A Tool instance with generated schema.
@@ -187,6 +214,19 @@ class Tool:
         """
         sig = inspect.signature(fn)
         docstring = fn.__doc__ or ""
+
+        # Resolve PEP 563 string annotations (``from __future__ import
+        # annotations`` makes ``param.annotation`` a str like "int"). Only
+        # swap in the evaluated hint when the raw annotation is a string —
+        # otherwise keep the raw annotation so Annotated/Union/Optional
+        # metadata (e.g. Annotated[str, "description"]) survives for
+        # ``type_to_json_schema`` to extract.
+        try:
+            from typing import get_type_hints
+
+            hints = get_type_hints(fn, include_extras=True)
+        except Exception:  # noqa: BLE001 - best-effort; signature fallback below.
+            hints = {}
 
         param_descriptions = _parse_param_descriptions(docstring)
 
@@ -200,7 +240,16 @@ class Tool:
                 continue
             if param_name in ("self", "cls") and i == 0:
                 continue
-            schema = type_to_json_schema(param.annotation)
+            raw_annotation = param.annotation
+            annotation = hints.get(param_name, raw_annotation)
+            # Only use the evaluated hint when the raw annotation was a PEP 563
+            # string; otherwise prefer the raw annotation (preserves Annotated
+            # metadata and already-resolved type objects).
+            if isinstance(raw_annotation, str) and annotation is not raw_annotation:
+                pass
+            else:
+                annotation = raw_annotation
+            schema = type_to_json_schema(annotation)
             params[param_name] = schema
             if param.default is inspect.Parameter.empty:
                 required.append(param_name)
@@ -222,6 +271,7 @@ class Tool:
             },
             _callable=fn,
             dependencies=dependencies or [],
+            can_end_run=can_end_run,
         )
 
 
@@ -269,6 +319,7 @@ def tool(
     *,
     name: str | None = None,
     dependencies: list[str] | None = None,
+    can_end_run: bool = False,
 ) -> Tool | Callable[[Callable], Tool]:
     """Decorator to convert a function into a Tool.
 
@@ -289,21 +340,109 @@ def tool(
         fn: The function to convert. If None, returns a decorator.
         name: Optional override for the tool name (defaults to function name).
         dependencies: Optional list of external dependency package names.
+        can_end_run: The tool may return ``StopRun`` to end an ``AgentRun``.
 
     Returns:
         A Tool instance, or a decorator function if fn is None.
     """
-    if fn is None:
 
-        def decorator(f: Callable) -> Tool:
-            return Tool.from_callable(f, name=name, dependencies=dependencies or [])
+    def decorator(f: Callable) -> Tool:
+        return Tool.from_callable(
+            f, name=name, dependencies=dependencies or [], can_end_run=can_end_run
+        )
 
-        return decorator
-
-    return Tool.from_callable(fn, name=name, dependencies=dependencies or [])
+    return decorator if fn is None else decorator(fn)
 
 
 __all__ = ["Tool", "tool"]
+
+
+_TRUE_STRINGS = frozenset({"true", "1", "yes", "on"})
+_FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
+
+
+def _to_integer(value: Any) -> Any:
+    if isinstance(value, bool | float):
+        return int(value)
+    if isinstance(value, str):
+        return int(value.strip())
+    return value
+
+
+def _to_number(value: Any) -> Any:
+    # int is a valid number: keep it int (callers may slice with it).
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        return int(stripped) if stripped.lstrip("-+").isdigit() else float(stripped)
+    return value
+
+
+def _to_boolean(value: Any) -> Any:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in _TRUE_STRINGS:
+            return True
+        if normalized in _FALSE_STRINGS:
+            return False
+    return value
+
+
+def _to_string(value: Any) -> Any:
+    return str(value) if isinstance(value, int | float | bool) else value
+
+
+def _from_json(value: Any, kind: type, opener: str) -> Any:
+    if not isinstance(value, str) or not value.strip().startswith(opener):
+        return value
+    try:
+        parsed = json.loads(value.strip())
+    except json.JSONDecodeError:
+        return value
+    return parsed if isinstance(parsed, kind) else value
+
+
+_COERCERS: dict[str, Any] = {
+    "integer": _to_integer,
+    "number": _to_number,
+    "boolean": _to_boolean,
+    "string": _to_string,
+    "array": lambda v: _from_json(v, list, "["),
+    "object": lambda v: _from_json(v, dict, "{"),
+}
+
+
+def _coerce_arg(value: Any, schema: dict[str, Any]) -> Any:
+    """Coerce a value to its JSON-schema-declared type.
+
+    Local models routinely emit ints/bools/numbers as strings; this keeps typed
+    tools working. Coercion is best-effort: an uncoercible value is returned
+    unchanged so the tool's own validation reports a clean error. ``None`` is
+    passed through.
+
+    Args:
+        value: Argument value from the model.
+        schema: JSON schema of the parameter.
+
+    Returns:
+        The coerced value, or ``value`` unchanged when coercion fails.
+    """
+    if value is None:
+        return None
+    declared = schema.get("type")
+    candidates = declared if isinstance(declared, list) else [declared]
+    for candidate in candidates:
+        coerce = _COERCERS.get(candidate)
+        if coerce is None:
+            continue
+        try:
+            return coerce(value)
+        except (TypeError, ValueError):
+            continue
+    return value
 
 
 _load_counter: int = 0

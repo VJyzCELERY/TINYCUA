@@ -4,7 +4,8 @@ SUBPROJECTS := \
 	src/tinycua-backend \
 	src/tinycua-sdk \
 	src/tinycua-finetune \
-	src/tinycua
+	src/tinycua \
+	src/tinycua-web
 
 .PHONY: install lint test clean
 

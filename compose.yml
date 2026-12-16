@@ -1,0 +1,37 @@
+services:
+  tinycua:
+    build: .
+    image: tinycua:local
+    init: true
+    ports:
+      # Loopback only: the API has no authentication.
+      - "127.0.0.1:${TINYCUA_PORT:-48765}:48765"
+    volumes:
+      # Set in .env (see .env.example): a host folder, or the name of the
+      # `tinycua-data` volume below. It must be on a Linux filesystem: the
+      # sandbox's overlay upper dirs live here, and overlayfs cannot use the
+      # container's own overlay root, a macOS folder or a Windows folder.
+      - ${TINYCUA_DATA:-./.tinycua/TINYCUA_DATA}:/data
+      # Host folder sessions can use as their workdir. It is mounted under its
+      # own path, so a file has the same path in the container and on the host.
+      # Windows paths cannot be container paths: there TINYCUA_WORKSPACE_TARGET
+      # names the container path instead (install.ps1 sets /workspace).
+      - ${TINYCUA_WORKSPACE:-./workspace}:${TINYCUA_WORKSPACE_TARGET:-${TINYCUA_WORKSPACE:-${PWD}/workspace}}
+    environment:
+      # The workspace as the host and as the container see it, so the web UI's
+      # editor links can open its files on this computer.
+      TINYCUA_HOST_WORKSPACE: ${TINYCUA_WORKSPACE:-${PWD}/workspace}
+      TINYCUA_SERVER_WORKSPACE: ${TINYCUA_WORKSPACE_TARGET:-${TINYCUA_WORKSPACE:-${PWD}/workspace}}
+    security_opt:
+      # bubblewrap creates user/mount namespaces, which Docker's default
+      # seccomp and AppArmor profiles block.
+      - seccomp=unconfined
+      - apparmor=unconfined
+    shm_size: 1gb
+    extra_hosts:
+      # Reach a model server on the host at http://host.docker.internal:<port>.
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  # Used only when TINYCUA_DATA=tinycua-data.
+  tinycua-data:

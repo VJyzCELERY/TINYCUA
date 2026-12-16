@@ -1,0 +1,186 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Design tokens: docs/ui-redesign/style.md §2 and §3. Light values here, dark overrides below. */
+@theme {
+  --color-ink: #1E2A4A;
+  --color-muted: #5C6A88;
+  --color-ground: #F5F7FA;
+  --color-sheet: #FFFFFF;
+  --color-sidebar: #FFFFFF;
+  --color-tile: #F5F7FA;
+  --color-rule: #E3E7EE;
+  --color-edge: #7D89A3;
+  --color-action: #1A6FD6;
+  --color-on-action: #FFFFFF;
+  --color-danger: #B3261E;
+  --color-warn: #8A5A00;
+  --color-add: #1A6E33;
+  --color-online: var(--color-add);
+  --color-action-soft: color-mix(in srgb, var(--color-action) 10%, transparent);
+  --color-scrim: #0F1629;
+
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 0.06);
+  --shadow-md: 0 4px 12px rgb(16 24 40 / 0.08);
+  --shadow-lg: 0 12px 32px rgb(16 24 40 / 0.14);
+
+  --font-sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-script: "Courier Prime", "Courier New", Courier, monospace;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "DM Serif Display", Georgia, serif;
+
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  --animate-fade-in: fade-in 180ms var(--ease-standard);
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+  :root.dark {
+    color-scheme: dark;
+    --color-ink: #E6EAF2;
+    --color-muted: #9AA6C2;
+    --color-ground: #18223B;
+    --color-sheet: #1F2A47;
+    --color-sidebar: #151C30;
+    --color-tile: #2A3657;
+    --color-rule: #33416A;
+    --color-edge: #6B7BA3;
+    --color-action: #5AA2FF;
+    --color-on-action: #0F1629;
+    --color-danger: #FF8A80;
+    --color-warn: #F2C14E;
+    --color-add: #6FD08C;
+    --color-action-soft: color-mix(in srgb, var(--color-action) 16%, transparent);
+    --shadow-sm: none;
+    --shadow-md: 0 4px 12px rgb(0 0 0 / 0.32);
+    --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.48);
+  }
+  body {
+    background: var(--color-ground);
+    color: var(--color-ink);
+    font-variant-numeric: tabular-nums;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-action);
+    outline-offset: 2px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+}
+
+/* Primitives: style.md §6.1 (buttons), §6.2 (inputs), §6.4 (cards), §2.5 (code). */
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-edge bg-sheet px-3.5 py-[7px] text-sm leading-5 font-semibold whitespace-nowrap text-ink transition-colors duration-150 hover:bg-action-soft disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-xs {
+    @apply px-2.5 py-[3px] text-[13px] leading-5;
+  }
+  .btn-ghost {
+    @apply border-transparent bg-transparent;
+  }
+  .btn-active {
+    @apply bg-action-soft;
+  }
+  .btn-primary {
+    @apply border-action bg-action text-on-action hover:bg-action/90;
+  }
+  .btn-danger {
+    @apply border-danger bg-transparent text-danger hover:bg-danger/10;
+  }
+  .input {
+    @apply min-h-9 w-full rounded-lg border border-edge bg-sheet px-2.5 py-1.5 text-sm text-ink placeholder:text-muted;
+  }
+  .card {
+    @apply rounded-xl border border-rule bg-sheet shadow-sm;
+  }
+  .label {
+    @apply text-xs font-semibold tracking-wide text-muted uppercase;
+  }
+  .code-block {
+    @apply max-h-96 overflow-auto rounded-lg border border-rule bg-ground p-2 font-mono text-xs whitespace-pre-wrap break-words;
+  }
+}
+
+.markdown {
+  @apply space-y-3 leading-relaxed break-words;
+}
+.markdown pre {
+  @apply overflow-x-auto rounded-lg border border-rule bg-ground p-3 text-sm;
+}
+.markdown :not(pre) > code {
+  @apply rounded bg-ground px-1 font-mono text-[0.9em];
+}
+.markdown ul {
+  @apply list-disc pl-6;
+}
+.markdown ol {
+  @apply list-decimal pl-6;
+}
+.markdown a {
+  @apply text-action underline;
+}
+.markdown h1 {
+  @apply text-xl font-semibold;
+}
+.markdown h2 {
+  @apply text-lg font-semibold;
+}
+.markdown h3 {
+  @apply font-semibold;
+}
+.markdown blockquote {
+  @apply border-l-4 border-rule pl-3 text-muted;
+}
+.markdown table {
+  @apply border-collapse text-sm;
+}
+.markdown th,
+.markdown td {
+  @apply border border-rule px-2 py-1;
+}
+
+/* highlight.js tokens: keywords action, strings warn, comments muted italic, the rest ink (style.md §2.5). */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in {
+  @apply text-action;
+}
+.hljs-string,
+.hljs-attr {
+  @apply text-warn;
+}
+.hljs-comment,
+.hljs-quote {
+  @apply text-muted italic;
+}
+.hljs-addition {
+  @apply text-add;
+}
+.hljs-deletion {
+  @apply text-danger;
+}
+
+/* Goal revision band (style.md §2.4): tint in light mode; 4 px colour edge over an 18% tint in dark mode. */
+.goal-band {
+  background: var(--rev);
+}
+.dark .goal-band {
+  background: var(--rev-dark);
+  border-left: 4px solid var(--rev);
+}

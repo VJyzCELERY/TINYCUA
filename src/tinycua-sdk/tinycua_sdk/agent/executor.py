@@ -23,16 +23,30 @@ class ToolExecutor:
     @staticmethod
     async def execute(tool: Tool, arguments: dict, agent: Agent) -> Any:
         """Execute a tool with permission and approval checks."""
-        permission = agent.tool_permissions.get(tool.name, "allow")
+        denied = await ToolExecutor.check_permission(tool, arguments, agent)
+        if denied is not None:
+            return denied
+        return tool.invoke(**arguments)
 
+    @staticmethod
+    async def check_permission(tool: Tool, arguments: dict, agent: Agent) -> Any | None:
+        """Apply the agent's permission map and approval workflows.
+
+        Args:
+            tool: Tool about to run.
+            arguments: Parsed call arguments.
+            agent: Agent whose ``tool_permissions`` apply.
+
+        Returns:
+            ``None`` when the call may run, otherwise the error/denial result.
+        """
+        permission = agent.tool_permissions.get(tool.name, "allow")
         if permission == "deny":
             return {"error": f"Tool '{tool.name}' is denied by permission map."}
-
         if permission not in ("allow", "ask"):
             return {
                 "error": f"Tool '{tool.name}' has invalid permission '{permission}'. Denying execution."
             }
-
         if permission == "ask":
             workflows = ToolExecutor._normalize_workflows(agent.approval_workflow)
             if not workflows:
@@ -43,8 +57,7 @@ class ToolExecutor:
                 approval = await workflow.request_approval(tool.name, arguments)
                 if not approval.get("approved"):
                     return approval
-
-        return tool.invoke(**arguments)
+        return None
 
     @staticmethod
     def _normalize_workflows(

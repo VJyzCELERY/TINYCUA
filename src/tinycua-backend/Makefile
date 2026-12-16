@@ -1,22 +1,20 @@
-# Makefile for tinycua-backend
-
-SRC ?= tinycua_backend
+# Makefile for tinycua -backend
 
 .PHONY: install lint lint-fix test clean
 
 install:
-	uv pip install -e .
+	uv sync
 
 lint:
-	uv run ruff check $(SRC)/
-	uv run ruff format --check $(SRC)/
+	uv run ruff check tinycua_backend tests
+	uv run ruff format --check tinycua_backend tests
 
 lint-fix:
-	uv run ruff check $(SRC)/ --fix
-	uv run ruff format $(SRC)/
+	uv run ruff check tinycua_backend tests --fix
+	uv run ruff format tinycua_backend tests
 
 test:
-	@echo "tinycua-backend is a skeleton; no tests are defined yet."
+	uv run pytest
 
 clean:
 	rm -rf .pytest_cache .ruff_cache .coverage coverage.xml dist build *.egg-info htmlcov/
