@@ -64,4 +64,16 @@ describe('editorUrl', () => {
     expect(editorUrl('off', '/w', 'a')).toBeNull()
     expect(editorUrl('vscode', undefined, 'a')).toBeNull()
   })
+
+  const mount = { server_path: '/workspace', host_path: '/Users/me/Exp' }
+
+  test('in Docker, a file under /workspace opens at its host path', () => {
+    expect(editorUrl('vscode', '/workspace/proj', 'a.py', mount)).toBe('vscode://file/Users/me/Exp/proj/a.py')
+    expect(editorUrl('zed', '/home/x', '/workspace/b.py', mount)).toBe('zed://file/Users/me/Exp/b.py')
+  })
+
+  test('in Docker, a file outside /workspace has no link', () => {
+    expect(editorUrl('vscode', '/home/tinycua/Experiment-1', 'hello.py', mount)).toBeNull()
+    expect(editorUrl('vscode', '/w', '/workspacex/a.py', mount)).toBeNull()
+  })
 })

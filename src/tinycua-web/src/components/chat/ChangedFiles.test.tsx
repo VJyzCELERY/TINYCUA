@@ -12,10 +12,10 @@ const files = [
   { path: 'b.ts', added: 2, removed: 2 },
 ]
 
-function show() {
+function show(workdir = '/w', workspaceMount: { server_path: string; host_path: string } | null = null) {
   const openTab = vi.fn()
   render(
-    <WorkspaceContext.Provider value={{ openTab, prefill: vi.fn(), workdir: '/w' }}>
+    <WorkspaceContext.Provider value={{ openTab, prefill: vi.fn(), workdir, workspaceMount }}>
       <ChangedFiles files={files} />
     </WorkspaceContext.Provider>,
   )
@@ -55,4 +55,15 @@ test('no editor link when the editor is Off', () => {
   localStorage.setItem('tinycua-editor', 'off')
   show()
   expect(screen.queryByRole('link', { name: /^Open .* in / })).toBeNull()
+})
+
+test('in Docker, a file under /workspace links to its folder on this computer', () => {
+  show('/workspace/proj', { server_path: '/workspace', host_path: '/Users/me/Exp' })
+  expect(screen.getByRole('link', { name: 'Open README.md in VS Code' })).toHaveAttribute('href', 'vscode://file/Users/me/Exp/proj/README.md')
+})
+
+test('in Docker, a file outside /workspace says why it cannot open', () => {
+  show('/home/tinycua/Experiment-1', { server_path: '/workspace', host_path: '/Users/me/Exp' })
+  expect(screen.queryByRole('link', { name: /^Open .* in / })).toBeNull()
+  expect(screen.getAllByTitle("README.md is only inside the Docker container. Files under /workspace open in VS Code.")).toHaveLength(1)
 })

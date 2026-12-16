@@ -120,6 +120,7 @@ Profile: `{"id", "name", "base_url", "model", "supports_vision", "max_context",
 
 | Method and path | Body | Response |
 |---|---|---|
+| `GET /api/server` | | `{"workspace_mount": {"server_path": "/workspace", "host_path"} \| null}`; set from `$TINYCUA_HOST_WORKSPACE` (absolute), which compose passes |
 | `GET /api/folders?path=<absolute path>` | | `{"path", "parent", "writable", "folders": [{"name", "path", "modified", "writable"}], "truncated"}` |
 | `POST /api/folders` | `{"parent", "name"}` | `201` `{"name", "path", "modified", "writable"}` |
 

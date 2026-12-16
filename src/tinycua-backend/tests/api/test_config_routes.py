@@ -293,3 +293,43 @@ async def test_unknown_routes_and_bad_json_use_error_body(client):
     )
     assert bad.status_code == 422
     assert set(bad.json()["error"]) == {"code", "message"}
+
+
+async def test_server_info_without_host_workspace_has_no_mount(client, monkeypatch):
+    """Condition: ``TINYCUA_HOST_WORKSPACE`` is unset (the server runs natively).
+
+    Expected: ``workspace_mount`` is null, so paths are already host paths.
+    """
+    monkeypatch.delenv("TINYCUA_HOST_WORKSPACE", raising=False)
+
+    response = await client.get("/api/server")
+
+    assert response.status_code == 200
+    assert response.json() == {"workspace_mount": None}
+
+
+async def test_server_info_reports_host_folder_behind_workspace(client, monkeypatch):
+    """Condition: Docker sets ``TINYCUA_HOST_WORKSPACE`` to the host folder.
+
+    Expected: ``/workspace`` maps to that folder, without a trailing slash.
+    """
+    monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", "/Users/me/Exp/")
+
+    response = await client.get("/api/server")
+
+    assert response.json() == {
+        "workspace_mount": {"server_path": "/workspace", "host_path": "/Users/me/Exp"}
+    }
+
+
+@pytest.mark.parametrize("value", ["", "relative/dir", "~/Exp"])
+async def test_server_info_ignores_invalid_host_workspace(client, monkeypatch, value):
+    """Condition: ``TINYCUA_HOST_WORKSPACE`` is empty or not absolute.
+
+    Expected: no mount is reported rather than an unusable one.
+    """
+    monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", value)
+
+    response = await client.get("/api/server")
+
+    assert response.json() == {"workspace_mount": None}

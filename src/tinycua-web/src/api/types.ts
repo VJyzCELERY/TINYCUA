@@ -36,6 +36,17 @@ export interface FolderEntry {
   writable?: boolean
 }
 
+/** Docker's host folder behind the server's `/workspace`, for editor links. */
+export interface WorkspaceMount {
+  server_path: string
+  host_path: string
+}
+
+export interface ServerInfo {
+  /** Null when the server runs natively, so its paths are already host paths. */
+  workspace_mount: WorkspaceMount | null
+}
+
 export interface FolderListing {
   path: string
   /** Null at the filesystem root. */

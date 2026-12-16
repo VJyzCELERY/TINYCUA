@@ -12,6 +12,10 @@ services:
       - tinycua-data:/data
       # Folder sessions can use as their workdir (/workspace in the UI).
       - ${TINYCUA_WORKSPACE:-./workspace}:/workspace
+    environment:
+      # The same folder as the host sees it, so the web UI's editor links can
+      # open files under /workspace on this computer. Must be absolute.
+      TINYCUA_HOST_WORKSPACE: ${TINYCUA_WORKSPACE:-${PWD}/workspace}
     security_opt:
       # bubblewrap creates user/mount namespaces, which Docker's default
       # seccomp and AppArmor profiles block.

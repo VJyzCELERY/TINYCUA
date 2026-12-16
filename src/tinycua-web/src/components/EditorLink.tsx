@@ -6,9 +6,18 @@ import { useWorkspace } from './workspaceContext'
 /** Opens a changed file in the editor chosen in Settings; nothing when that is Off. */
 export function EditorLink({ path, className = '' }: { path: string; className?: string }) {
   const [editor] = usePref('editor')
-  const { workdir } = useWorkspace()
-  const href = editorUrl(editor, workdir, path)
-  if (!href || editor === 'off') return null
+  const { workdir, workspaceMount } = useWorkspace()
+  if (editor === 'off') return null
+  const href = editorUrl(editor, workdir, path, workspaceMount)
+  if (!href) {
+    if (!workdir || !workspaceMount) return null
+    const why = `${path} is only inside the Docker container. Files under ${workspaceMount.server_path} open in ${EDITOR_NAMES[editor]}.`
+    return (
+      <span title={why} aria-label={why} className={`grid size-7 shrink-0 cursor-help place-items-center rounded-md text-muted opacity-40 ${className}`} onClick={(e) => e.stopPropagation()}>
+        <ExternalIcon />
+      </span>
+    )
+  }
   const label = `Open ${path} in ${EDITOR_NAMES[editor]}`
   return (
     <a href={href} aria-label={label} title={label} className={`grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-action-soft hover:text-ink ${className}`} onClick={(e) => e.stopPropagation()}>

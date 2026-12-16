@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { WorkspaceMount } from '../api/types'
 
 export type PanelKind = 'agents' | 'tasks' | 'trace' | 'changes' | 'screen'
 
@@ -9,6 +10,8 @@ export interface WorkspaceActions {
   prefill: (text: string) => void
   /** The session's workdir, for editor links to changed files. */
   workdir?: string
+  /** Set when the server runs in Docker: maps its `/workspace` to the host folder. */
+  workspaceMount?: WorkspaceMount | null
 }
 
 const noop: WorkspaceActions = { openTab: () => {}, prefill: () => {} }

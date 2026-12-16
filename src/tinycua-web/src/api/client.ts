@@ -13,6 +13,7 @@ import type {
   SendResult,
   Session,
   SessionInput,
+  ServerInfo,
   Settings,
   TraceMessage,
   WorkerWork,
@@ -84,6 +85,7 @@ const enc = encodeURIComponent
 const session = (id: string) => `/api/sessions/${enc(id)}`
 
 export const api = {
+  serverInfo: () => request<ServerInfo>('GET', '/api/server'),
   getSettings: () => request<Settings>('GET', '/api/settings'),
   putSettings: (patch: Partial<Settings>) => request<Settings>('PUT', '/api/settings', patch),
   listFolders: (path?: string) =>

@@ -285,6 +285,29 @@ async def _settings(rt: Runtime) -> dict[str, Any]:
 
 config = APIRouter(prefix="/api")
 
+CONTAINER_WORKSPACE = "/workspace"
+
+
+def _workspace_mount() -> dict[str, str] | None:
+    """Return the host folder Docker mounts at ``/workspace``, if one is set.
+
+    ``$TINYCUA_HOST_WORKSPACE`` is set by compose; an empty or relative value is
+    ignored, since the browser could not open files at it.
+    """
+    raw = os.environ.get("TINYCUA_HOST_WORKSPACE", "")
+    host = raw.rstrip("/") or raw
+    if not host.startswith("/"):
+        if raw:
+            logger.warning("ignoring TINYCUA_HOST_WORKSPACE: not an absolute path")
+        return None
+    return {"server_path": CONTAINER_WORKSPACE, "host_path": host}
+
+
+@config.get("/server")
+async def server_info() -> dict[str, Any]:
+    """Describe where the server runs, for links the browser opens on the host."""
+    return {"workspace_mount": _workspace_mount()}
+
 
 @config.get("/settings")
 async def get_settings(request: Request) -> dict[str, Any]:

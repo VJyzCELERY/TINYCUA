@@ -1,5 +1,5 @@
 /** File-change summaries for the chat: line counts, per-turn grouping and editor links. */
-import type { FileChange } from '../api/types'
+import type { FileChange, WorkspaceMount } from '../api/types'
 import type { ChatItem } from './chat'
 import { toMs } from './rail'
 
@@ -54,9 +54,22 @@ export type Editor = 'vscode' | 'cursor' | 'zed' | 'off'
 
 export const EDITOR_NAMES: Record<Exclude<Editor, 'off'>, string> = { vscode: 'VS Code', cursor: 'Cursor', zed: 'Zed' }
 
-/** Editor URL (`vscode://file/<abs path>`) of a changed file, or null without an editor or workdir. */
-export function editorUrl(editor: Editor, workdir: string | undefined, path: string): string | null {
+/**
+ * Editor URL (`vscode://file/<abs path>`) of a changed file, or null without an editor or
+ * workdir. With a Docker `mount`, a path under its server folder becomes the host path and
+ * any other path, which exists only inside the container, gets null.
+ */
+export function editorUrl(
+  editor: Editor,
+  workdir: string | undefined,
+  path: string,
+  mount?: WorkspaceMount | null,
+): string | null {
   if (editor === 'off' || !workdir) return null
-  const abs = path.startsWith('/') ? path : `${workdir.replace(/\/+$/, '')}/${path}`
+  let abs = path.startsWith('/') ? path : `${workdir.replace(/\/+$/, '')}/${path}`
+  if (mount) {
+    if (!abs.startsWith(`${mount.server_path}/`)) return null
+    abs = mount.host_path + abs.slice(mount.server_path.length)
+  }
   return `${editor}://file${encodeURI(abs)}`
 }

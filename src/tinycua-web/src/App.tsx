@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { api, errorMessage } from './api/client'
-import type { ApprovalMode, ModelProfile, Session, SessionInput, StreamEvent } from './api/types'
+import type { ApprovalMode, ModelProfile, Session, SessionInput, StreamEvent, WorkspaceMount } from './api/types'
 import type { StreamStatus } from './api/useEventStream'
 import { focusNextApproval } from './approvalJump'
 import { AgentLinks } from './components/AgentRef'
@@ -165,9 +165,10 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
   useEffect(() => savePanel(session.id, panel), [session.id, panel])
   useEffect(() => localStorage.setItem(PANEL_WIDTH_KEY, String(width)), [width])
 
+  const workspaceMount = useWorkspaceMount()
   const actions = useMemo<WorkspaceActions>(
-    () => ({ openTab, prefill: (text) => setPrefill((p) => ({ text, n: (p?.n ?? 0) + 1 })), workdir: session.workdir }),
-    [openTab, session.workdir],
+    () => ({ openTab, prefill: (text) => setPrefill((p) => ({ text, n: (p?.n ?? 0) + 1 })), workdir: session.workdir, workspaceMount }),
+    [openTab, session.workdir, workspaceMount],
   )
   const agents = useMemo(() => state.agentOrder.map((id) => state.agents[id]).filter(Boolean), [state.agentOrder, state.agents])
   const counts = useMemo(() => statusCounts(agents), [agents])
@@ -297,6 +298,28 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
 
 function go(hash: string) {
   window.location.hash = hash
+}
+
+let serverInfo: Promise<WorkspaceMount | null> | null = null
+
+/** Docker's host folder behind `/workspace`, fetched once; null natively or on any error. */
+function useWorkspaceMount(): WorkspaceMount | null {
+  const [mount, setMount] = useState<WorkspaceMount | null>(null)
+  useEffect(() => {
+    serverInfo ??= api.serverInfo().then(
+      (info) => info.workspace_mount,
+      () => {
+        serverInfo = null // retry on the next open session
+        return null
+      },
+    )
+    let live = true
+    serverInfo.then((m) => live && setMount(m))
+    return () => {
+      live = false
+    }
+  }, [])
+  return mount
 }
 
 export default function App() {

@@ -38,6 +38,10 @@ set `TINYCUA_PORT=8777` to use another host port.
 - `./workspace` is mounted at `/workspace`; use `/workspace/<project>` as a
   session's workdir. Set `TINYCUA_WORKSPACE=/path/to/dir` to mount another
   folder.
+- Only files under `/workspace` exist on your computer. The web UI's ↗ editor
+  links open them at the mounted folder; files elsewhere in the container (for
+  example `/home/tinycua/...`) have no link and are lost when the container is
+  recreated.
 - A model server on the host is reachable as
   `http://host.docker.internal:<llm-port>/v1` in the model profile.
 - The container runs with `seccomp=unconfined` and `apparmor=unconfined`
