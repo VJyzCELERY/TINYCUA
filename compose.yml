@@ -7,9 +7,11 @@ services:
       # Loopback only: the API has no authentication.
       - "127.0.0.1:${TINYCUA_PORT:-8765}:8765"
     volumes:
-      # Must be a Linux volume: the sandbox's overlay upper dirs live here,
-      # and overlayfs cannot use the container's own overlay root for them.
-      - tinycua-data:/data
+      # Set in .env (see .env.example): a host folder, or the name of the
+      # `tinycua-data` volume below. It must be on a Linux filesystem: the
+      # sandbox's overlay upper dirs live here, and overlayfs cannot use the
+      # container's own overlay root, a macOS folder or a Windows folder.
+      - ${TINYCUA_DATA:-./.tinycua/TINYCUA_DATA}:/data
       # Folder sessions can use as their workdir (/workspace in the UI).
       - ${TINYCUA_WORKSPACE:-./workspace}:/workspace
     environment:
@@ -27,4 +29,5 @@ services:
       - "host.docker.internal:host-gateway"
 
 volumes:
+  # Used only when TINYCUA_DATA=tinycua-data.
   tinycua-data:
