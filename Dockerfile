@@ -30,7 +30,7 @@ WORKDIR /app/src
 COPY src/tinycua-sdk/ tinycua-sdk/
 COPY src/tinycua/ tinycua/
 COPY src/tinycua-backend/ tinycua-backend/
-RUN cd tinycua-backend && uv sync --frozen --no-dev
+RUN cd tinycua-backend && uv sync --no-dev
 COPY --from=web /web/dist tinycua-web/dist
 
 RUN useradd --create-home --uid 1000 tinycua \
