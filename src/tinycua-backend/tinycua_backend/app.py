@@ -2,7 +2,7 @@
 
 Example:
     >>> app = create_app(Path("~/.local/share/tinycua").expanduser())
-    >>> uvicorn.run(app, host="127.0.0.1", port=8765)
+    >>> uvicorn.run(app, host="127.0.0.1", port=48765)
 """
 
 from __future__ import annotations
@@ -26,15 +26,24 @@ from tinycua.runtime import export, retention
 from tinycua.runtime.agents import AgentFactory, default_agent_factory
 from tinycua.runtime.app import Runtime
 from tinycua.runtime.changes import ChangeError
+from tinycua.runtime.rewind import RewindError
 from tinycua.runtime.sessions import SessionError
 from tinycua.runtime.work import WorkStore
 
+from tinycua_backend.attachments import (
+    MAX_BYTES,
+    AttachmentError,
+    delete_attachment,
+    store_attachment,
+)
 from tinycua_backend.models import (
     DEFAULT_SETTINGS,
     ControlIn,
     DecideIn,
+    FolderCreate,
     MessageIn,
     ProfileIn,
+    RewindIn,
     SessionCreate,
     SessionPatch,
     SettingsUpdate,
@@ -104,6 +113,120 @@ def _rt(request: Request) -> Runtime:
     return request.app.state.runtime
 
 
+MAX_FOLDERS = 500
+
+
+def _is_folder(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_dir()
+    except OSError:
+        return False
+
+
+def _list_folders(raw: str | None) -> dict[str, Any]:
+    """List a folder's visible sub-folders, by name, for the folder picker.
+
+    Raises:
+        ApiError: 422 for a relative path or a NUL character, 404 for a missing
+            path or a non-folder, 403 for a folder the server cannot read.
+    """
+    if raw is not None and ("\x00" in raw or not Path(raw).is_absolute()):
+        raise ApiError(422, "invalid_input", "path must be an absolute path")
+    try:
+        folder = (Path(raw) if raw is not None else Path.home()).resolve(strict=True)
+        if not folder.is_dir():
+            raise _not_found("folder")
+        with os.scandir(folder) as entries:
+            found = [e for e in entries if not e.name.startswith(".") and _is_folder(e)]
+    except PermissionError:
+        raise ApiError(403, "forbidden", "cannot read this folder") from None
+    except OSError:
+        raise _not_found("folder") from None
+    found.sort(key=lambda e: e.name.casefold())
+    return {
+        "path": str(folder),
+        "parent": str(folder.parent) if folder.parent != folder else None,
+        "writable": os.access(folder, os.W_OK),
+        "folders": [_folder_entry(folder, e) for e in found[:MAX_FOLDERS]],
+        "truncated": len(found) > MAX_FOLDERS,
+    }
+
+
+MAX_FOLDER_NAME_BYTES = 255
+
+
+def _folder_name(raw: str) -> str:
+    """Return the trimmed name, or raise 422 unless it is one visible folder name."""
+    name = raw.strip()
+    bad = (
+        not name
+        or name.startswith(".")
+        or any(c in name for c in "/\\")
+        or any(ord(c) < 32 or ord(c) == 127 for c in name)
+        or len(name.encode()) > MAX_FOLDER_NAME_BYTES
+    )
+    if bad:
+        raise ApiError(
+            422,
+            "invalid_input",
+            "name must be one folder name: not empty, not starting with a dot,"
+            " without slashes or control characters, at most 255 bytes",
+        )
+    return name
+
+
+def _create_folder(raw_parent: str, raw_name: str) -> dict[str, Any]:
+    """Make one new folder inside an existing folder, never its parents.
+
+    Raises:
+        ApiError: 422 for a relative parent, a NUL character or a bad name;
+            404 for a missing parent or a non-folder; 409 when the name is
+            taken; 403 when the server cannot write there.
+    """
+    if "\x00" in raw_parent or not Path(raw_parent).is_absolute():
+        raise ApiError(422, "invalid_input", "parent must be an absolute path")
+    name = _folder_name(raw_name)
+    try:
+        parent = Path(raw_parent).resolve(strict=True)
+    except OSError:
+        raise _not_found("folder") from None
+    if not parent.is_dir():
+        raise _not_found("folder")
+    path = parent / name
+    try:
+        path.mkdir()
+    except FileExistsError:
+        raise ApiError(
+            409, "conflict", "a file or folder with this name exists"
+        ) from None
+    except FileNotFoundError:
+        raise _not_found("folder") from None
+    except OSError:
+        raise ApiError(403, "forbidden", "cannot create a folder here") from None
+    logger.info("folder created path=%s", path)
+    return {
+        "name": name,
+        "path": str(path),
+        "modified": path.stat().st_mtime,
+        "writable": os.access(path, os.W_OK),
+    }
+
+
+def _folder_entry(folder: Path, entry: os.DirEntry[str]) -> dict[str, Any]:
+    """One listed sub-folder: name, path, mtime (null if unreadable), writability."""
+    path = folder / entry.name
+    try:
+        modified: float | None = entry.stat().st_mtime
+    except OSError:
+        modified = None
+    return {
+        "name": entry.name,
+        "path": str(path),
+        "modified": modified,
+        "writable": os.access(path, os.W_OK),
+    }
+
+
 def _agent_summary(row: dict[str, Any]) -> dict[str, Any]:
     return {**{k: row[k] for k in _AGENT_KEYS}, "hold": bool(row["hold"])}
 
@@ -148,6 +271,12 @@ async def _check_profile_ref(rt: Runtime, profile_id: str | None) -> None:
             raise ApiError(422, "invalid_input", "unknown model profile")
 
 
+async def _set_approval_mode(rt: Runtime, mode: str) -> None:
+    """Store the one global approval mode and apply it to every session."""
+    await rt.db.set_setting("default_approval_mode", mode)
+    await rt.db.execute("UPDATE sessions SET approval_mode = ?", (mode,))
+
+
 async def _settings(rt: Runtime) -> dict[str, Any]:
     return {k: await rt.db.get_setting(k, v) for k, v in DEFAULT_SETTINGS.items()}
 
@@ -155,6 +284,36 @@ async def _settings(rt: Runtime) -> dict[str, Any]:
 # --- settings and model profiles -------------------------------------------
 
 config = APIRouter(prefix="/api")
+
+CONTAINER_WORKSPACE = "/workspace"
+
+
+def _workspace_mount() -> dict[str, str] | None:
+    """Return the host folder Docker mounts as the workspace, if one is set.
+
+    ``$TINYCUA_HOST_WORKSPACE`` is set by compose; an empty or relative value is
+    ignored, since the browser could not open files at it.
+    ``$TINYCUA_SERVER_WORKSPACE`` is where the folder is mounted in the
+    container; it defaults to ``/workspace`` when unset or not absolute.
+
+    Returns:
+        ``server_path`` and ``host_path`` of the mount, or None without one.
+    """
+    raw = os.environ.get("TINYCUA_HOST_WORKSPACE", "")
+    host = raw.rstrip("/") or raw
+    if not host.startswith("/"):
+        if raw:
+            logger.warning("ignoring TINYCUA_HOST_WORKSPACE: not an absolute path")
+        return None
+    server = os.environ.get("TINYCUA_SERVER_WORKSPACE", "")
+    server = server.rstrip("/") if server.startswith("/") else ""
+    return {"server_path": server or CONTAINER_WORKSPACE, "host_path": host}
+
+
+@config.get("/server")
+async def server_info() -> dict[str, Any]:
+    """Describe where the server runs, for links the browser opens on the host."""
+    return {"workspace_mount": _workspace_mount()}
 
 
 @config.get("/settings")
@@ -165,12 +324,31 @@ async def get_settings(request: Request) -> dict[str, Any]:
 
 @config.put("/settings")
 async def put_settings(body: SettingsUpdate, request: Request) -> dict[str, Any]:
-    """Store a subset of settings and apply them live."""
+    """Store a subset of settings and apply them live.
+
+    The approval mode is one global choice: saving it also switches every
+    existing session, so running agents follow it from their next gated call.
+    """
     rt = _rt(request)
     for key, value in body.model_dump(exclude_unset=True).items():
-        await rt.db.set_setting(key, value)
+        if key == "default_approval_mode":
+            await _set_approval_mode(rt, value)
+        else:
+            await rt.db.set_setting(key, value)
     await rt.apply_settings()
     return await _settings(rt)
+
+
+@config.get("/folders")
+async def list_folders(path: str | None = None) -> dict[str, Any]:
+    """List the visible sub-folders of ``path`` (the home folder when omitted)."""
+    return await asyncio.to_thread(_list_folders, path)
+
+
+@config.post("/folders", status_code=201)
+async def create_folder(body: FolderCreate) -> dict[str, Any]:
+    """Make the folder ``name`` inside ``parent`` for the workdir picker."""
+    return await asyncio.to_thread(_create_folder, body.parent, body.name)
 
 
 @config.get("/model-profiles")
@@ -249,14 +427,20 @@ async def list_sessions(request: Request) -> list[dict[str, Any]]:
 
 @sessions.post("", status_code=201)
 async def create_session(body: SessionCreate, request: Request) -> dict[str, Any]:
-    """Create a session (validates workdir and profile)."""
+    """Create a session (validates workdir and profile).
+
+    A mode given here becomes the global mode for every session.
+    """
     rt = _rt(request)
     await _check_profile_ref(rt, body.model_profile_id)
+    if body.approval_mode:
+        await _set_approval_mode(rt, body.approval_mode)
+    mode = await rt.db.get_setting("default_approval_mode", "ask")
     return await rt.sessions.create(
         title=body.title or "New session",
         workdir=body.workdir,
         model_profile_id=body.model_profile_id,
-        approval_mode=body.approval_mode,
+        approval_mode=mode,
     )
 
 
@@ -270,7 +454,7 @@ async def get_session(session_id: str, request: Request) -> dict[str, Any]:
 async def patch_session(
     session_id: str, body: SessionPatch, request: Request
 ) -> dict[str, Any]:
-    """Update title, model profile or approval mode."""
+    """Update title or model profile; a mode change applies to every session."""
     rt = _rt(request)
     current = await _session(rt, session_id)
     fields = body.model_dump(exclude_unset=True)
@@ -279,6 +463,11 @@ async def patch_session(
         raise ApiError(422, "invalid_input", "workdir cannot be changed")
     if "model_profile_id" in fields:
         await _check_profile_ref(rt, fields["model_profile_id"])
+    mode = fields.pop("approval_mode", None)
+    if mode is not None:
+        await _set_approval_mode(rt, mode)
+    if not fields:
+        return await _session(rt, session_id)
     return await rt.sessions.update(session_id, **fields)
 
 
@@ -326,6 +515,37 @@ async def screen_png(
     return _png(rt.frames.latest(session_id, agent), "screen frame yet")
 
 
+# --- attachments ------------------------------------------------------------
+
+
+@sessions.put("/{session_id}/attachments", status_code=201)
+async def upload_attachment(
+    session_id: str,
+    request: Request,
+    name: Annotated[str, Query(min_length=1, max_length=255)],
+) -> dict[str, Any]:
+    """Store the raw body as a new file in the session's attachments folder."""
+    session = await _session(_rt(request), session_id)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > MAX_BYTES:
+            raise ApiError(413, "too_large", "Attachments are limited to 10 MB")
+    content_type = request.headers.get("content-type")
+    workdir = Path(session["workdir"])
+    return await asyncio.to_thread(
+        store_attachment, workdir, name, bytes(data), content_type
+    )
+
+
+@sessions.delete("/{session_id}/attachments", status_code=204)
+async def remove_attachment(session_id: str, request: Request, path: str) -> Response:
+    """Delete one stored attachment; any other path is refused."""
+    session = await _session(_rt(request), session_id)
+    await asyncio.to_thread(delete_attachment, Path(session["workdir"]), path)
+    return Response(status_code=204)
+
+
 # --- chat and control -------------------------------------------------------
 
 
@@ -339,11 +559,7 @@ async def send_message(
 ) -> dict[str, Any]:
     """Run one main turn; with ``wait`` also wait for workers to settle."""
     rt = _rt(request)
-    await _session(rt, session_id)
-    try:
-        await rt.sessions.profile_for(session_id)
-    except SessionError as exc:
-        raise ApiError(409, "no_model_profile", str(exc)) from None
+    await _sendable(rt, session_id)
     await rt.sessions.touch(session_id)
     reply = await rt.conductor.send(session_id, body.text)
     main_id = await rt.conductor.main_id(session_id)
@@ -361,6 +577,35 @@ async def send_message(
         "agents": [_agent_summary(r) for r in rows],
         "status": status,
     }
+
+
+async def _sendable(rt: Runtime, session_id: str) -> None:
+    """Raise unless the session exists and has a model profile to answer with."""
+    await _session(rt, session_id)
+    try:
+        await rt.sessions.profile_for(session_id)
+    except SessionError as exc:
+        raise ApiError(409, "no_model_profile", str(exc)) from None
+
+
+@sessions.post("/{session_id}/rewind")
+async def rewind(session_id: str, body: RewindIn, request: Request) -> dict[str, Any]:
+    """Rewind to just before the user's message ``seq``, then send ``text``.
+
+    The main turn and the workers main started since are stopped, the files
+    they changed since are restored, and the message and everything after it
+    are deleted before ``text`` runs as a new main turn.
+    """
+    rt = _rt(request)
+    await _sendable(rt, session_id)
+    try:
+        restored = await rt.conductor.rewind(session_id, body.seq)
+    except RewindError as exc:
+        raise ApiError(409, "rewind_refused", str(exc)) from None
+    await rt.sessions.touch(session_id)
+    reply = await rt.conductor.send(session_id, body.text)
+    main_id = await rt.conductor.main_id(session_id)
+    return {"reply": reply, "main_id": main_id, "restored": restored}
 
 
 @sessions.post("/{session_id}/interrupt")
@@ -460,14 +705,22 @@ async def _resume(rt: Runtime, row: dict[str, Any], message: str | None) -> None
 
 @agents.get("/agents/{agent_id}/messages")
 async def agent_messages(agent_id: str, request: Request) -> list[dict[str, Any]]:
-    """Return an agent's full stored transcript with ``seq`` numbers."""
+    """Return an agent's full stored transcript with ``seq`` and ``created_at``."""
     rt = _rt(request)
     await _agent(rt, agent_id)
     rows = await rt.db.fetch_all(
-        "SELECT seq, content_json FROM messages WHERE agent_run_id = ? ORDER BY seq",
+        "SELECT seq, content_json, created_at FROM messages"
+        " WHERE agent_run_id = ? ORDER BY seq",
         (agent_id,),
     )
-    return [{**json.loads(r["content_json"]), "seq": r["seq"]} for r in rows]
+    return [
+        {
+            **json.loads(r["content_json"]),
+            "seq": r["seq"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
 
 
 # --- trace, changes, approvals ---------------------------------------------
@@ -637,6 +890,10 @@ def _install_errors(app: FastAPI) -> None:
     async def api_error(_request: Request, exc: ApiError) -> JSONResponse:
         return _error(exc.status, exc.code, exc.message)
 
+    @app.exception_handler(AttachmentError)
+    async def attachment_error(_request: Request, exc: AttachmentError) -> JSONResponse:
+        return _error(exc.status, exc.code, exc.message)
+
     @app.exception_handler(SessionError)
     async def session_error(_request: Request, exc: SessionError) -> JSONResponse:
         return _error(422, "invalid_input", str(exc))
@@ -661,8 +918,13 @@ def _install_errors(app: FastAPI) -> None:
 
 
 def _install_static(app: FastAPI, dist: Path) -> None:
-    """Serve the web build with SPA fallback; ``/api`` misses stay JSON 404s."""
+    """Serve the web build with SPA fallback; ``/api`` misses stay JSON 404s.
+
+    The app page is sent with ``Cache-Control: no-cache`` so browsers revalidate it
+    on every load and pick up a rebuilt bundle; hashed assets keep default caching.
+    """
     root = dist.resolve()
+    page_headers = {"Cache-Control": "no-cache"}
 
     @app.get("/{path:path}", include_in_schema=False)
     async def static(path: str) -> FileResponse:
@@ -672,9 +934,10 @@ def _install_static(app: FastAPI, dist: Path) -> None:
         if not index.is_file():
             raise _not_found("web build")
         target = (root / path).resolve()
-        if path and target.is_relative_to(root) and target.is_file():
+        asset = target != index.resolve() and target.is_relative_to(root)
+        if path and asset and target.is_file():
             return FileResponse(target)
-        return FileResponse(index)
+        return FileResponse(index, headers=page_headers)
 
 
 def create_app(
@@ -701,6 +964,10 @@ def create_app(
             data_dir, agent_factory=agent_factory or default_agent_factory
         )
         app.state.runtime = rt
+        # Older data may hold sessions in different modes; one mode applies to all.
+        await _set_approval_mode(
+            rt, await rt.db.get_setting("default_approval_mode", "ask")
+        )
         sweeper = asyncio.create_task(_retention_loop(rt))
         try:
             yield

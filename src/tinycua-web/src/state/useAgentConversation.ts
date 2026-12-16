@@ -43,7 +43,7 @@ export function useAgentConversation(
     return () => {
       cancelled = true
     }
-  }, [agentId, settled, reloadKey, dispatch])
+  }, [agentId, settled, reloadKey, state.rewinds, dispatch])
 
   const items = useMemo(() => buildChat(messages), [messages])
   const segments = (agentId && state.live[agentId]) || NO_SEGMENTS

@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 
-DEFAULT_URL = "http://127.0.0.1:8765"
+DEFAULT_URL = "http://127.0.0.1:48765"
 _TERMINAL = frozenset({"done", "failed", "cancelled"})
 
 

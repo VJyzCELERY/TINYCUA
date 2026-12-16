@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import type { AgentSummary, TraceMessage } from '../../api/types'
 import { initialSessionState, type SessionState } from '../../state/session'
@@ -57,11 +57,11 @@ test('renders a subagent trace with the chat components, not raw JSON', async ()
   expect(screen.getByText(/sandbox/)).toBeInTheDocument()
 })
 
-test('the raw toggle shows the persisted message JSON', async () => {
+test('the steps view shows every persisted message', async () => {
   stubMessages()
   render(<TracePanel sessionId="s1" state={stateWith()} dispatch={vi.fn()} agentId="w1" workdir="/w" />)
   await screen.findByText('change')
-  fireEvent.click(screen.getByRole('button', { name: 'Raw' }))
+  fireEvent.click(screen.getByRole('radio', { name: 'Steps' }))
   expect(screen.getByText('secret system prompt')).toBeInTheDocument()
   expect(screen.getByText(/edit_file\(/)).toBeInTheDocument()
 })
@@ -82,4 +82,33 @@ test('streams the selected subagent live output', async () => {
   render(<TracePanel sessionId="s1" state={state} dispatch={vi.fn()} agentId="w1" workdir="/w" />)
   expect((await screen.findByText('now')).tagName).toBe('EM')
   expect(screen.getByText('running…')).toBeInTheDocument()
+})
+
+test('steps filter by kind and tool, and search steps through matches', async () => {
+  // Condition: the user opens Steps, keeps only tool results, then searches "a.py" across all kinds.
+  // Expected: only the tool result shows; search finds 1 of 1 match and marks that step.
+  stubMessages()
+  render(<TracePanel sessionId="s1" state={stateWith()} dispatch={vi.fn()} agentId="w1" workdir="/w" />)
+  await screen.findByText('change')
+  fireEvent.click(screen.getByRole('radio', { name: 'Steps' }))
+  const kinds = screen.getByRole('group', { name: 'Message kinds' })
+  for (const name of ['User', 'Assistant', 'Reasoning', 'Tool call', 'System']) fireEvent.click(within(kinds).getByRole('checkbox', { name }))
+  const list = screen.getByRole('list', { name: 'Steps' })
+  expect(within(list).getAllByRole('listitem')).toHaveLength(1)
+  expect(within(list).getByText('edited')).toBeInTheDocument()
+  fireEvent.click(within(kinds).getByRole('checkbox', { name: 'Tool call' }))
+  fireEvent.change(screen.getByRole('combobox', { name: 'Tool' }), { target: { value: 'edit_file' } })
+  expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+  fireEvent.change(screen.getByRole('searchbox', { name: 'Search steps' }), { target: { value: 'a.py' } })
+  expect(screen.getByText('1 of 1')).toBeInTheDocument()
+  expect(within(list).getAllByRole('listitem')[0]).toHaveAttribute('aria-current', 'true')
+})
+
+test('shows session totals and per-step tokens', async () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json(messages.map((m) => (m.seq === 2 ? { ...m, tokens_in: 1200, tokens_out: 34 } : m))))))
+  render(<TracePanel sessionId="s1" state={stateWith()} dispatch={vi.fn()} agentId="w1" workdir="/w" />)
+  expect(screen.getByLabelText('Session totals')).toBeInTheDocument()
+  await screen.findByText('change')
+  fireEvent.click(screen.getByRole('radio', { name: 'Steps' }))
+  expect(screen.getByText(/in 1.2k · out 34 · total 1.2k/)).toBeInTheDocument()
 })

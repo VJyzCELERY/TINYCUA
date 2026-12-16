@@ -30,13 +30,13 @@ make lint
 ## Server
 
 ```bash
-tinycua-server [--host 127.0.0.1] [--port 8765] [--data-dir DIR]
+tinycua-server [--host 127.0.0.1] [--port 48765] [--data-dir DIR]
 ```
 
 | Option | Default | Notes |
 |---|---|---|
 | `--host` | `127.0.0.1` | There is no authentication; keep it on loopback. |
-| `--port` | `8765` | If the port is already taken, pick another, e.g. `--port 8777`, and pass the same URL to the CLI with `--url`. |
+| `--port` | `48765` | If the port is already taken, pick another, e.g. `--port 48777`, and pass the same URL to the CLI with `--url`. |
 | `--data-dir` | `$TINYCUA_DATA_DIR`, else `~/.local/share/tinycua` | Database, blobs, sandboxes, outputs, frames, default workspaces. |
 
 | Environment variable | Meaning |
@@ -70,6 +70,8 @@ Every error has the body:
 | `invalid_input` | 422 (or the framework's 4xx) | Body/query validation failure (message `<field>: <reason>`), bad workdir, unknown model profile, workdir change |
 | `conflict` | 409 | Control of an ended agent, revert conflict, approval already decided |
 | `no_model_profile` | 409 | Sending a message to a session without a usable model profile |
+| `too_large` | 413 | Attachment over 10 MB |
+| `workdir_unavailable` | 409 | Session workdir missing or unwritable, or `.tinycua/attachments` is a symlink or not a folder |
 | `upstream_error` | 502 | `/models` of a profile's endpoint failed |
 | `internal` | 500 | Unhandled error (details are only logged) |
 
@@ -82,10 +84,12 @@ Every error has the body:
 
 Settings: `{"max_parallel_llm": 1, "searxng_url": null, "allow_private_fetch":
 false, "retention_days": 7, "retention_max_gb": 2, "max_iterations": 0,
-"max_fix_rounds": 3}`.
+"max_fix_rounds": 3, "default_approval_mode": "ask"}`.
 Validation: `max_parallel_llm` 1..16, `searxng_url` an http(s) URL or `null`,
 `allow_private_fetch` a boolean, retention values > 0, `max_iterations` and
-`max_fix_rounds` integers >= 0. `max_parallel_llm`, `max_iterations` and
+`max_fix_rounds` integers >= 0, `default_approval_mode` `"ask"` or `"yolo"`
+(the global approval mode: saving it switches every existing session, and
+sessions created without a mode use it). `max_parallel_llm`, `max_iterations` and
 `max_fix_rounds` are applied live. `max_fix_rounds` caps how often a Result
 Reviewer may send a task back with `request_fix` (`0` = no limit; a chain
 already past the new cap is capped at its next review).
@@ -112,6 +116,33 @@ Profile: `{"id", "name", "base_url", "model", "supports_vision", "max_context",
 `base_url` is the OpenAI-compatible base including `/v1`, for example
 `http://127.0.0.1:8080/v1`.
 
+### Folders
+
+| Method and path | Body | Response |
+|---|---|---|
+| `GET /api/server` | | `{"workspace_mount": {"server_path": "/workspace", "host_path"} \| null}`; set from `$TINYCUA_HOST_WORKSPACE` (absolute) and `$TINYCUA_SERVER_WORKSPACE` (where it is mounted, default `/workspace`), which compose passes |
+| `GET /api/folders?path=<absolute path>` | | `{"path", "parent", "writable", "folders": [{"name", "path", "modified", "writable"}], "truncated"}` |
+| `POST /api/folders` | `{"parent", "name"}` | `201` `{"name", "path", "modified", "writable"}` |
+
+Lists the visible (not dot-prefixed) sub-folders of a folder on the server,
+sorted by name, at most 500 (`truncated` is then `true`), for the web UI's
+workdir picker. Without `path` it lists the server user's home folder. `path`
+is resolved; `parent` is `null` at the root; `writable` says whether the folder
+can be a session workdir. Each sub-folder also has `modified` (epoch seconds,
+`null` when it cannot be read) and its own `writable`. Folder names only: files
+are never listed. A
+relative path or one with a NUL character is `422 invalid_input`, a missing
+path or a non-folder `404 not_found`, an unreadable folder `403 forbidden`.
+
+`POST /api/folders` makes one new folder `name` directly inside the existing
+absolute folder `parent`, for the picker's "New folder"; it never creates
+missing parents. `name` is trimmed and must be a single visible folder name: not
+empty, not starting with a dot, without `/`, `\` or control characters, at most
+255 bytes (`422 invalid_input` otherwise, as for a relative `parent` or one with
+a NUL character). A missing `parent` or a non-folder is `404 not_found`, a name
+already taken by a file or folder `409 conflict`, and a folder the server cannot
+write to `403 forbidden`.
+
 ### Sessions
 
 Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
@@ -120,7 +151,7 @@ Session: `{"id", "title", "workdir", "model_profile_id", "approval_mode":
 | Method and path | Body | Response |
 |---|---|---|
 | `GET /api/sessions` | | `[Session]`, most recently updated first (sending a message updates `updated_at`) |
-| `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? ("ask")}` | `201` Session |
+| `POST /api/sessions` | `{"title"?, "workdir"?, "model_profile_id"?, "approval_mode"? (the `default_approval_mode` setting)}` | `201` Session |
 | `GET /api/sessions/{id}` | | Session |
 | `PATCH /api/sessions/{id}` | `{"title"?, "model_profile_id"?, "approval_mode"?}` (`workdir` only if unchanged) | Session |
 | `DELETE /api/sessions/{id}` | | `204`; cancels workers (whole trees) and live agents, stops the display, deletes the session's records (the workdir is kept) |
@@ -135,6 +166,7 @@ directory is created under `<data>/workspaces/<id>`. Without
 |---|---|---|
 | `POST /api/sessions/{id}/messages` | `{"text"}` | `{"reply", "main_id"}` |
 | `POST /api/sessions/{id}/messages?wait=true&timeout=1800` | `{"text"}` | `{"reply", "main_id", "agents": [AgentSummary], "status": "settled" \| "timeout"}` |
+| `POST /api/sessions/{id}/rewind` | `{"seq": int, "text": str}` | `{"reply", "main_id", "restored": [path]}` |
 | `POST /api/sessions/{id}/interrupt` | | `{"stopped": bool}` |
 | `GET /api/sessions/{id}/agents` | | `[AgentSummary]` in creation order |
 | `POST /api/agents/{id}/control` | `{"action": "pause" \| "resume" \| "cancel", "message"?}` | AgentSummary |
@@ -145,6 +177,14 @@ directory is created under `<data>/workspaces/<id>`. Without
   With `wait=true` it then waits until the conductor's watched workers and
   their report turns have finished (currently this covers every session in
   the process), and `reply` is the main agent's latest result.
+- `rewind` resends or edits one of the user's messages. `seq` is the main
+  agent's message seq. It stops the main turn and the workers main started
+  since that message, restores the files they changed since (newest first),
+  deletes the message, everything after it and those workers, publishes
+  `session.rewound`, then runs `text` as a new main turn. Workers started
+  before the message keep running. A `seq` that is not a user message, or a
+  file edited outside TinyCUA since its last recorded change, is
+  `409 rewind_refused` (the message names the files; nothing is deleted).
 - `interrupt` cancels the live main turn only; workers are not touched.
 - `control`: `pause` holds the agent (it stays paused across auto-resume),
   `resume` clears the hold and resumes a live run (steering it with
@@ -182,6 +222,20 @@ delegation chain the agent belongs to (`null` otherwise). Build the tree from `p
 | `GET /api/sessions/{id}/screen.png` | Latest frame of the session, or of one agent with `?agent=<agent id>` (`404` until a capture exists) |
 | `GET /api/frames/{frame_id}.png` | One stored frame |
 
+### Attachments
+
+Attachment: `{"path", "name", "size", "content_type", "is_image"}`, where
+`path` is relative to the session workdir. Files are stored directly in
+`<workdir>/.tinycua/attachments/` with a sanitised, timestamped name and are
+never overwritten or cleaned up automatically. A message refers to them by
+path; the agent opens them with its `read` tool. Add `.tinycua/` to the
+workdir's `.gitignore` to keep them out of version control.
+
+| Method and path | Request | Response |
+|---|---|---|
+| `PUT /api/sessions/{id}/attachments?name=<file name>` | Raw file bytes (1 byte to 10 MB); optional `Content-Type` | `201` Attachment. `422` for an empty body or a name with a separator, control character or only dots; `413 too_large`; `409 workdir_unavailable` |
+| `DELETE /api/sessions/{id}/attachments?path=<path>` | `path` exactly as `PUT` returned it | `204`. `422` for any other path or a target that is not a regular file; `404` if already gone |
+
 ### Event stream (SSE)
 
 `GET /api/sessions/{id}/events?since=<seq>` streams `text/event-stream`:
@@ -216,7 +270,7 @@ fallback to `index.html`. Unknown `/api` paths are JSON `404`s.
 ## CLI reference
 
 ```bash
-tinycua [--url http://127.0.0.1:8765] <command>
+tinycua [--url http://127.0.0.1:48765] <command>
 ```
 
 | Command | Does |

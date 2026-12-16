@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { AgentSummary, StreamEvent } from '../api/types'
-import { agentTree, initialSessionState, sessionReducer, type SessionState } from './session'
+import { agentTree, initialSessionState, sessionReducer, statusCounts, type SessionState } from './session'
 
 let nextSeq = 1
 function ev(
@@ -162,19 +162,47 @@ describe('chat stream', () => {
       ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
       ev('llm.delta', { kind: 'content', delta: 'Hi' }, 'm1', null),
     ])
-    state = sessionReducer(state, { type: 'send', text: 'hello' })
+    state = sessionReducer(state, { type: 'send', text: 'hello', after: -1 })
     expect(state.pendingUser).toEqual(['hello'])
     state = apply([ev('agent.status', { status: 'running', hold: false })], state)
     expect(state.settled.m1).toBeUndefined()
     state = apply([ev('agent.status', { status: 'done', hold: false })], state)
     expect(state.settled.m1).toBe(1)
+    state = sessionReducer(state, { type: 'sent' })
     state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
     expect(state.live.m1).toEqual([])
     expect(state.pendingUser).toEqual([])
   })
 
+  test('a sync while the send is in flight keeps the pending message', () => {
+    // Condition: a rewind resets agent state, so a refetch syncs before the
+    // server has stored the resent message; the request is still open.
+    // Expected: the message stays shown until the request ends and a later sync.
+    let state = sessionReducer(initialSessionState(), { type: 'main', id: 'm1' })
+    state = sessionReducer(state, { type: 'send', text: 'edited', after: -1 })
+    state = apply([ev('session.rewound', { seq: 0 }, null)], state)
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
+    expect(state.pendingUser).toEqual(['edited'])
+    state = sessionReducer(state, { type: 'sent' })
+    expect(state.pendingUser).toEqual(['edited'])
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
+    expect(state.pendingUser).toEqual([])
+  })
+
+  test('a send records the last stored message it follows', () => {
+    // Condition: a message is sent after stored message 4, then a rewind to
+    // message 2 is sent (it follows message 1) while the first is still pending.
+    // Expected: the earliest position is kept, so stored copies of both can be found.
+    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'a', after: 4 })
+    expect(state.pendingAfter).toBe(4)
+    state = sessionReducer(state, { type: 'send', text: 'b', after: 1 })
+    expect(state.pendingAfter).toBe(1)
+    state = apply([ev('session.rewound', { seq: 2 }, null)], state)
+    expect(state.pendingAfter).toBe(1)
+  })
+
   test('a failed send removes its optimistic message', () => {
-    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'x' })
+    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'x', after: -1 })
     state = sessionReducer(state, { type: 'send-failed', text: 'x' })
     expect(state.pendingUser).toEqual([])
   })
@@ -218,6 +246,21 @@ describe('other events', () => {
     expect(state.usage.w1).toEqual({ input: 15, output: 3, total: 18 })
     expect(state.frames).toEqual({ a1: 'f9', a2: 'f8' })
     expect(state.frameAgent).toBe('a1')
+    expect(state.frameHistory.a1.map((f) => f.id)).toEqual(['f7', 'f9'])
+    expect(state.frameHistory.a2).toEqual([{ id: 'f8', at: 0, seq: expect.any(Number) }])
+  })
+
+  test('context use is the latest input token count per agent', () => {
+    // Condition: two calls for w1, then a usage event without input tokens.
+    // Expected: w1's context use is the latest call's input (5), not the sum,
+    // and an event without a number leaves it unchanged.
+    const state = apply([
+      ev('llm.usage', { input_tokens: 10, output_tokens: 2 }, 'w1'),
+      ev('llm.usage', { input_tokens: 5, output_tokens: 1 }, 'w1'),
+      ev('llm.usage', { output_tokens: 4 }, 'w1'),
+      ev('llm.usage', { input_tokens: 7 }, 'w2'),
+    ])
+    expect(state.contextUse).toEqual({ w1: 5, w2: 7 })
   })
 })
 
@@ -267,5 +310,93 @@ describe('work refresh', () => {
     expect(state.workVersion).toBe(work.length)
     state = apply([ev('agent.status', { status: 'failed', hold: false }, 'd1')], state)
     expect(state.workVersion).toBe(work.length + 1)
+  })
+})
+
+describe('status groups', () => {
+  test('counts agents per call-strip group', () => {
+    // Condition: one agent per status, plus a held paused agent and an unknown status.
+    // Expected: pending and unknown are not counted; paused counts held and unheld;
+    // failed, cancelled and interrupted count as stopped.
+    const statuses = ['awaiting_approval', 'running', 'running', 'paused', 'done', 'failed', 'cancelled', 'interrupted', 'pending', 'warming_up']
+    const agents = statuses.map((status, i) => ({ ...agent(`a${i}`, 'task_executor'), status }) as AgentSummary)
+    agents.push({ ...agent('h1', 'information_digester'), status: 'paused', hold: true })
+    expect(statusCounts(agents)).toEqual({ need: 1, running: 2, paused: 2, done: 1, stopped: 3 })
+  })
+})
+
+describe('steering messages', () => {
+  test('a sent steer turns delivered on the matching run.steered event', () => {
+    let state = sessionReducer(initialSessionState(), { type: 'steer-sent', agentId: 'e1', text: 'use port 80' })
+    state = sessionReducer(state, { type: 'steer-sent', agentId: 'e2', text: 'stop' })
+    expect(state.steers.map((s) => s.status)).toEqual(['sent', 'sent'])
+    state = apply([ev('run.steered', { content: 'User says: use port 80' }, 'e1')], state)
+    expect(state.steers.map((s) => s.status)).toEqual(['delivered', 'sent'])
+  })
+})
+
+describe('stream gaps', () => {
+  test('a reconnect marks agents with live output until their messages sync', () => {
+    let state = apply([ev('llm.delta', { delta: 'hel' }, 'm1', null)])
+    state = sessionReducer(state, { type: 'reconnected' })
+    expect(state.gaps).toEqual({ m1: true })
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
+    expect(state.gaps).toEqual({})
+  })
+
+  test('a reconnect with nothing streaming marks nothing', () => {
+    expect(sessionReducer(initialSessionState(), { type: 'reconnected' }).gaps).toEqual({})
+  })
+})
+
+describe('calls', () => {
+  test('records each LLM call with tokens and the speed watched live', () => {
+    const at = (type: string, payload: Record<string, unknown>, t: number, seq: number | null) => ({
+      ...ev(type, payload, 'a1', seq),
+      created_at: t,
+    })
+    const state = apply([
+      at('llm.usage', { input_tokens: 100, output_tokens: 20 }, 5, nextSeq++),
+      at('llm.delta', { delta: 'x' }, 10, null),
+      at('llm.delta', { delta: 'y' }, 10.5, null),
+      at('llm.usage', { input_tokens: 150, output_tokens: 50 }, 12, nextSeq++),
+    ])
+    expect(state.calls.a1).toEqual([
+      { input: 100, output: 20, tps: null, at: 5 },
+      { input: 150, output: 50, tps: 25, at: 12 },
+    ])
+  })
+})
+
+describe('worker reports', () => {
+  test('remembers the latest worker.finished for report-turn labels', () => {
+    const state = apply([ev('worker.finished', { worker_id: 'w1', status: 'done', summary: 'ok' }, 'w1')])
+    expect(state.lastReport).toEqual({ workerId: 'w1', status: 'done', summary: 'ok' })
+  })
+})
+
+describe('rewind', () => {
+  test('a session.rewound event forgets later agents and output but keeps the stream position', () => {
+    // Condition: main and a worker streamed output; the user has a message pending.
+    // Expected: agents, live output and approvals are cleared, the main id,
+    // pending message and event position stay, and the rewind counter bumps.
+    let state = apply([
+      ev('agent.created', agent('m1', 'main') as unknown as Record<string, unknown>, 'm1'),
+      ev('agent.created', agent('w1', 'information_digester', 'm1') as unknown as Record<string, unknown>, 'w1'),
+      ev('llm.delta', { content: 'hello' }, 'm1'),
+      ev('approval.requested', { id: 'ap1', tool: 'bash', args: {} }, 'w1'),
+    ])
+    state = sessionReducer(state, { type: 'main', id: 'm1' })
+    state = sessionReducer(state, { type: 'send', text: 'edited', after: -1 })
+    const before = state
+    state = apply([ev('session.rewound', { seq: 2 }, null)], state)
+    expect(state.agentOrder).toEqual([])
+    expect(state.live).toEqual({})
+    expect(state.approvals).toEqual({})
+    expect(state.mainId).toBe('m1')
+    expect(state.pendingUser).toEqual(['edited'])
+    expect(state.lastSeq).toBeGreaterThan(before.lastSeq)
+    expect(state.rewinds).toBe(before.rewinds + 1)
+    expect(state.changesVersion).toBe(before.changesVersion + 1)
   })
 })

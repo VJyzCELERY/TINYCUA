@@ -106,6 +106,34 @@ async def test_static_build_with_spa_fallback(data_dir, web_dist):
         assert api.json()["error"]["code"] == "not_found"
 
 
+@pytest.mark.parametrize("path", ["/", "/index.html", "/sessions/abc"])
+async def test_app_page_is_revalidated_on_every_load(data_dir, web_dist, path):
+    """Condition: the app page is requested, directly or by SPA fallback.
+
+    Expected: ``Cache-Control: no-cache``, so a reload after a rebuild loads the
+    new build instead of a cached page that runs the old scripts.
+    """
+    app = create_app(data_dir, web_dist=web_dist)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        response = await c.get(path)
+
+    assert response.headers["cache-control"] == "no-cache"
+
+
+async def test_build_assets_keep_default_caching(data_dir, web_dist):
+    """Condition: a hashed build asset is requested.
+
+    Expected: no ``no-cache`` header; its name changes with every build.
+    """
+    app = create_app(data_dir, web_dist=web_dist)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        response = await c.get("/assets/app.js")
+
+    assert "cache-control" not in response.headers
+
+
 async def test_missing_web_build_is_not_found(client):
     """Condition: no web build. Expected: ``/`` is a JSON 404, app still runs."""
     response = await client.get("/")
@@ -139,11 +167,11 @@ async def test_lifespan_sweeps_expired_agent_dirs(data_dir, tmp_path):
 def test_server_main_binds_loopback_by_default(monkeypatch, tmp_path):
     """Condition: run ``tinycua-server`` with only a data dir.
 
-    Expected: uvicorn serves on 127.0.0.1:8765 with an app for that dir.
+    Expected: uvicorn serves on 127.0.0.1:48765 with an app for that dir.
     """
     seen = {}
     monkeypatch.setattr(server.uvicorn, "run", lambda app, **kw: seen.update(kw))
 
     server.main(["--data-dir", str(tmp_path / "d")])
 
-    assert (seen["host"], seen["port"]) == ("127.0.0.1", 8765)
+    assert (seen["host"], seen["port"]) == ("127.0.0.1", 48765)

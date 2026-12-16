@@ -49,3 +49,7 @@ tmp/
 
 # Local test env
 .env.test
+
+# Docker compose default workspace and data folders
+/workspace/
+/.tinycua/

@@ -17,6 +17,7 @@ DEFAULT_SETTINGS = {
     "retention_max_gb": 2,
     "max_iterations": DEFAULT_MAX_ITERATIONS,
     "max_fix_rounds": DEFAULT_MAX_FIX_ROUNDS,
+    "default_approval_mode": "ask",
 }
 
 
@@ -41,6 +42,7 @@ class SettingsUpdate(BaseModel):
     retention_max_gb: float = Field(default=None, gt=0)
     max_iterations: StrictInt = Field(default=None, ge=0)  # 0 = no limit
     max_fix_rounds: StrictInt = Field(default=None, ge=0)  # 0 = no limit
+    default_approval_mode: Literal["ask", "yolo"] = None  # type: ignore[assignment]
 
 
 class ProfileIn(BaseModel):
@@ -54,13 +56,20 @@ class ProfileIn(BaseModel):
     max_context: int = Field(default=131072, gt=0)
 
 
+class FolderCreate(BaseModel):
+    """A folder to make: one ``name`` directly inside the absolute ``parent``."""
+
+    parent: str
+    name: str
+
+
 class SessionCreate(BaseModel):
     """New-session fields; all optional."""
 
     title: str | None = None
     workdir: str | None = None
     model_profile_id: str | None = None
-    approval_mode: Literal["ask", "yolo"] = "ask"
+    approval_mode: Literal["ask", "yolo"] | None = None  # None = the default setting
 
 
 class SessionPatch(BaseModel):
@@ -75,6 +84,13 @@ class SessionPatch(BaseModel):
 class MessageIn(BaseModel):
     """A user chat message."""
 
+    text: str = Field(min_length=1)
+
+
+class RewindIn(BaseModel):
+    """Resend from one of the user's messages: rewind to before it, send ``text``."""
+
+    seq: int = Field(ge=0)
     text: str = Field(min_length=1)
 
 

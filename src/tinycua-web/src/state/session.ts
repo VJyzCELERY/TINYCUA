@@ -1,5 +1,7 @@
 /** Pure session store: folds SSE events and REST snapshots into UI state. */
 import type { AgentStatus, AgentSummary, Approval, StreamEvent } from '../api/types'
+import type { WorkerReport } from './chat'
+import { callTps } from './speed'
 
 export interface LiveText {
   kind: 'text'
@@ -43,9 +45,37 @@ export interface Usage {
   total: number
 }
 
+/** A message the user sent to one agent through `resume` (FR-051). */
+export interface Steer {
+  id: number
+  agentId: string
+  text: string
+  status: 'sent' | 'delivered'
+}
+
+/** One LLM call seen on the stream (replayed or live). */
+export interface CallRecord {
+  input: number
+  output: number
+  /** Output tokens per second; null when the call was not watched live. */
+  tps: number | null
+  /** Event time of the call's usage report (seconds). */
+  at: number
+}
+
+/** One captured frame seen on the stream. */
+export interface FrameRef {
+  id: string
+  /** Capture time, epoch seconds. */
+  at: number
+  seq: number
+}
+
 export interface SessionState {
   /** Highest persisted event seq applied (SSE dedupe). */
   lastSeq: number
+  /** Time (seconds) of that event. */
+  lastAt: number
   agents: Record<string, AgentSummary>
   agentOrder: string[]
   mainId: string | null
@@ -53,12 +83,23 @@ export interface SessionState {
   live: Record<string, LiveSegment[]>
   /** Optimistic user messages not yet in the persisted history. */
   pendingUser: string[]
+  /** Seq of the last stored main message when the oldest of `pendingUser` was sent; -1 for none. */
+  pendingAfter: number
+  /**
+   * Send or rewind requests still open. The server holds each one for the whole turn, so
+   * while any is open a sync may predate the stored message and must keep `pendingUser`.
+   */
+  sending: number
   approvals: Record<string, PendingApproval>
   usage: Record<string, Usage>
+  /** Latest call's input tokens per agent: its current context size. */
+  contextUse: Record<string, number>
   /** Latest screen frame id per agent (each agent has its own display). */
   frames: Record<string, string>
   /** Agent whose screen produced the newest frame. */
   frameAgent: string | null
+  /** Every frame per agent, oldest first (filmstrip fallback, FR-011). */
+  frameHistory: Record<string, FrameRef[]>
   /** Per-agent counter, bumped whenever its run settles (refetch its messages). */
   settled: Record<string, number>
   /** Increments on every status change per agent (refetch its trace). */
@@ -67,6 +108,17 @@ export interface SessionState {
   changesVersion: number
   /** Increments when a worker's goal, tasks or facts may have changed. */
   workVersion: number
+  steers: Steer[]
+  /** Agents whose live output may have missed text across a stream reconnect. */
+  gaps: Record<string, true>
+  /** Every LLM call per agent, in order. */
+  calls: Record<string, CallRecord[]>
+  /** Time of the first streamed delta of each agent's current call. */
+  callStart: Record<string, number>
+  /** Latest `worker.finished` report seen. */
+  lastReport: WorkerReport | null
+  /** Increments when the session is rewound (refetch agents, approvals and history). */
+  rewinds: number
 }
 
 export type SessionAction =
@@ -74,10 +126,14 @@ export type SessionAction =
   | { type: 'agents'; agents: AgentSummary[] }
   | { type: 'approvals'; approvals: Approval[] }
   | { type: 'main'; id: string }
-  | { type: 'send'; text: string }
+  | { type: 'send'; text: string; after: number }
   | { type: 'send-failed'; text: string }
+  /** A send or rewind request ended; its message is in the history now. */
+  | { type: 'sent' }
   | { type: 'synced'; agentId: string }
   | { type: 'approval-decided'; id: string; approve: boolean }
+  | { type: 'steer-sent'; agentId: string; text: string }
+  | { type: 'reconnected' }
 
 /** Tools whose finish can change a worker's goal, tasks or facts. */
 const WORK_TOOLS: ReadonlySet<string> = new Set([
@@ -101,20 +157,54 @@ export function isActive(status: AgentStatus | undefined): boolean {
 export function initialSessionState(): SessionState {
   return {
     lastSeq: 0,
+    lastAt: 0,
     agents: {},
     agentOrder: [],
     mainId: null,
     live: {},
     pendingUser: [],
+    pendingAfter: -1,
+    sending: 0,
     approvals: {},
     usage: {},
+    contextUse: {},
     frames: {},
     frameAgent: null,
+    frameHistory: {},
     settled: {},
     agentVersion: {},
     changesVersion: 0,
     workVersion: 0,
+    steers: [],
+    gaps: {},
+    calls: {},
+    callStart: {},
+    lastReport: null,
+    rewinds: 0,
   }
+}
+
+function markStart(state: SessionState, id: string, at: number): SessionState {
+  return id in state.callStart ? state : { ...state, callStart: { ...state.callStart, [id]: at } }
+}
+
+function recordCall(state: SessionState, id: string, payload: Record<string, unknown>, at: number): SessionState {
+  const output = Number(payload.output_tokens ?? 0)
+  const call: CallRecord = {
+    input: Number(payload.input_tokens ?? 0),
+    output,
+    tps: callTps(state.callStart[id] ?? null, at, output),
+    at,
+  }
+  const { [id]: _done, ...callStart } = state.callStart
+  return { ...state, callStart, calls: { ...state.calls, [id]: [...(state.calls[id] ?? []), call] } }
+}
+
+function deliverSteer(state: SessionState, agentId: string | null, payload: Record<string, unknown>): SessionState {
+  const content = String(payload.content ?? '')
+  const index = state.steers.findIndex((s) => s.agentId === agentId && s.status === 'sent' && content.includes(s.text))
+  if (index < 0) return state
+  return { ...state, steers: state.steers.with(index, { ...state.steers[index], status: 'delivered' }) }
 }
 
 function upsertAgent(state: SessionState, agent: AgentSummary): SessionState {
@@ -216,7 +306,9 @@ function addUsage(state: SessionState, id: string, payload: Record<string, unkno
     output: prev.output + Number(payload.output_tokens ?? 0),
     total: prev.total + Number(payload.total_tokens ?? 0),
   }
-  return { ...state, usage: { ...state.usage, [id]: usage } }
+  const input = payload.input_tokens
+  const contextUse = typeof input === 'number' && Number.isFinite(input) ? { ...state.contextUse, [id]: input } : state.contextUse
+  return { ...state, usage: { ...state.usage, [id]: usage }, contextUse }
 }
 
 function setApproval(state: SessionState, approval: PendingApproval): SessionState {
@@ -236,9 +328,20 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
     case 'agent.status':
       return agentId ? applyStatus(state, agentId, payload) : state
     case 'llm.delta':
-      return agentId ? applyDelta(state, agentId, payload) : state
+      return agentId ? applyDelta(markStart(state, agentId, event.created_at), agentId, payload) : state
     case 'llm.tool_delta':
-      return agentId ? applyToolDelta(state, agentId, payload) : state
+      return agentId ? applyToolDelta(markStart(state, agentId, event.created_at), agentId, payload) : state
+    case 'run.steered':
+      return deliverSteer(state, agentId, payload)
+    case 'worker.finished':
+      return {
+        ...state,
+        lastReport: {
+          workerId: String(payload.worker_id ?? agentId ?? ''),
+          status: String(payload.status ?? ''),
+          summary: String(payload.summary ?? ''),
+        },
+      }
     case 'tool.started':
       return agentId ? applyTool(state, agentId, payload, false) : state
     case 'tool.finished': {
@@ -248,7 +351,7 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
       return { ...next, changesVersion: next.changesVersion + 1, workVersion: next.workVersion + work }
     }
     case 'llm.usage':
-      return agentId ? addUsage(state, agentId, payload) : state
+      return agentId ? recordCall(addUsage(state, agentId, payload), agentId, payload, event.created_at) : state
     case 'approval.requested':
       return setApproval(state, {
         id: String(payload.id),
@@ -259,12 +362,30 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
       })
     case 'approval.decided':
       return decideApproval(state, String(payload.id), String(payload.status))
+    case 'session.rewound':
+      // Later agents, output and approvals are gone: start over from REST snapshots.
+      return {
+        ...initialSessionState(),
+        lastSeq: state.lastSeq,
+        lastAt: state.lastAt,
+        mainId: state.mainId,
+        pendingUser: state.pendingUser,
+        pendingAfter: state.pendingAfter,
+        sending: state.sending,
+        changesVersion: state.changesVersion + 1,
+        workVersion: state.workVersion + 1,
+        rewinds: state.rewinds + 1,
+      }
     case 'screen.frame':
       if (!agentId) return state
       return {
         ...state,
         frames: { ...state.frames, [agentId]: String(payload.frame_id) },
         frameAgent: agentId,
+        frameHistory: {
+          ...state.frameHistory,
+          [agentId]: [...(state.frameHistory[agentId] ?? []), { id: String(payload.frame_id), at: event.created_at, seq: event.seq ?? 0 }],
+        },
       }
     default:
       return state
@@ -277,7 +398,7 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
       const { seq } = action.event
       if (seq !== null && seq <= state.lastSeq) return state
       const next = applyEvent(state, action.event)
-      return seq === null ? next : { ...next, lastSeq: seq }
+      return seq === null ? next : { ...next, lastSeq: seq, lastAt: action.event.created_at }
     }
     case 'agents':
       return action.agents.reduce(upsertAgent, state)
@@ -290,14 +411,31 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case 'main':
       return { ...state, mainId: action.id }
     case 'send':
-      return { ...state, pendingUser: [...state.pendingUser, action.text] }
+      return {
+        ...state,
+        pendingUser: [...state.pendingUser, action.text],
+        pendingAfter: state.pendingUser.length ? Math.min(state.pendingAfter, action.after) : action.after,
+        sending: state.sending + 1,
+      }
+    case 'sent':
+      return { ...state, sending: Math.max(0, state.sending - 1) }
     case 'send-failed': {
       const index = state.pendingUser.lastIndexOf(action.text)
-      return { ...state, pendingUser: state.pendingUser.filter((_, i) => i !== index) }
+      return { ...state, pendingUser: state.pendingUser.filter((_, i) => i !== index), sending: Math.max(0, state.sending - 1) }
     }
     case 'synced': {
-      const next = setLive(state, action.agentId, [])
-      return action.agentId === state.mainId ? { ...next, pendingUser: [] } : next
+      const { [action.agentId]: _gap, ...gaps } = state.gaps
+      const next = { ...setLive(state, action.agentId, []), gaps }
+      return action.agentId === state.mainId && state.sending === 0 ? { ...next, pendingUser: [] } : next
+    }
+    case 'steer-sent': {
+      const id = (state.steers.at(-1)?.id ?? 0) + 1
+      return { ...state, steers: [...state.steers, { id, agentId: action.agentId, text: action.text, status: 'sent' }] }
+    }
+    case 'reconnected': {
+      const streaming = Object.entries(state.live).filter(([, segments]) => segments.length > 0)
+      if (streaming.length === 0) return state
+      return { ...state, gaps: { ...state.gaps, ...Object.fromEntries(streaming.map(([id]) => [id, true as const])) } }
     }
     case 'approval-decided':
       return decideApproval(state, action.id, action.approve ? 'approved' : 'denied')
@@ -323,4 +461,31 @@ export function agentTree(agents: AgentSummary[]): AgentNode[] {
     ;(parent ? parent.children : roots).push(node)
   }
   return roots
+}
+
+/** Call-strip status group of an agent; pending and unknown statuses have none. */
+export type StatusGroup = 'need' | 'running' | 'paused' | 'done' | 'stopped'
+
+const GROUP_OF: Record<string, StatusGroup> = {
+  awaiting_approval: 'need',
+  running: 'running',
+  paused: 'paused',
+  done: 'done',
+  failed: 'stopped',
+  cancelled: 'stopped',
+  interrupted: 'stopped',
+}
+
+export function statusGroup(agent: AgentSummary): StatusGroup | null {
+  return GROUP_OF[agent.status] ?? null
+}
+
+/** Number of agents in each call-strip status group. */
+export function statusCounts(agents: AgentSummary[]): Record<StatusGroup, number> {
+  const counts: Record<StatusGroup, number> = { need: 0, running: 0, paused: 0, done: 0, stopped: 0 }
+  for (const agent of agents) {
+    const group = statusGroup(agent)
+    if (group) counts[group] += 1
+  }
+  return counts
 }

@@ -4,6 +4,8 @@ import httpx
 import pytest
 from conftest import PROFILE
 
+from tinycua_backend.app import create_app
+
 
 async def test_settings_defaults_then_partial_update_applies_live(client, app):
     """Condition: read defaults, then PUT a subset.
@@ -22,6 +24,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         "retention_max_gb": 2,
         "max_iterations": 0,
         "max_fix_rounds": 3,
+        "default_approval_mode": "ask",
     }
 
     response = await client.put(
@@ -59,6 +62,7 @@ async def test_settings_defaults_then_partial_update_applies_live(client, app):
         {"max_iterations": "many"},
         {"max_fix_rounds": -1},
         {"max_fix_rounds": 1.5},
+        {"default_approval_mode": "maybe"},
     ],
 )
 async def test_settings_invalid_values_are_rejected(client, body):
@@ -142,8 +146,7 @@ async def test_sessions_crud(client, tmp_path):
     """
     first = (await client.post("/api/sessions", json={})).json()
     second = await client.post(
-        "/api/sessions",
-        json={"title": "two", "workdir": str(tmp_path), "approval_mode": "yolo"},
+        "/api/sessions", json={"title": "two", "workdir": str(tmp_path)}
     )
     assert second.status_code == 201
     sid = second.json()["id"]
@@ -165,6 +168,79 @@ async def test_sessions_crud(client, tmp_path):
     assert gone.json() == {
         "error": {"code": "not_found", "message": "session not found"}
     }
+
+
+async def test_session_create_uses_the_global_approval_mode(client):
+    """Condition: the approval mode is set to YOLO.
+
+    Expected: a session created without a mode is YOLO.
+    """
+    stored = await client.put("/api/settings", json={"default_approval_mode": "yolo"})
+    assert stored.json()["default_approval_mode"] == "yolo"
+
+    implicit = (await client.post("/api/sessions", json={})).json()
+
+    assert implicit["approval_mode"] == "yolo"
+
+
+async def test_approval_mode_setting_applies_to_every_session(client):
+    """Condition: two sessions exist, then the mode is saved twice.
+
+    Expected: every existing session takes the saved mode, as do new ones.
+    """
+    first = (await client.post("/api/sessions", json={})).json()
+    second = (await client.post("/api/sessions", json={})).json()
+
+    await client.put("/api/settings", json={"default_approval_mode": "yolo"})
+    after_yolo = {
+        s["id"]: s["approval_mode"] for s in (await client.get("/api/sessions")).json()
+    }
+    await client.put("/api/settings", json={"default_approval_mode": "ask"})
+    after_ask = (await client.get(f"/api/sessions/{second['id']}")).json()
+    created = (await client.post("/api/sessions", json={})).json()
+
+    assert after_yolo[first["id"]] == after_yolo[second["id"]] == "yolo"
+    assert after_ask["approval_mode"] == "ask"
+    assert created["approval_mode"] == "ask"
+
+
+@pytest.mark.parametrize("via", ["create", "patch"])
+async def test_a_session_mode_change_switches_every_session(client, via):
+    """Condition: one session's mode is set to YOLO on create or patch.
+
+    Expected: the global setting and every session become YOLO; no two differ.
+    """
+    other = (await client.post("/api/sessions", json={})).json()
+    if via == "create":
+        await client.post("/api/sessions", json={"approval_mode": "yolo"})
+    else:
+        await client.patch(
+            f"/api/sessions/{other['id']}", json={"approval_mode": "yolo"}
+        )
+
+    modes = {s["approval_mode"] for s in (await client.get("/api/sessions")).json()}
+    setting = (await client.get("/api/settings")).json()["default_approval_mode"]
+
+    assert modes == {"yolo"}
+    assert setting == "yolo"
+
+
+async def test_startup_aligns_sessions_left_in_another_mode(
+    app, data_dir, script, tmp_path
+):
+    """Condition: a stored session differs from the setting (older data).
+
+    Expected: after the next start every session uses the global mode.
+    """
+    rt = app.state.runtime
+    made = await rt.sessions.create(title="old", workdir=None, approval_mode="yolo")
+    await rt.db.set_setting("default_approval_mode", "ask")
+
+    again = create_app(data_dir, agent_factory=script.factory, web_dist=tmp_path / "no")
+    async with again.router.lifespan_context(again):
+        row = await again.state.runtime.sessions.get(made["id"])
+
+    assert row["approval_mode"] == "ask"
 
 
 @pytest.mark.parametrize(
@@ -217,3 +293,69 @@ async def test_unknown_routes_and_bad_json_use_error_body(client):
     )
     assert bad.status_code == 422
     assert set(bad.json()["error"]) == {"code", "message"}
+
+
+async def test_server_info_without_host_workspace_has_no_mount(client, monkeypatch):
+    """Condition: ``TINYCUA_HOST_WORKSPACE`` is unset (the server runs natively).
+
+    Expected: ``workspace_mount`` is null, so paths are already host paths.
+    """
+    monkeypatch.delenv("TINYCUA_HOST_WORKSPACE", raising=False)
+
+    response = await client.get("/api/server")
+
+    assert response.status_code == 200
+    assert response.json() == {"workspace_mount": None}
+
+
+async def test_server_info_reports_host_folder_behind_workspace(client, monkeypatch):
+    """Condition: Docker sets ``TINYCUA_HOST_WORKSPACE`` to the host folder.
+
+    Expected: ``/workspace`` maps to that folder, without a trailing slash.
+    """
+    monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", "/Users/me/Exp/")
+    monkeypatch.delenv("TINYCUA_SERVER_WORKSPACE", raising=False)
+
+    response = await client.get("/api/server")
+
+    assert response.json() == {
+        "workspace_mount": {"server_path": "/workspace", "host_path": "/Users/me/Exp"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("server", "expected"),
+    [
+        ("/Users/me/Exp/", "/Users/me/Exp"),  # mounted under its host path
+        ("relative/dir", "/workspace"),  # not absolute: the default is kept
+    ],
+)
+async def test_server_info_reports_where_the_workspace_is_mounted(
+    client, monkeypatch, server, expected
+):
+    """Condition: Docker mounts the host folder at ``TINYCUA_SERVER_WORKSPACE``.
+
+    Expected: that absolute path is the mount's ``server_path``; any other value
+    leaves ``/workspace``.
+    """
+    monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", "/Users/me/Exp")
+    monkeypatch.setenv("TINYCUA_SERVER_WORKSPACE", server)
+
+    response = await client.get("/api/server")
+
+    assert response.json() == {
+        "workspace_mount": {"server_path": expected, "host_path": "/Users/me/Exp"}
+    }
+
+
+@pytest.mark.parametrize("value", ["", "relative/dir", "~/Exp"])
+async def test_server_info_ignores_invalid_host_workspace(client, monkeypatch, value):
+    """Condition: ``TINYCUA_HOST_WORKSPACE`` is empty or not absolute.
+
+    Expected: no mount is reported rather than an unusable one.
+    """
+    monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", value)
+
+    response = await client.get("/api/server")
+
+    assert response.json() == {"workspace_mount": None}

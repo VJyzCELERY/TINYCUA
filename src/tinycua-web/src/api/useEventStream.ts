@@ -6,6 +6,7 @@ export const EVENT_TYPES = [
   'agent.created',
   'agent.status',
   'llm.delta',
+  'llm.tool_delta',
   'llm.usage',
   'tool.started',
   'tool.finished',
@@ -15,6 +16,7 @@ export const EVENT_TYPES = [
   'worker.finished',
   'screen.frame',
   'message',
+  'session.rewound',
 ] as const
 
 export type StreamStatus = 'connecting' | 'open' | 'reconnecting'
