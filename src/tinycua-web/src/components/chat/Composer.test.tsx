@@ -118,6 +118,25 @@ test('a click that lands just after Send turned into Stop does not stop the turn
   now.mockRestore()
 })
 
+test('while only workers run, the button is Stop until you type, then Send', () => {
+  // Condition: main is idle but workers run (workersRunning).
+  // Expected: Stop with an empty box (it holds workers); typing turns it into Send, which sends.
+  const onSend = vi.fn()
+  const onStop = vi.fn()
+  render(<Composer busy={false} workersRunning onSend={onSend} onStop={onStop} />)
+  const stop = screen.getByRole('button', { name: 'Stop' })
+  expect(stop).toHaveAttribute('title', 'Hold the running workers')
+  const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000)
+  fireEvent.click(stop)
+  now.mockRestore()
+  expect(onStop).toHaveBeenCalledTimes(1)
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Message' }), { target: { value: 'status?' } })
+  expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+  expect(onSend).toHaveBeenCalledWith('status?')
+})
+
 function attachable(upload: (file: File, onProgress: (f: number) => void) => Promise<Attachment>) {
   vi.spyOn(api, 'attachmentsSupported').mockResolvedValue(true)
   vi.spyOn(api, 'uploadAttachment').mockImplementation((_id, file, onProgress) => upload(file, onProgress))

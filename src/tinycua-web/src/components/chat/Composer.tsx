@@ -17,6 +17,8 @@ interface Props {
   sessionId?: string
   /** The main turn is running: the Send button becomes Stop, and Enter queues. */
   busy: boolean
+  /** Workers run while main is idle: with an empty box the button is Stop, which holds them. */
+  workersRunning?: boolean
   onSend: (text: string) => void
   onStop: () => void
   model?: ModelChoice
@@ -38,7 +40,7 @@ const draftKey = (sessionId: string) => `tinycua-draft-${sessionId}`
 const STOP_GUARD_MS = 400
 
 /** LanguageGUI prompt box: chips, message, and a tool row with attach, model, approval mode and Send (style.md §6.3). */
-export function Composer({ sessionId, busy, onSend, onStop, model, approval, prefill, restore, note, disabledReason }: Props) {
+export function Composer({ sessionId, busy, workersRunning = false, onSend, onStop, model, approval, prefill, restore, note, disabledReason }: Props) {
   const [draft, setDraftState] = useState(() => (sessionId && localStorage.getItem(draftKey(sessionId))) || '')
   const [dragging, setDragging] = useState(false)
   const files = useRef<HTMLInputElement>(null)
@@ -73,19 +75,26 @@ export function Composer({ sessionId, busy, onSend, onStop, model, approval, pre
     if (prefill) textarea.current?.focus()
   }, [prefill])
 
+  const uploading = attachments.items.some((a) => a.status !== 'ready')
+  const ready = attachments.items.some((a) => a.status === 'ready')
+  const canSend = !disabledReason && !uploading && (draft.trim() !== '' || ready)
+  // Stop while main runs; while only workers run, Stop until there is something to send.
+  const stopping = busy || (workersRunning && draft.trim() === '' && !ready && !uploading)
+  const stopTitle = busy
+    ? workersRunning
+      ? 'Stop the main agent and hold the running workers'
+      : 'Stop the main agent (Esc)'
+    : 'Hold the running workers'
+
   const busySince = useRef(-Infinity)
   useEffect(() => {
-    if (busy) busySince.current = performance.now()
-  }, [busy])
+    if (stopping) busySince.current = performance.now()
+  }, [stopping])
 
   function stop() {
     if (performance.now() - busySince.current < STOP_GUARD_MS) return
     onStop()
   }
-
-  const uploading = attachments.items.some((a) => a.status !== 'ready')
-  const ready = attachments.items.some((a) => a.status === 'ready')
-  const canSend = !disabledReason && !uploading && (draft.trim() !== '' || ready)
 
   function submit(event?: FormEvent) {
     event?.preventDefault()
@@ -185,20 +194,20 @@ export function Composer({ sessionId, busy, onSend, onStop, model, approval, pre
                 </button>
               ))}
           </div>
-          {/* One button: Send while idle, Stop while the main turn runs (Enter still queues). */}
+          {/* One button: Send while idle, Stop while the main turn runs (Enter still queues) or while workers run and there is nothing to send. */}
           <button
-            type={busy ? 'button' : 'submit'}
-            onClick={busy ? stop : undefined}
-            disabled={!busy && !canSend}
-            aria-label={busy ? 'Stop' : 'Send'}
-            title={busy ? 'Stop the main agent (Esc)' : 'Send (Enter)'}
-            aria-keyshortcuts={busy ? 'Escape' : 'Enter'}
-            className={`ml-auto grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-200 ease-standard disabled:cursor-not-allowed disabled:opacity-40 ${busy ? 'bg-ink text-sheet hover:bg-ink/85' : 'bg-action text-on-action hover:bg-action/85'}`}
+            type={stopping ? 'button' : 'submit'}
+            onClick={stopping ? stop : undefined}
+            disabled={!stopping && !canSend}
+            aria-label={stopping ? 'Stop' : 'Send'}
+            title={stopping ? stopTitle : 'Send (Enter)'}
+            aria-keyshortcuts={busy ? 'Escape' : stopping ? undefined : 'Enter'}
+            className={`ml-auto grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-200 ease-standard disabled:cursor-not-allowed disabled:opacity-40 ${stopping ? 'bg-ink text-sheet hover:bg-ink/85' : 'bg-action text-on-action hover:bg-action/85'}`}
           >
-            <span aria-hidden className={`col-start-1 row-start-1 transition-[opacity,scale] duration-200 ease-standard ${busy ? 'scale-50 opacity-0' : 'scale-100 opacity-100'}`}>
+            <span aria-hidden className={`col-start-1 row-start-1 transition-[opacity,scale] duration-200 ease-standard ${stopping ? 'scale-50 opacity-0' : 'scale-100 opacity-100'}`}>
               <ArrowUpIcon size={18} />
             </span>
-            <span aria-hidden className={`col-start-1 row-start-1 transition-[opacity,scale] duration-200 ease-standard ${busy ? 'scale-100 opacity-100' : 'scale-50 opacity-0'}`}>
+            <span aria-hidden className={`col-start-1 row-start-1 transition-[opacity,scale] duration-200 ease-standard ${stopping ? 'scale-100 opacity-100' : 'scale-50 opacity-0'}`}>
               <StopIcon size={18} />
             </span>
           </button>

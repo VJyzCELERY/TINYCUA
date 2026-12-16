@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { setPref } from '../../state/prefs'
-import { initialSessionState } from '../../state/session'
+import { initialSessionState, type SessionState } from '../../state/session'
+import type { AgentSummary } from '../../api/types'
 import { ChatView } from './ChatView'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -124,4 +125,35 @@ test('the detail setting from Settings opens reasoning without a header switch',
   act(() => setPref('detail', 'reasoning'))
   expect(details().open).toBe(true)
   localStorage.clear()
+})
+
+test('Stop holds every running worker while main is idle', async () => {
+  // Condition: main is done; one worker runs and one is already held.
+  // Expected: Stop pauses (holds) only the running worker and does not interrupt main.
+  const fetchMock = vi.fn((url: string) =>
+    Promise.resolve(Response.json(url.endsWith('/control') ? { id: 'w1', status: 'paused', hold: true } : [])),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  const worker = (id: string, status: string, hold: boolean) =>
+    ({ id, role: 'information_digester', status, hold, parent_id: 'm1' }) as unknown as AgentSummary
+  const base = initialSessionState()
+  const state: SessionState = {
+    ...base,
+    mainId: 'm1',
+    agentOrder: ['m1', 'w1', 'w2'],
+    agents: {
+      m1: { id: 'm1', role: 'main', status: 'done', hold: false, parent_id: null } as unknown as AgentSummary,
+      w1: worker('w1', 'running', false),
+      w2: worker('w2', 'paused', true),
+    },
+  }
+  render(<ChatView sessionId="s1" state={state} dispatch={vi.fn()} />)
+  const now = vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 1000)
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  now.mockRestore()
+  await waitFor(() =>
+    expect(fetchMock).toHaveBeenCalledWith('/api/agents/w1/control', expect.objectContaining({ body: '{"action":"pause"}' })),
+  )
+  expect(fetchMock).not.toHaveBeenCalledWith('/api/agents/w2/control', expect.anything())
+  expect(fetchMock).not.toHaveBeenCalledWith('/api/sessions/s1/interrupt', expect.anything())
 })

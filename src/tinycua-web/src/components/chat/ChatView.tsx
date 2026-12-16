@@ -63,7 +63,8 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
     if (mainBusy && items.length > 0) cards.delete(items[items.length - 1].seq)
     return cards
   }, [items, changes, mainBusy])
-  const workerRunning = agents.some((a) => a.role === WORKER_ROLE && a.status === 'running')
+  const runningWorkers = agents.filter((a) => a.role === WORKER_ROLE && a.status === 'running')
+  const workerRunning = runningWorkers.length > 0
 
   const post = useCallback(
     (text: string) => {
@@ -136,8 +137,12 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
     post(failure.text)
   }
 
+  /** Interrupt main's turn if it runs and hold every running worker (each resumes from its chip). */
   function stop() {
-    api.interrupt(sessionId).catch((e: unknown) => setError(errorMessage(e)))
+    if (busy) api.interrupt(sessionId).catch((e: unknown) => setError(errorMessage(e)))
+    for (const w of runningWorkers) {
+      api.controlAgent(w.id, 'pause').then(onAgentUpdated, (e: unknown) => setError(errorMessage(e)))
+    }
   }
 
   const draftForMain = (text: string) => setOwnPrefill((p) => ({ text, n: (p?.n ?? 0) + 1 }))
@@ -218,6 +223,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         <Composer
           sessionId={sessionId}
           busy={busy}
+          workersRunning={workerRunning}
           onSend={send}
           onStop={stop}
           model={model}
