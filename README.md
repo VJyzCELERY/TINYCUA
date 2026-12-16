@@ -96,7 +96,7 @@ Then open http://127.0.0.1:48765. Compose reads its settings from `.env`:
 | Node.js and npm | Building the web UI |
 | bubblewrap (`bwrap`) with unprivileged user namespaces and overlay support | Sandbox for every worker role; without it no worker can start |
 | Xvfb | Per-session virtual display for the screen (CUA) tools |
-| An OpenAI-compatible chat completions endpoint | The model, e.g. a local llama.cpp `llama-server` or a LlaManager server |
+| An OpenAI-compatible chat completions endpoint | The model, e.g. a local llama.cpp `llama-server` |
 
 On Debian/Ubuntu: `sudo apt install bubblewrap xvfb`.
 
