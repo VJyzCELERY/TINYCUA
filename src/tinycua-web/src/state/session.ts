@@ -83,6 +83,8 @@ export interface SessionState {
   live: Record<string, LiveSegment[]>
   /** Optimistic user messages not yet in the persisted history. */
   pendingUser: string[]
+  /** Seq of the last stored main message when the oldest of `pendingUser` was sent; -1 for none. */
+  pendingAfter: number
   /**
    * Send or rewind requests still open. The server holds each one for the whole turn, so
    * while any is open a sync may predate the stored message and must keep `pendingUser`.
@@ -124,7 +126,7 @@ export type SessionAction =
   | { type: 'agents'; agents: AgentSummary[] }
   | { type: 'approvals'; approvals: Approval[] }
   | { type: 'main'; id: string }
-  | { type: 'send'; text: string }
+  | { type: 'send'; text: string; after: number }
   | { type: 'send-failed'; text: string }
   /** A send or rewind request ended; its message is in the history now. */
   | { type: 'sent' }
@@ -161,6 +163,7 @@ export function initialSessionState(): SessionState {
     mainId: null,
     live: {},
     pendingUser: [],
+    pendingAfter: -1,
     sending: 0,
     approvals: {},
     usage: {},
@@ -367,6 +370,7 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
         lastAt: state.lastAt,
         mainId: state.mainId,
         pendingUser: state.pendingUser,
+        pendingAfter: state.pendingAfter,
         sending: state.sending,
         changesVersion: state.changesVersion + 1,
         workVersion: state.workVersion + 1,
@@ -407,7 +411,12 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case 'main':
       return { ...state, mainId: action.id }
     case 'send':
-      return { ...state, pendingUser: [...state.pendingUser, action.text], sending: state.sending + 1 }
+      return {
+        ...state,
+        pendingUser: [...state.pendingUser, action.text],
+        pendingAfter: state.pendingUser.length ? Math.min(state.pendingAfter, action.after) : action.after,
+        sending: state.sending + 1,
+      }
     case 'sent':
       return { ...state, sending: Math.max(0, state.sending - 1) }
     case 'send-failed': {

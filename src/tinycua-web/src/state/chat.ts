@@ -98,3 +98,24 @@ export const LIVE_RESULT_CUT = 4000
 export function isCut(result: string | undefined): boolean {
   return result !== undefined && result.length >= LIVE_RESULT_CUT
 }
+
+/**
+ * The sent messages the history does not hold yet.
+ *
+ * A sent message is shown at once, before the server stores it. The history can
+ * be fetched while its turn still runs (always for a session's first message),
+ * so a stored copy must hide the sent one or the message shows twice.
+ *
+ * @param pending Texts of the sent messages, oldest first.
+ * @param items The stored conversation.
+ * @param after Seq of the last stored message when the oldest was sent; -1 for none.
+ * @returns The texts with no equal user message stored after `after`.
+ */
+export function unstoredPending(pending: string[], items: ChatItem[], after: number): string[] {
+  const left = [...pending]
+  for (const item of items) {
+    const index = item.kind === 'user' && item.seq > after ? left.indexOf(item.text) : -1
+    if (index !== -1) left.splice(index, 1)
+  }
+  return left
+}

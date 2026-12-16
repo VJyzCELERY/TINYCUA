@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { buildChat, isCut, isDiff, parseWorkerReport, textOf } from './chat'
+import { buildChat, isCut, isDiff, parseWorkerReport, textOf, unstoredPending, type ChatItem } from './chat'
 import type { TraceMessage } from '../api/types'
 
 describe('worker reports', () => {
@@ -74,4 +74,20 @@ test('isCut flags results at the live payload cut', () => {
   expect(isCut('x'.repeat(4000))).toBe(true)
   expect(isCut('x'.repeat(3999))).toBe(false)
   expect(isCut(undefined)).toBe(false)
+})
+
+describe('unstoredPending', () => {
+  const user = (seq: number, text: string): ChatItem => ({ kind: 'user', seq, text })
+  const reply = (seq: number): ChatItem => ({ kind: 'assistant', seq, text: 'ok', reasoning: '', tools: [] })
+
+  // Condition: sent messages are shown optimistically while the history may already hold them.
+  // Expected: only the sent messages that the history after `after` does not hold are returned.
+  test.each([
+    ['first message already stored (shown once, not twice)', ['hi'], [user(0, 'hi')], -1, []],
+    ['message not stored yet', ['hi'], [], -1, ['hi']],
+    ['same text as an earlier turn is still pending', ['hi'], [user(0, 'hi'), reply(1)], 1, ['hi']],
+    ['one of two equal messages stored', ['hi', 'hi'], [user(2, 'hi')], 1, ['hi']],
+  ])('%s', (_name, pending, items, after, expected) => {
+    expect(unstoredPending(pending, items, after)).toEqual(expected)
+  })
 })

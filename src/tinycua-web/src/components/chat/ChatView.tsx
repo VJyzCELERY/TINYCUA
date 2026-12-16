@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useState, type ComponentPr
 import { api, ApiError, errorMessage } from '../../api/client'
 import type { AgentSummary, FileChange } from '../../api/types'
 import { turnFiles } from '../../state/changes'
+import { unstoredPending } from '../../state/chat'
 import { emptyQueue, queueReducer } from '../../state/messageQueue'
 import { type SessionAction, type SessionState } from '../../state/session'
 import { useAgentConversation } from '../../state/useAgentConversation'
@@ -63,6 +64,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
     if (mainBusy && items.length > 0) cards.delete(items[items.length - 1].seq)
     return cards
   }, [items, changes, mainBusy])
+  const lastSeq = items.at(-1)?.seq ?? -1
   const runningWorkers = agents.filter((a) => a.role === WORKER_ROLE && a.status === 'running')
   const workerRunning = runningWorkers.length > 0
 
@@ -71,7 +73,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
       setError(null)
       setFailure(null)
       setInFlight(true)
-      dispatch({ type: 'send', text })
+      dispatch({ type: 'send', text, after: lastSeq })
       api
         .sendMessage(sessionId, text)
         .then((result) => {
@@ -86,7 +88,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         })
         .finally(() => setInFlight(false))
     },
-    [sessionId, dispatch, setError],
+    [sessionId, dispatch, setError, lastSeq],
   )
 
   const rewind = useCallback(
@@ -94,7 +96,8 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
       setError(null)
       setFailure(null)
       setInFlight(true)
-      dispatch({ type: 'send', text })
+      // The resent message takes the place of message `seq`.
+      dispatch({ type: 'send', text, after: seq - 1 })
       api
         .rewind(sessionId, seq, text)
         .then((result) => {
@@ -159,7 +162,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         items={items}
         live={live}
         busy={mainBusy}
-        pendingUser={state.pendingUser}
+        pendingUser={unstoredPending(state.pendingUser, items, state.pendingAfter)}
         emptyText="How can I help?"
         className="mx-auto max-w-3xl px-4 py-6"
         agentId={state.mainId}

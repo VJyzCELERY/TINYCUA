@@ -162,7 +162,7 @@ describe('chat stream', () => {
       ev('agent.created', { ...agent('m1', 'main') }, 'm1'),
       ev('llm.delta', { kind: 'content', delta: 'Hi' }, 'm1', null),
     ])
-    state = sessionReducer(state, { type: 'send', text: 'hello' })
+    state = sessionReducer(state, { type: 'send', text: 'hello', after: -1 })
     expect(state.pendingUser).toEqual(['hello'])
     state = apply([ev('agent.status', { status: 'running', hold: false })], state)
     expect(state.settled.m1).toBeUndefined()
@@ -179,7 +179,7 @@ describe('chat stream', () => {
     // server has stored the resent message; the request is still open.
     // Expected: the message stays shown until the request ends and a later sync.
     let state = sessionReducer(initialSessionState(), { type: 'main', id: 'm1' })
-    state = sessionReducer(state, { type: 'send', text: 'edited' })
+    state = sessionReducer(state, { type: 'send', text: 'edited', after: -1 })
     state = apply([ev('session.rewound', { seq: 0 }, null)], state)
     state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
     expect(state.pendingUser).toEqual(['edited'])
@@ -189,8 +189,20 @@ describe('chat stream', () => {
     expect(state.pendingUser).toEqual([])
   })
 
+  test('a send records the last stored message it follows', () => {
+    // Condition: a message is sent after stored message 4, then a rewind to
+    // message 2 is sent (it follows message 1) while the first is still pending.
+    // Expected: the earliest position is kept, so stored copies of both can be found.
+    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'a', after: 4 })
+    expect(state.pendingAfter).toBe(4)
+    state = sessionReducer(state, { type: 'send', text: 'b', after: 1 })
+    expect(state.pendingAfter).toBe(1)
+    state = apply([ev('session.rewound', { seq: 2 }, null)], state)
+    expect(state.pendingAfter).toBe(1)
+  })
+
   test('a failed send removes its optimistic message', () => {
-    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'x' })
+    let state = sessionReducer(initialSessionState(), { type: 'send', text: 'x', after: -1 })
     state = sessionReducer(state, { type: 'send-failed', text: 'x' })
     expect(state.pendingUser).toEqual([])
   })
@@ -375,7 +387,7 @@ describe('rewind', () => {
       ev('approval.requested', { id: 'ap1', tool: 'bash', args: {} }, 'w1'),
     ])
     state = sessionReducer(state, { type: 'main', id: 'm1' })
-    state = sessionReducer(state, { type: 'send', text: 'edited' })
+    state = sessionReducer(state, { type: 'send', text: 'edited', after: -1 })
     const before = state
     state = apply([ev('session.rewound', { seq: 2 }, null)], state)
     expect(state.agentOrder).toEqual([])

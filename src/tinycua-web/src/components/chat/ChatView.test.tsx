@@ -21,7 +21,7 @@ test('Enter sends the message; Shift+Enter does not', async () => {
   expect(fetchMock).not.toHaveBeenCalledWith('/api/sessions/s1/messages', expect.anything())
 
   fireEvent.keyDown(input, { key: 'Enter' })
-  expect(dispatch).toHaveBeenCalledWith({ type: 'send', text: 'build it' })
+  expect(dispatch).toHaveBeenCalledWith({ type: 'send', text: 'build it', after: -1 })
   await waitFor(() => expect(dispatch).toHaveBeenCalledWith({ type: 'main', id: 'm1' }))
   expect(fetchMock).toHaveBeenCalledWith('/api/sessions/s1/messages', expect.objectContaining({
     method: 'POST',
@@ -156,4 +156,19 @@ test('Stop holds every running worker while main is idle', async () => {
   )
   expect(fetchMock).not.toHaveBeenCalledWith('/api/agents/w2/control', expect.anything())
   expect(fetchMock).not.toHaveBeenCalledWith('/api/sessions/s1/interrupt', expect.anything())
+})
+
+test('a first message already in the history is shown once', async () => {
+  // Condition: the first message was sent and its turn still runs, and the
+  // history fetched meanwhile already holds it (regression: it showed twice).
+  // Expected: the message appears once.
+  const fetchMock = vi.fn((url: string) =>
+    Promise.resolve(Response.json(url === '/api/agents/m1/messages' ? [{ role: 'user', content: 'hi', seq: 0 }] : [])),
+  )
+  vi.stubGlobal('fetch', fetchMock)
+  const state: SessionState = { ...initialSessionState(), mainId: 'm1', pendingUser: ['hi'], pendingAfter: -1, sending: 1 }
+  render(<ChatView sessionId="s1" state={state} dispatch={vi.fn()} />)
+
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/agents/m1/messages', expect.anything()))
+  await waitFor(() => expect(screen.getAllByText('hi')).toHaveLength(1))
 })
