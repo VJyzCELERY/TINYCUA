@@ -222,7 +222,7 @@ Inputs are 36 px tall with a `sheet` fill, a 1 px `edge` border and an 8 px radi
 
 ### 6.4 Messages (Claude and Codex-style conversation)
 
-- **User messages:** a right-aligned `tile` bubble, at most 80% of the column wide, with a 16 px radius (6 px on the bottom-right corner). No avatar or name header. A queued message says "sending…" under the bubble, next to the copy button. A sent message's hover row holds Copy, Resend and Edit. Resend asks first in an inline row; Edit turns the bubble into a text box (Enter sends, Escape cancels). Both say that later replies are removed and changed files restored, and send through the rewind endpoint.
+- **User messages:** a right-aligned `tile` bubble, at most 80% of the column wide, with a 16 px radius (6 px on the bottom-right corner). No avatar or name header. A queued message says "sending…" under the bubble, next to the copy button. A sent message's hover row holds Copy and Edit. Edit turns the bubble into a text box holding the message across the column (Enter sends, Escape cancels), so sending it unchanged is a resend. It says that later replies are removed and changed files restored, and sends through the rewind endpoint.
 - **Assistant messages:** plain `ink` text on the page, aligned left. No card, avatar or name header; the agent name is in the accessible label only. A turn that answers a worker report starts with a `muted` "Report on worker" line.
   - Reasoning is a collapsible `muted` italic block.
   - Tool calls are one-line rows with a mark, tool name and preview, expandable.

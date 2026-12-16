@@ -28,22 +28,22 @@ test('a report turn still names the worker it answers', () => {
   expect(screen.getByRole('article', { name: 'Report turn' })).toHaveTextContent('Report on worker')
 })
 
-test('a sent message offers resend and edit only when it can be rewound', () => {
+test('a sent message offers copy and edit, with no separate resend, only when it can be rewound', () => {
   const { rerender } = render(<UserBubble text="Fix it" />)
-  expect(screen.queryByRole('button', { name: 'Resend' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   rerender(<UserBubble text="Fix it" seq={4} onRewind={vi.fn()} />)
   expect(screen.getByRole('button', { name: 'Copy message' })).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Resend' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Resend' })).toBeNull()
 })
 
-test('resend asks first, then rewinds with the same text', () => {
+test('edit opens the message in the bubble; sending it unchanged resends it', () => {
   const onRewind = vi.fn()
   render(<UserBubble text="Fix it" seq={4} onRewind={onRewind} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Resend' }))
-  expect(onRewind).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+  expect(screen.getByRole('textbox', { name: 'Edit message' })).toHaveValue('Fix it')
   expect(screen.getByText(/restores the files changed since/)).toBeInTheDocument()
-  fireEvent.click(screen.getByRole('button', { name: 'Rewind and resend' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Rewind and send' }))
   expect(onRewind).toHaveBeenCalledWith(4, 'Fix it')
 })
 

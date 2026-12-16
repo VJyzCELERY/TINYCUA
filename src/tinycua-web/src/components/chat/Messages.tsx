@@ -14,7 +14,7 @@ const REWIND_NOTE = 'This removes the replies after this message and restores th
 interface UserBubbleProps {
   text: string
   queued?: boolean
-  /** Main-agent message seq; with `onRewind`, offers Resend and Edit. */
+  /** Main-agent message seq; with `onRewind`, offers Edit. */
   seq?: number
   /** Rewind to before this message and send `text` in its place. */
   onRewind?: (seq: number, text: string) => void
@@ -22,24 +22,25 @@ interface UserBubbleProps {
 
 /**
  * The user's message: a right-aligned bubble, so it stands apart from replies
- * (style.md §6.4). Hover shows Copy, and for sent messages Resend and Edit.
+ * (style.md §6.4). Hover shows Copy, and for sent messages Edit: the text opens in the
+ * bubble, and sending it, changed or not, rewinds to before it and sends it again.
  */
 export function UserBubble({ text, queued = false, seq, onRewind }: UserBubbleProps) {
-  const [mode, setMode] = useState<'idle' | 'confirm' | 'edit'>('idle')
+  const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(text)
   const rewind = seq !== undefined && onRewind ? (next: string) => onRewind(seq, next) : null
 
   function startEdit() {
     setDraft(text)
-    setMode('edit')
+    setEditing(true)
   }
 
-  if (mode === 'edit' && rewind) {
-    const send = () => draft.trim() && (setMode('idle'), rewind(draft))
+  if (editing && rewind) {
+    const send = () => draft.trim() && (setEditing(false), rewind(draft))
     return (
       <article aria-label="Your message" className="flex justify-end">
         <form
-          className="flex w-full max-w-[80%] flex-col gap-2 rounded-2xl border border-edge bg-sheet p-3"
+          className="flex w-full min-w-0 flex-col gap-2 rounded-2xl border border-edge bg-sheet p-3"
           onSubmit={(e) => {
             e.preventDefault()
             send()
@@ -53,7 +54,7 @@ export function UserBubble({ text, queued = false, seq, onRewind }: UserBubblePr
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') setMode('idle')
+              if (e.key === 'Escape') setEditing(false)
               else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 send()
@@ -61,8 +62,8 @@ export function UserBubble({ text, queued = false, seq, onRewind }: UserBubblePr
             }}
           />
           <p className="text-xs text-muted">{REWIND_NOTE}</p>
-          <div className="flex justify-end gap-2">
-            <button type="button" className="btn btn-xs" onClick={() => setMode('idle')}>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" className="btn btn-xs" onClick={() => setEditing(false)}>
               Cancel
             </button>
             <button type="submit" className="btn btn-xs btn-primary" disabled={!draft.trim()}>
@@ -78,40 +79,15 @@ export function UserBubble({ text, queued = false, seq, onRewind }: UserBubblePr
     <article aria-label="Your message" className="group flex justify-end">
       <div className="flex max-w-[80%] flex-col items-end gap-1">
         <div className="rounded-2xl rounded-br-md bg-tile px-4 py-2.5 whitespace-pre-wrap break-words text-ink">{text}</div>
-        {mode === 'confirm' && rewind ? (
-          <div role="group" aria-label="Resend this message" className="flex flex-wrap items-center justify-end gap-2 text-xs text-muted">
-            <span>{REWIND_NOTE}</span>
-            <button type="button" className="btn btn-xs" onClick={() => setMode('idle')}>
-              Cancel
+        <div className="flex h-6 items-center gap-1 text-xs text-muted">
+          {queued && <span className="mr-1">sending…</span>}
+          <CopyButton text={text} label="Copy message" className={REVEAL} />
+          {rewind && (
+            <button type="button" className={`btn btn-ghost btn-xs px-1.5 font-normal text-muted ${REVEAL}`} onClick={startEdit}>
+              Edit
             </button>
-            <button
-              type="button"
-              className="btn btn-xs btn-primary"
-              autoFocus
-              onClick={() => {
-                setMode('idle')
-                rewind(text)
-              }}
-            >
-              Rewind and resend
-            </button>
-          </div>
-        ) : (
-          <div className="flex h-6 items-center gap-1 text-xs text-muted">
-            {queued && <span className="mr-1">sending…</span>}
-            <CopyButton text={text} label="Copy message" className={REVEAL} />
-            {rewind && (
-              <>
-                <button type="button" className={`btn btn-ghost btn-xs px-1.5 font-normal text-muted ${REVEAL}`} onClick={() => setMode('confirm')}>
-                  Resend
-                </button>
-                <button type="button" className={`btn btn-ghost btn-xs px-1.5 font-normal text-muted ${REVEAL}`} onClick={startEdit}>
-                  Edit
-                </button>
-              </>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </article>
   )
