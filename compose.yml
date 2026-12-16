@@ -12,12 +12,16 @@ services:
       # sandbox's overlay upper dirs live here, and overlayfs cannot use the
       # container's own overlay root, a macOS folder or a Windows folder.
       - ${TINYCUA_DATA:-./.tinycua/TINYCUA_DATA}:/data
-      # Folder sessions can use as their workdir (/workspace in the UI).
-      - ${TINYCUA_WORKSPACE:-./workspace}:/workspace
+      # Host folder sessions can use as their workdir. It is mounted under its
+      # own path, so a file has the same path in the container and on the host.
+      # Windows paths cannot be container paths: there TINYCUA_WORKSPACE_TARGET
+      # names the container path instead (install.ps1 sets /workspace).
+      - ${TINYCUA_WORKSPACE:-./workspace}:${TINYCUA_WORKSPACE_TARGET:-${TINYCUA_WORKSPACE:-${PWD}/workspace}}
     environment:
-      # The same folder as the host sees it, so the web UI's editor links can
-      # open files under /workspace on this computer. Must be absolute.
+      # The workspace as the host and as the container see it, so the web UI's
+      # editor links can open its files on this computer.
       TINYCUA_HOST_WORKSPACE: ${TINYCUA_WORKSPACE:-${PWD}/workspace}
+      TINYCUA_SERVER_WORKSPACE: ${TINYCUA_WORKSPACE_TARGET:-${TINYCUA_WORKSPACE:-${PWD}/workspace}}
     security_opt:
       # bubblewrap creates user/mount namespaces, which Docker's default
       # seccomp and AppArmor profiles block.

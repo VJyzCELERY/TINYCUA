@@ -102,12 +102,14 @@ install_docker() {
         printf '\n# Set by install.sh.\nTINYCUA_DATA=tinycua-data\n' >>.env
     fi
     workspace=$(setting TINYCUA_WORKSPACE)
-    mkdir -p "${workspace:-workspace}"
+    workspace=${workspace:-$(pwd)/workspace}
+    mkdir -p "$workspace"
 
     docker compose up --build -d
 
     port=$(setting TINYCUA_PORT)
     echo "TinyCUA is running at http://127.0.0.1:${port:-$PORT}"
+    echo "Use a workdir under $workspace"
     echo "Stop it with: cd \"$(pwd)\" && docker compose down"
 }
 

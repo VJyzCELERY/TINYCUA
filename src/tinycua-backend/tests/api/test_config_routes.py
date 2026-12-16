@@ -314,11 +314,37 @@ async def test_server_info_reports_host_folder_behind_workspace(client, monkeypa
     Expected: ``/workspace`` maps to that folder, without a trailing slash.
     """
     monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", "/Users/me/Exp/")
+    monkeypatch.delenv("TINYCUA_SERVER_WORKSPACE", raising=False)
 
     response = await client.get("/api/server")
 
     assert response.json() == {
         "workspace_mount": {"server_path": "/workspace", "host_path": "/Users/me/Exp"}
+    }
+
+
+@pytest.mark.parametrize(
+    ("server", "expected"),
+    [
+        ("/Users/me/Exp/", "/Users/me/Exp"),  # mounted under its host path
+        ("relative/dir", "/workspace"),  # not absolute: the default is kept
+    ],
+)
+async def test_server_info_reports_where_the_workspace_is_mounted(
+    client, monkeypatch, server, expected
+):
+    """Condition: Docker mounts the host folder at ``TINYCUA_SERVER_WORKSPACE``.
+
+    Expected: that absolute path is the mount's ``server_path``; any other value
+    leaves ``/workspace``.
+    """
+    monkeypatch.setenv("TINYCUA_HOST_WORKSPACE", "/Users/me/Exp")
+    monkeypatch.setenv("TINYCUA_SERVER_WORKSPACE", server)
+
+    response = await client.get("/api/server")
+
+    assert response.json() == {
+        "workspace_mount": {"server_path": expected, "host_path": "/Users/me/Exp"}
     }
 
 

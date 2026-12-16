@@ -43,7 +43,8 @@ build takes several minutes. See [Run in Docker](#run-in-docker) for its
 settings.
 
 Then open http://127.0.0.1:48765, add a model profile in Settings and start a
-session (in Docker, with a workdir under `/workspace`).
+session (in Docker, with a workdir under the workspace folder the installer
+prints).
 
 Set `TINYCUA_HOME` to install into another folder, and `TINYCUA_REF` to
 install a branch, tag or commit other than `main`.
@@ -68,17 +69,18 @@ Then open http://127.0.0.1:48765. Compose reads its settings from `.env`:
 |---|---|---|
 | `TINYCUA_PORT` | `48765` | Host port, published on loopback only. |
 | `TINYCUA_DATA` | `./.tinycua/TINYCUA_DATA` | Where the database, sandboxes and Chromium are kept: a folder, or `tinycua-data` for a Docker volume. |
-| `TINYCUA_WORKSPACE` | `./workspace` | Folder mounted at `/workspace`; use `/workspace/<project>` as a session's workdir. Give an absolute path. |
+| `TINYCUA_WORKSPACE` | `./workspace` | Folder on your computer that sessions can use. It is mounted under its own path, so use that same path as a session's workdir. Give an absolute path, for example your home folder. |
+| `TINYCUA_WORKSPACE_TARGET` | same as `TINYCUA_WORKSPACE` | Windows only: the path of the workspace inside the container (`/workspace`), because a Windows path cannot be used there. |
 
 - A `TINYCUA_DATA` folder must be on a Linux filesystem and writable by user
   id 1000, so create it yourself before the first start (Docker would create
   it as root). On macOS and Windows, or as another user, set
   `TINYCUA_DATA=tinycua-data`; the installers do this.
-- Only files under `/workspace` exist on your computer. The web UI's ↗ editor
-  links open them at the mounted folder; files elsewhere in the container (for
-  example `/home/tinycua/...`) have no link and are lost when the container is
-  recreated. On Windows the files are shared but the editor links are not
-  available.
+- Only files under the workspace folder exist on your computer. The web UI's ↗
+  editor links open them; files elsewhere in the container (for example
+  `/home/tinycua/...`) have no link and are lost when the container is
+  recreated. On Windows the workspace is `/workspace` in the container; its
+  files are shared but the editor links are not available.
 - A model server on the host is reachable as
   `http://host.docker.internal:<llm-port>/v1` in the model profile.
 - The container runs with `seccomp=unconfined` and `apparmor=unconfined`

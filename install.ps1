@@ -54,8 +54,10 @@ finally {
 if (-not (Test-Path .env)) {
     Copy-Item .env.example .env
     # Windows folders cannot hold the sandbox data, so the Docker volume is used.
-    # The workspace is written as a full path because compose has no $PWD here.
-    $extra = "`n# Set by install.ps1.`nTINYCUA_DATA=tinycua-data`nTINYCUA_WORKSPACE=$(Join-Path $dir 'workspace')`n"
+    # The workspace is written as a full path because compose has no $PWD here,
+    # and it is mounted at /workspace because a Windows path cannot be one in
+    # the container.
+    $extra = "`n# Set by install.ps1.`nTINYCUA_DATA=tinycua-data`nTINYCUA_WORKSPACE=$(Join-Path $dir 'workspace')`nTINYCUA_WORKSPACE_TARGET=/workspace`n"
     [IO.File]::AppendAllText((Join-Path $dir '.env'), $extra)
 }
 
@@ -69,4 +71,5 @@ if ($LASTEXITCODE -ne 0) { throw 'docker compose failed' }
 $port = Get-Setting 'TINYCUA_PORT'
 if (-not $port) { $port = '48765' }
 Write-Host "TinyCUA is running at http://127.0.0.1:$port"
+Write-Host "Use a workdir under /workspace, which is $workspace on this computer."
 Write-Host "Stop it with: cd `"$dir`"; docker compose down"

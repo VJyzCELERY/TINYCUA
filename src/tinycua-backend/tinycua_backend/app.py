@@ -289,10 +289,15 @@ CONTAINER_WORKSPACE = "/workspace"
 
 
 def _workspace_mount() -> dict[str, str] | None:
-    """Return the host folder Docker mounts at ``/workspace``, if one is set.
+    """Return the host folder Docker mounts as the workspace, if one is set.
 
     ``$TINYCUA_HOST_WORKSPACE`` is set by compose; an empty or relative value is
     ignored, since the browser could not open files at it.
+    ``$TINYCUA_SERVER_WORKSPACE`` is where the folder is mounted in the
+    container; it defaults to ``/workspace`` when unset or not absolute.
+
+    Returns:
+        ``server_path`` and ``host_path`` of the mount, or None without one.
     """
     raw = os.environ.get("TINYCUA_HOST_WORKSPACE", "")
     host = raw.rstrip("/") or raw
@@ -300,7 +305,9 @@ def _workspace_mount() -> dict[str, str] | None:
         if raw:
             logger.warning("ignoring TINYCUA_HOST_WORKSPACE: not an absolute path")
         return None
-    return {"server_path": CONTAINER_WORKSPACE, "host_path": host}
+    server = os.environ.get("TINYCUA_SERVER_WORKSPACE", "")
+    server = server.rstrip("/") if server.startswith("/") else ""
+    return {"server_path": server or CONTAINER_WORKSPACE, "host_path": host}
 
 
 @config.get("/server")
