@@ -25,8 +25,9 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | `Compactor` | `runtime/compaction.py` | Deterministic, no-LLM compaction in the style of VCC (see below). Installed as `host.view_builder`. |
 | Memory tools | `runtime/memory.py` | `recall`, `pin`, `mark` for every agent; transcript search over FTS5 (`messages_fts`). |
 | `Runtime` | `runtime/app.py` | Assembly for one data directory: opens the database, builds every component, runs recovery and the sandbox probe. The single entry point for servers and scripts. `apply_settings` (also run at open) resizes the LLM gate and sets the turn cap of agent runs started afterwards. |
-| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a status block (`Working folder: <session workdir>`, then `Workers:` with stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. |
-| `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses. |
+| `Conductor` | `runtime/conductor.py` | Runs main-agent turns per session (one at a time, per-session lock), gives main its worker tools and a status block (`Working folder: <session workdir>`, then `Workers:` with stale workers marked), and runs a report turn when a worker ends. `continue_worker` and `cancel_worker` are shared by main's tools and the API. `rewind` takes the session back to before one of the user's messages (see [Rewind](#rewind)). |
+| `SessionControl` | `runtime/control.py` | Interrupt-pause and auto-resume around a main turn; `hold` and `release` for explicit pauses; `forget` drops agents deleted by a rewind from the interrupt list. |
+| Rewind | `runtime/rewind.py` | Stored-state half of a rewind: finds the rewind point and the agents started since, restores their file changes, and deletes the history after the point. |
 | `Workers` | `runtime/worker.py` | Starts, continues and cancels Information Digesters (`cancel_worker` cancels the whole tree, live or not), builds every worker agent's spec (`spec_for`), runs delegations and delegation chains (rounds, caps, task status), appends the files each subagent changed to its result, and answers `task_trace`. |
 | Verdict and handoff tools | `runtime/handoff.py` | `propose_tasks`, `approve_plan`, `revise_plan`, `approve_result`, `request_fix`, `request_replan`, `declare_blocker` for agents inside a chain; a valid call records the verdict or plan that the chain runner reads after the run and returns the SDK's `StopRun`, which ends the run right after the tool. |
 | `WorkStore` | `runtime/work.py` | Worker goal versions (full content and short summary), facts and tasks, plus the tools that edit them. |
@@ -164,6 +165,12 @@ calls run; denied calls return
 Cancelling the waiting agent denies the request. `yolo` sessions are not
 gated. The mode is read on every call, so switching it applies immediately.
 
+There is one approval mode for the whole server. It is stored as the
+`default_approval_mode` setting and copied to `sessions.approval_mode` of every
+session: at server start, when the setting is saved, and when a session is
+created or patched with a mode. Switching it in one session switches all of
+them, including sessions with running agents.
+
 ### Compaction (VCC style)
 
 Before each LLM call, `Compactor.view` checks the estimated size (about four
@@ -172,7 +179,8 @@ characters per token, 800 per image) against the model profile's
 roughly the newest 30% stay verbatim. The summary has these sections when
 non-empty: Pinned context, Goal (the first compacted user message), Files,
 Outstanding (errors), Recent requests, Status, Notes, and a `#N` one-line
-transcript. It is stored in `compactions`; raw messages are never deleted.
+transcript. It is stored in `compactions`; compaction never deletes raw messages (only a
+[rewind](#rewind) or a session delete does).
 Agents read them back with `recall` (query, `ref`, range, note or tag), keep
 standing context with `pin` (agent pins and session pins both appear), and
 label ranges with `mark`.
@@ -241,6 +249,36 @@ label ranges with `mark`.
 
 Agents in a worker only see the goal (full or summary, by role) and their brief. Supervisors get more
 detail through the supervision tools rather than through forced reports.
+
+## Rewind
+
+`POST /api/sessions/{id}/rewind` with `{seq, text}` calls `Conductor.rewind`,
+then sends `text` as a new user message. `seq` must be a message the user
+sent to the main agent (a worker report is refused). The rewind point is the
+time that message was stored.
+
+1. **Stop.** The main turn is cancelled. Every agent main started at or after
+   the rewind point is cancelled with its whole tree. Workers started before
+   it, and anything they start later, are kept and keep running.
+2. **Restore files.** The unreverted `file_changes` rows that main and the
+   removed agents made since the rewind point are reverted, newest first. All
+   affected files are checked first: if one no longer matches its last
+   recorded content, the rewind fails with `409 rewind_refused`: the agents
+   stay stopped, but no file is touched and nothing is deleted.
+3. **Forget.** This is the one place stored history is deleted without
+   deleting the session, and it cannot be undone:
+   - main's `messages` from `seq` on, and its `compactions` and `notes` that
+     reach `seq` or later;
+   - main's `events` and `approvals` since the rewind point;
+   - for each removed agent: its `agent_runs` row, `events`, `approvals`,
+     `worker_goals`, `tasks` and `facts`; its messages, compactions and notes
+     go with the row (`ON DELETE CASCADE`).
+4. **Publish.** A `session.rewound` event with `{seq}` tells clients to
+   reload the session.
+
+The deletes are separate statements, not one transaction. The rewind and the
+send that follows are also separate steps: if the send fails, the session
+stays rewound.
 
 ## Delegation chains
 
@@ -383,13 +421,13 @@ nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies), `max_fix_rounds` (review fix rounds per task, default `3`, `0` = no limit). |
+| `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies), `max_fix_rounds` (review fix rounds per task, default `3`, `0` = no limit), `default_approval_mode` (`ask`/`yolo`, default `ask`; the one mode every session uses). |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
-| `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
+| `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | `approval_mode` always equals the `default_approval_mode` setting. Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
 | `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
 | `messages` | `agent_run_id`, `seq`, `role`, `content_json`, `text` | Full LLM-bound history per agent, unique per `(agent_run_id, seq)`. |
 | `messages_fts` | `text` | FTS5 index kept in sync by triggers; used by `recall` and `search_transcripts`. |
-| `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only; SSE replay source. |
+| `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only except for a rewind, which deletes the events it undoes; SSE replay source. |
 | `compactions` | `agent_run_id`, `upto_seq`, `summary_json` | One row per compaction. |
 | `pins` | `scope_id` (agent or session id), `key`, `text`, `source` (`agent`/`user`) | Standing context shown in every summary. |
 | `notes` | `agent_run_id`, `tag`, `from_seq`, `to_seq`, `title`, `body`, `open` | Written by `mark`. |
