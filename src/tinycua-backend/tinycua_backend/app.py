@@ -2,7 +2,7 @@
 
 Example:
     >>> app = create_app(Path("~/.local/share/tinycua").expanduser())
-    >>> uvicorn.run(app, host="127.0.0.1", port=8765)
+    >>> uvicorn.run(app, host="127.0.0.1", port=48765)
 """
 
 from __future__ import annotations

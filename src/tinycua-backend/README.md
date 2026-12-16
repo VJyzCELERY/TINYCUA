@@ -30,13 +30,13 @@ make lint
 ## Server
 
 ```bash
-tinycua-server [--host 127.0.0.1] [--port 8765] [--data-dir DIR]
+tinycua-server [--host 127.0.0.1] [--port 48765] [--data-dir DIR]
 ```
 
 | Option | Default | Notes |
 |---|---|---|
 | `--host` | `127.0.0.1` | There is no authentication; keep it on loopback. |
-| `--port` | `8765` | If the port is already taken, pick another, e.g. `--port 8777`, and pass the same URL to the CLI with `--url`. |
+| `--port` | `48765` | If the port is already taken, pick another, e.g. `--port 48777`, and pass the same URL to the CLI with `--url`. |
 | `--data-dir` | `$TINYCUA_DATA_DIR`, else `~/.local/share/tinycua` | Database, blobs, sandboxes, outputs, frames, default workspaces. |
 
 | Environment variable | Meaning |
@@ -270,7 +270,7 @@ fallback to `index.html`. Unknown `/api` paths are JSON `404`s.
 ## CLI reference
 
 ```bash
-tinycua [--url http://127.0.0.1:8765] <command>
+tinycua [--url http://127.0.0.1:48765] <command>
 ```
 
 | Command | Does |

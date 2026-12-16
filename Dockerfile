@@ -41,8 +41,8 @@ USER tinycua
 ENV TINYCUA_DATA_DIR=/data \
     PATH=/app/src/tinycua-backend/.venv/bin:$PATH
 VOLUME /data
-EXPOSE 8765
+EXPOSE 48765
 
 # Listens on all interfaces inside the container; compose publishes the port
 # on the host's loopback only, because the API has no authentication.
-CMD ["tinycua-server", "--host", "0.0.0.0", "--port", "8765"]
+CMD ["tinycua-server", "--host", "0.0.0.0", "--port", "48765"]

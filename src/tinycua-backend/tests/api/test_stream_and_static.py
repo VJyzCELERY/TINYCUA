@@ -167,11 +167,11 @@ async def test_lifespan_sweeps_expired_agent_dirs(data_dir, tmp_path):
 def test_server_main_binds_loopback_by_default(monkeypatch, tmp_path):
     """Condition: run ``tinycua-server`` with only a data dir.
 
-    Expected: uvicorn serves on 127.0.0.1:8765 with an app for that dir.
+    Expected: uvicorn serves on 127.0.0.1:48765 with an app for that dir.
     """
     seen = {}
     monkeypatch.setattr(server.uvicorn, "run", lambda app, **kw: seen.update(kw))
 
     server.main(["--data-dir", str(tmp_path / "d")])
 
-    assert (seen["host"], seen["port"]) == ("127.0.0.1", 8765)
+    assert (seen["host"], seen["port"]) == ("127.0.0.1", 48765)

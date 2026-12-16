@@ -5,7 +5,7 @@ services:
     init: true
     ports:
       # Loopback only: the API has no authentication.
-      - "127.0.0.1:${TINYCUA_PORT:-8765}:8765"
+      - "127.0.0.1:${TINYCUA_PORT:-48765}:48765"
     volumes:
       # Set in .env (see .env.example): a host folder, or the name of the
       # `tinycua-data` volume below. It must be on a Linux filesystem: the

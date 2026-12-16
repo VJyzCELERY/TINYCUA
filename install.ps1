@@ -1,6 +1,6 @@
 # TinyCUA installer for Windows (Docker Desktop).
 #
-# Downloads the TinyCUA source, writes .env from .env.example and starts the
+# TinyCUA needs Linux, so on Windows it runs in Docker. Downloads the TinyCUA source, writes .env from .env.example and starts the
 # Docker container. Run it again to update; .env and your data are kept.
 #
 #   irm https://raw.githubusercontent.com/VJyzCELERY/TINYCUA/main/install.ps1 | iex
@@ -67,6 +67,6 @@ docker compose up --build -d
 if ($LASTEXITCODE -ne 0) { throw 'docker compose failed' }
 
 $port = Get-Setting 'TINYCUA_PORT'
-if (-not $port) { $port = '8765' }
+if (-not $port) { $port = '48765' }
 Write-Host "TinyCUA is running at http://127.0.0.1:$port"
 Write-Host "Stop it with: cd `"$dir`"; docker compose down"

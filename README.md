@@ -10,38 +10,51 @@ Task Executor, Result Reviewer) each see only the goal and their own brief.
 
 ## Quick start
 
-You need [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on
-macOS and Windows) and it must be running. One command downloads TinyCUA into
-`~/tinycua`, builds the image and starts it.
+One command installs TinyCUA. Run it again to update; your data and settings
+are kept.
 
-Linux and macOS:
+**Linux** (installs on your computer):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/VJyzCELERY/TINYCUA/main/install.sh | sh
+tinycua-server
+```
+
+It needs [uv](https://docs.astral.sh/uv/) and Node.js with npm, and it asks
+before installing `bubblewrap` and `xvfb` with `sudo apt-get` if they are
+missing. The source goes to `~/.local/share/tinycua/app`, and
+`tinycua-server` and `tinycua` are put on your `PATH`.
+
+**macOS** (runs in Docker, because TinyCUA needs Linux):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/VJyzCELERY/TINYCUA/main/install.sh | sh
 ```
 
-Windows (PowerShell):
+**Windows** (PowerShell; runs in Docker):
 
 ```powershell
 irm https://raw.githubusercontent.com/VJyzCELERY/TINYCUA/main/install.ps1 | iex
 ```
 
-Then open http://127.0.0.1:8765, add a model profile in Settings and start a
-session with a workdir under `/workspace`. The first build takes several
-minutes.
+On macOS and Windows you need [Docker Desktop](https://docs.docker.com/get-docker/)
+running. TinyCUA is downloaded to `~/tinycua`, built and started; the first
+build takes several minutes. See [Run in Docker](#run-in-docker) for its
+settings.
 
-- Run the same command again to update. Your `.env` and data are kept.
-- Set `TINYCUA_HOME` to install into another folder, and `TINYCUA_REF` to
-  install a branch, tag or commit other than `main`.
-- Stop it with `docker compose down` in the install folder; start it again
-  with `docker compose up -d`.
-- Settings are in `.env` in the install folder: see [Run in Docker](#run-in-docker).
+Then open http://127.0.0.1:48765, add a model profile in Settings and start a
+session (in Docker, with a workdir under `/workspace`).
+
+Set `TINYCUA_HOME` to install into another folder, and `TINYCUA_REF` to
+install a branch, tag or commit other than `main`.
 
 ## Run in Docker
 
-The image runs the server and web UI on Debian 13 with Xvfb and bubblewrap.
-The installers in [Quick start](#quick-start) do the steps below for you. To
-do them by hand from a checkout of the repository:
+Docker is for development and for macOS and Windows; on Linux the
+[Quick start](#quick-start) installs TinyCUA directly. The image runs the
+server and web UI on Debian 13 with Xvfb and bubblewrap. On macOS and Windows
+the installers do the steps below for you. To do them by hand from a checkout
+of the repository:
 
 ```bash
 cp .env.example .env
@@ -49,11 +62,11 @@ mkdir -p .tinycua/TINYCUA_DATA workspace
 docker compose up --build -d
 ```
 
-Then open http://127.0.0.1:8765. Compose reads its settings from `.env`:
+Then open http://127.0.0.1:48765. Compose reads its settings from `.env`:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `TINYCUA_PORT` | `8765` | Host port, published on loopback only. |
+| `TINYCUA_PORT` | `48765` | Host port, published on loopback only. |
 | `TINYCUA_DATA` | `./.tinycua/TINYCUA_DATA` | Where the database, sandboxes and Chromium are kept: a folder, or `tinycua-data` for a Docker volume. |
 | `TINYCUA_WORKSPACE` | `./workspace` | Folder mounted at `/workspace`; use `/workspace/<project>` as a session's workdir. Give an absolute path. |
 
@@ -73,7 +86,7 @@ Then open http://127.0.0.1:8765. Compose reads its settings from `.env`:
   Docker's default profiles block.
 - CLI: `docker compose exec tinycua tinycua sessions list`.
 
-## Prerequisites for running from source
+## Prerequisites on Linux
 
 | Requirement | Used for |
 |---|---|
@@ -88,6 +101,9 @@ On Debian/Ubuntu: `sudo apt install bubblewrap xvfb`.
 On macOS or Windows (or anywhere without these), use the Docker [Quick start](#quick-start) instead.
 
 ## Run from source
+
+The Linux [Quick start](#quick-start) does steps 1 and 2 for you. To do them by
+hand from a checkout of the repository:
 
 ### 1. Install the server and CLI
 
@@ -110,12 +126,12 @@ npm run build
 ### 3. Start the server
 
 ```bash
-tinycua-server                  # http://127.0.0.1:8765
-tinycua-server --port 8777      # if 8765 is already taken
+tinycua-server                  # http://127.0.0.1:48765
+tinycua-server --port 48777      # if 48765 is already taken
 ```
 
 When you change the port, pass the same URL to the CLI, e.g.
-`tinycua --url http://127.0.0.1:8777 ...`.
+`tinycua --url http://127.0.0.1:48777 ...`.
 
 ### 4. Add a model profile
 
