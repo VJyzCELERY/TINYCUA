@@ -911,8 +911,13 @@ def _install_errors(app: FastAPI) -> None:
 
 
 def _install_static(app: FastAPI, dist: Path) -> None:
-    """Serve the web build with SPA fallback; ``/api`` misses stay JSON 404s."""
+    """Serve the web build with SPA fallback; ``/api`` misses stay JSON 404s.
+
+    The app page is sent with ``Cache-Control: no-cache`` so browsers revalidate it
+    on every load and pick up a rebuilt bundle; hashed assets keep default caching.
+    """
     root = dist.resolve()
+    page_headers = {"Cache-Control": "no-cache"}
 
     @app.get("/{path:path}", include_in_schema=False)
     async def static(path: str) -> FileResponse:
@@ -922,9 +927,10 @@ def _install_static(app: FastAPI, dist: Path) -> None:
         if not index.is_file():
             raise _not_found("web build")
         target = (root / path).resolve()
-        if path and target.is_relative_to(root) and target.is_file():
+        asset = target != index.resolve() and target.is_relative_to(root)
+        if path and asset and target.is_file():
             return FileResponse(target)
-        return FileResponse(index)
+        return FileResponse(index, headers=page_headers)
 
 
 def create_app(
