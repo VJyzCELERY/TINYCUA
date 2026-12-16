@@ -83,6 +83,11 @@ export interface SessionState {
   live: Record<string, LiveSegment[]>
   /** Optimistic user messages not yet in the persisted history. */
   pendingUser: string[]
+  /**
+   * Send or rewind requests still open. The server holds each one for the whole turn, so
+   * while any is open a sync may predate the stored message and must keep `pendingUser`.
+   */
+  sending: number
   approvals: Record<string, PendingApproval>
   usage: Record<string, Usage>
   /** Latest call's input tokens per agent: its current context size. */
@@ -121,6 +126,8 @@ export type SessionAction =
   | { type: 'main'; id: string }
   | { type: 'send'; text: string }
   | { type: 'send-failed'; text: string }
+  /** A send or rewind request ended; its message is in the history now. */
+  | { type: 'sent' }
   | { type: 'synced'; agentId: string }
   | { type: 'approval-decided'; id: string; approve: boolean }
   | { type: 'steer-sent'; agentId: string; text: string }
@@ -154,6 +161,7 @@ export function initialSessionState(): SessionState {
     mainId: null,
     live: {},
     pendingUser: [],
+    sending: 0,
     approvals: {},
     usage: {},
     contextUse: {},
@@ -359,6 +367,7 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
         lastAt: state.lastAt,
         mainId: state.mainId,
         pendingUser: state.pendingUser,
+        sending: state.sending,
         changesVersion: state.changesVersion + 1,
         workVersion: state.workVersion + 1,
         rewinds: state.rewinds + 1,
@@ -398,15 +407,17 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
     case 'main':
       return { ...state, mainId: action.id }
     case 'send':
-      return { ...state, pendingUser: [...state.pendingUser, action.text] }
+      return { ...state, pendingUser: [...state.pendingUser, action.text], sending: state.sending + 1 }
+    case 'sent':
+      return { ...state, sending: Math.max(0, state.sending - 1) }
     case 'send-failed': {
       const index = state.pendingUser.lastIndexOf(action.text)
-      return { ...state, pendingUser: state.pendingUser.filter((_, i) => i !== index) }
+      return { ...state, pendingUser: state.pendingUser.filter((_, i) => i !== index), sending: Math.max(0, state.sending - 1) }
     }
     case 'synced': {
       const { [action.agentId]: _gap, ...gaps } = state.gaps
       const next = { ...setLive(state, action.agentId, []), gaps }
-      return action.agentId === state.mainId ? { ...next, pendingUser: [] } : next
+      return action.agentId === state.mainId && state.sending === 0 ? { ...next, pendingUser: [] } : next
     }
     case 'steer-sent': {
       const id = (state.steers.at(-1)?.id ?? 0) + 1

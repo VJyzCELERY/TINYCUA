@@ -168,8 +168,24 @@ describe('chat stream', () => {
     expect(state.settled.m1).toBeUndefined()
     state = apply([ev('agent.status', { status: 'done', hold: false })], state)
     expect(state.settled.m1).toBe(1)
+    state = sessionReducer(state, { type: 'sent' })
     state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
     expect(state.live.m1).toEqual([])
+    expect(state.pendingUser).toEqual([])
+  })
+
+  test('a sync while the send is in flight keeps the pending message', () => {
+    // Condition: a rewind resets agent state, so a refetch syncs before the
+    // server has stored the resent message; the request is still open.
+    // Expected: the message stays shown until the request ends and a later sync.
+    let state = sessionReducer(initialSessionState(), { type: 'main', id: 'm1' })
+    state = sessionReducer(state, { type: 'send', text: 'edited' })
+    state = apply([ev('session.rewound', { seq: 0 }, null)], state)
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
+    expect(state.pendingUser).toEqual(['edited'])
+    state = sessionReducer(state, { type: 'sent' })
+    expect(state.pendingUser).toEqual(['edited'])
+    state = sessionReducer(state, { type: 'synced', agentId: 'm1' })
     expect(state.pendingUser).toEqual([])
   })
 

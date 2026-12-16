@@ -75,6 +75,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         .sendMessage(sessionId, text)
         .then((result) => {
           dispatch({ type: 'main', id: result.main_id })
+          dispatch({ type: 'sent' })
           setReload((n) => n + 1)
         })
         .catch((e: unknown) => {
@@ -97,6 +98,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         .rewind(sessionId, seq, text)
         .then((result) => {
           dispatch({ type: 'main', id: result.main_id })
+          dispatch({ type: 'sent' })
           setReload((n) => n + 1)
         })
         .catch((e: unknown) => {
