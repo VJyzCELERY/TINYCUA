@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { api, errorMessage } from '../../api/client'
 import type { ApprovalMode, ModelProfile, Session, SessionInput, Settings } from '../../api/types'
+import { useConfirm } from '../dialogs/useConfirm'
 
 const MODES: { value: ApprovalMode; label: string; hint: string }[] = [
   { value: 'ask', label: 'Ask', hint: 'Stops before a tool makes real changes and waits for you.' },
@@ -9,13 +10,13 @@ const MODES: { value: ApprovalMode; label: string; hint: string }[] = [
 
 export const DEFAULT_PROFILE_KEY = 'tinycua-default-profile'
 
-/** YOLO confirmation for the global approval mode (FR-052). */
+/** Body of the YOLO confirmation for the global approval mode (FR-052). */
 export function yoloConfirmText(pending: number): string {
   const waiting =
     pending > 0
       ? ` ${pending} pending ${pending === 1 ? 'approval stays' : 'approvals stay'} pending and still ${pending === 1 ? 'needs' : 'need'} your decision.`
       : ''
-  return `Switch all sessions to YOLO? New gated tool calls from every agent, including running ones, will run without asking.${waiting}`
+  return `New gated tool calls from every agent, including running ones, will run without asking.${waiting}`
 }
 
 function ModeChoice({ label, name, value, onChange }: { label: string; name: string; value: ApprovalMode | undefined; onChange: (v: ApprovalMode) => void }) {
@@ -51,13 +52,17 @@ export function SessionSettings({ session, onUpdateSession, profiles, pending = 
   const [status, setStatus] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [defaultProfile, setDefaultProfile] = useState(() => localStorage.getItem(DEFAULT_PROFILE_KEY) ?? '')
+  const [confirm, confirmDialog] = useConfirm()
 
   useEffect(() => {
     api.getSettings().then(setSettings, (e: unknown) => setError(errorMessage(e)))
   }, [])
 
   async function saveApprovalMode(mode: ApprovalMode) {
-    if (mode === 'yolo' && !window.confirm(yoloConfirmText(pending))) return
+    if (mode === 'yolo') {
+      const ok = await confirm({ title: 'Switch all sessions to YOLO?', message: yoloConfirmText(pending), confirmLabel: 'Switch to YOLO', danger: true })
+      if (!ok) return
+    }
     setError(null)
     setStatus(null)
     try {
@@ -88,6 +93,7 @@ export function SessionSettings({ session, onUpdateSession, profiles, pending = 
 
   return (
     <div className="space-y-5">
+      {confirmDialog}
       {session && (
         <section aria-label="This session" className="space-y-3">
           <h3 className="font-semibold">This session</h3>

@@ -3,6 +3,7 @@ import { api, errorMessage } from '../../api/client'
 import type { AgentSummary } from '../../api/types'
 import { rememberDecision } from '../../state/localDecisions'
 import type { PendingApproval, Steer } from '../../state/session'
+import { useConfirm } from '../dialogs/useConfirm'
 import { ApprovalCard } from './ApprovalCard'
 
 interface Props {
@@ -25,6 +26,7 @@ export function agentName(agents: Record<string, AgentSummary>, id: string | nul
 /** Every pending approval in order, with batch approve per agent (FR-050). */
 export function ApprovalsList({ approvals, agents, onDecided, onClose, onSteerSent, onPrefill, steers }: Props) {
   const [error, setError] = useState<string | null>(null)
+  const [confirm, confirmDialog] = useConfirm()
   const byAgent = new Map<string, PendingApproval[]>()
   for (const a of approvals) {
     const key = a.agentId ?? ''
@@ -34,7 +36,12 @@ export function ApprovalsList({ approvals, agents, onDecided, onClose, onSteerSe
   async function approveAll(agentId: string, rows: PendingApproval[]) {
     const label = agentName(agents, agentId || null)
     const tools = rows.map((r) => r.tool).join(', ')
-    if (!window.confirm(`Approve ${rows.length} calls from ${label}: ${tools}?`)) return
+    const ok = await confirm({
+      title: `Approve ${rows.length} calls from ${label}?`,
+      message: `Tools: ${tools}. Each runs as soon as it is approved.`,
+      confirmLabel: `Approve ${rows.length}`,
+    })
+    if (!ok) return
     setError(null)
     for (const row of rows) {
       try {
@@ -50,6 +57,7 @@ export function ApprovalsList({ approvals, agents, onDecided, onClose, onSteerSe
 
   return (
     <section aria-label="Pending approvals" className="rounded-2xl border border-rule bg-ground p-3">
+      {confirmDialog}
       <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
         <h2 className="font-semibold">{approvals.length} approvals waiting, oldest first</h2>
         <button className="btn btn-ghost btn-xs ml-auto" onClick={onClose}>

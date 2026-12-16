@@ -2,7 +2,9 @@ import { EDITOR_NAMES, type Editor } from '../state/changes'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { api, errorMessage } from '../api/client'
 import type { ApprovalMode, ModelProfile, Session, SessionInput, Settings } from '../api/types'
+import { useConfirm } from '../components/dialogs/useConfirm'
 import { Field } from '../components/dialogs/Dialog'
+import { useTopmostEscape } from '../components/dialogs/useTopmostEscape'
 import { ProfileForm } from '../components/dialogs/ProfileForm'
 import { ProfileTest } from '../components/settings/ProfileTest'
 import { SessionSettings } from '../components/settings/SessionSettings'
@@ -213,17 +215,20 @@ function DisplaySection({ theme, onThemeChange }: { theme: Theme; onThemeChange:
 function ProfilesSection({ profiles, sessions, onChanged }: { profiles: ModelProfile[]; sessions: Session[]; onChanged: () => void }) {
   const [editing, setEditing] = useState<ModelProfile | 'new' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [confirm, confirmDialog] = useConfirm()
 
-  function remove(profile: ModelProfile) {
+  async function remove(profile: ModelProfile) {
     const using = sessions.filter((s) => s.model_profile_id === profile.id).map((s) => `"${s.title || 'Untitled'}"`)
-    const who = using.length ? ` Sessions using it: ${using.join(', ')}. They will have no model until you choose one.` : ' No session uses it.'
-    if (!window.confirm(`Delete profile "${profile.name}"?${who}`)) return
+    const who = using.length ? `Sessions using it: ${using.join(', ')}. They will have no model until you choose one.` : 'No session uses it.'
+    const ok = await confirm({ title: `Delete profile "${profile.name}"?`, message: who, confirmLabel: 'Delete profile', danger: true })
+    if (!ok) return
     setError(null)
     api.deleteProfile(profile.id).then(onChanged, (e: unknown) => setError(errorMessage(e)))
   }
 
   return (
     <div className="space-y-3">
+      {confirmDialog}
       {profiles.length === 0 && (
         <div className="text-sm">
           <p>No model profiles yet.</p>
@@ -375,15 +380,7 @@ export function SettingsPage(props: Props) {
 
 /** Session section in a side sheet over the conversation (style.md §6.8). */
 export function SettingsOverlay({ onClose, ...props }: { onClose: () => void } & Parameters<typeof SessionSettings>[0]) {
-  useEffect(() => {
-    const previous = document.activeElement as HTMLElement | null
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('keydown', onKey)
-      previous?.focus?.()
-    }
-  }, [onClose])
+  useTopmostEscape(onClose)
   return (
     <div className="fixed inset-0 z-50 bg-scrim/30" onMouseDown={onClose}>
       <div

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ApprovalsList } from './ApprovalsList'
 
@@ -22,11 +22,13 @@ test('lists pending approvals oldest first', () => {
 test('approve all from one agent confirms the count and tools first', async () => {
   const fetchMock = vi.fn(() => Promise.resolve(Response.json({ status: 'approved' })))
   vi.stubGlobal('fetch', fetchMock)
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   const onDecided = vi.fn()
   render(<ApprovalsList approvals={approvals} agents={{}} onDecided={onDecided} onClose={vi.fn()} />)
   fireEvent.click(screen.getByRole('button', { name: 'Approve all 2 from task_executor 0000e1e1' }))
-  expect(confirm).toHaveBeenCalledWith('Approve 2 calls from task_executor 0000e1e1: bash, edit?')
+  const dialog = screen.getByRole('alertdialog', { name: 'Approve 2 calls from task_executor 0000e1e1?' })
+  expect(dialog).toHaveTextContent('Tools: bash, edit.')
+  expect(fetchMock).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Approve 2' }))
   await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(2))
   expect(fetchMock.mock.calls.map((c) => (c as unknown[])[0])).toEqual(['/api/approvals/x1/decide', '/api/approvals/x3/decide'])
 })

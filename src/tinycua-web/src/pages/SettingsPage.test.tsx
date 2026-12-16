@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { api } from '../api/client'
 import type { ModelProfile, Session, Settings } from '../api/types'
 import { resetProfileTestProbe } from '../components/settings/ProfileTest'
-import { SettingsPage, type SettingsSection } from './SettingsPage'
+import { SettingsOverlay, SettingsPage, type SettingsSection } from './SettingsPage'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -75,13 +75,15 @@ test('limits state when they apply and save with the same wording', async () => 
 
 test('one approval mode applies to every session, with no per-session copy', async () => {
   const put = vi.spyOn(api, 'putSettings').mockImplementation((s) => Promise.resolve({ ...settings, ...s }))
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
   const props = page('session', { session, pending: 2, onApprovalModeChange: vi.fn() })
   const group = await screen.findByRole('radiogroup', { name: 'Approval mode' })
   expect(screen.getAllByRole('radiogroup')).toHaveLength(1)
   expect(screen.getByText(/Applies to every session, new and existing/)).toBeInTheDocument()
   fireEvent.click(within(group).getByRole('radio', { name: /YOLO/ }))
-  expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/all sessions to YOLO.*2 pending approvals stay pending/))
+  const dialog = screen.getByRole('alertdialog', { name: 'Switch all sessions to YOLO?' })
+  expect(dialog).toHaveTextContent(/run without asking.*2 pending approvals stay pending/)
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Switch to YOLO' }))
   await waitFor(() => expect(put).toHaveBeenCalledWith({ default_approval_mode: 'yolo' }))
   await waitFor(() => expect(props.onApprovalModeChange).toHaveBeenCalledWith('yolo'))
   expect(props.onUpdateSession).not.toHaveBeenCalled()
@@ -95,21 +97,25 @@ test('the approval mode is shown without an open session', async () => {
 })
 
 test('declining the YOLO confirmation keeps Ask', async () => {
-  vi.spyOn(window, 'confirm').mockReturnValue(false)
   const put = vi.spyOn(api, 'putSettings')
   page('session', { session })
   const group = await screen.findByRole('radiogroup', { name: 'Approval mode' })
   fireEvent.click(within(group).getByRole('radio', { name: /YOLO/ }))
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
   expect(put).not.toHaveBeenCalled()
   expect(within(group).getByRole('radio', { name: /Ask/ })).toBeChecked()
 })
 
 test('deleting a profile names the sessions that use it', () => {
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+  const remove = vi.spyOn(api, 'deleteProfile')
   page('profiles')
   expect(screen.getByText(/API key stored/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Delete Local' }))
-  expect(confirm).toHaveBeenCalledWith('Delete profile "Local"? Sessions using it: "Fix bug". They will have no model until you choose one.')
+  const dialog = screen.getByRole('alertdialog', { name: 'Delete profile "Local"?' })
+  expect(dialog).toHaveTextContent('Sessions using it: "Fix bug". They will have no model until you choose one.')
+  expect(within(dialog).getByRole('button', { name: 'Delete profile' })).toBeInTheDocument()
+  expect(remove).not.toHaveBeenCalled()
 })
 
 test('Display hides speed readouts and switches theme', () => {
@@ -137,4 +143,19 @@ test('Notifications explain why they are off when the browser blocks them', () =
   expect(screen.getByRole('switch')).toBeDisabled()
   expect(screen.getByText(/blocked for this site/)).toBeInTheDocument()
   vi.unstubAllGlobals()
+})
+
+test('Escape on the YOLO confirmation closes only the confirmation, not the settings sheet', async () => {
+  vi.spyOn(api, 'getSettings').mockResolvedValue(settings)
+  const put = vi.spyOn(api, 'putSettings')
+  const onClose = vi.fn()
+  render(<SettingsOverlay onClose={onClose} session={session} onUpdateSession={vi.fn()} profiles={[]} />)
+  const group = await screen.findByRole('radiogroup', { name: 'Approval mode' })
+  fireEvent.click(within(group).getByRole('radio', { name: /YOLO/ }))
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  expect(onClose).not.toHaveBeenCalled()
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(onClose).toHaveBeenCalledTimes(1)
 })
