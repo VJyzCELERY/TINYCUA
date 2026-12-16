@@ -478,6 +478,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
 | `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Information Digester loop ended, or a stored worker was cancelled |
 | `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is the agent whose screen it is | each stored capture |
+| `session.rewound` | `{"seq"}`: the user message the session was rewound to; `agent_run_id` is `null` | `Conductor.rewind` |
 
 ## Restart recovery
 

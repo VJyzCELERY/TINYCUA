@@ -191,6 +191,9 @@ Everything is under `$TINYCUA_DATA_DIR`, default `~/.local/share/tinycua`
 
 ## Documentation
 
+- [Release notes](RELEASE.md): what changed since the prototype.
+- [Beta architecture](docs/beta/architecture.md): system overview, database
+  schema and ERD, API contract and web UI architecture.
 - [Runtime architecture](src/tinycua/docs/architecture.md): components, data
   flow, data model, events, restart recovery.
 - [Roles](src/tinycua/docs/roles.md): each role's purpose, tools, sandbox and
