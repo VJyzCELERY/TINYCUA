@@ -1,0 +1,128 @@
+# Feature Specification: Ask-user questions for planning agents
+
+**Status**: Complete
+**Created**: 2026-12-17
+**Last Updated**: 2026-12-17
+**Subproject(s) Affected**: `src/tinycua`, `src/tinycua-backend`, `src/tinycua-web`
+**Primary Issue**: [VJyzCELERY/TINYCUA#217](https://github.com/VJyzCELERY/TINYCUA/issues/217)
+
+## Problem Statement
+
+- **Goals**:
+  - Planning-stage agents can ask the user structured questions while they explore and plan, as Claude Code does.
+  - The agent that asked is the only one that receives the answer.
+  - Execution stays fully autonomous.
+- **Gaps**:
+  - Today the only path to user input is for the Information Digester to end its worker with a `NEEDS_INPUT` report. Main relays the question, and the answer resumes the whole worker as a new instruction.
+  - A Task Analyzer or Task Assessor in a running plan chain cannot reach the user at all.
+  - Because asking is so costly, agents guess instead.
+- **Non-Goals**:
+  - The plan-approval gate before `execute_task`. It is a follow-up issue that will reuse this question form.
+  - Questions from the Task Executor, Result Reviewer, or Fact Finder.
+  - A consult channel from execution agents back to the Information Digester.
+  - Multi-select options.
+  - Question timeouts.
+- **Constraints**:
+  - No change to how agents delegate, chain, or report.
+  - A question waits like a pending tool approval does today: same blocking, cancellation, and restart behaviour.
+  - The question card must be keyboard-accessible.
+  - Answers are untrusted input and are validated at the API boundary.
+
+## User Scenarios & Testing
+
+### Primary Scenario
+
+The user asks for a change that can be done in two reasonable ways. During planning, the Task Analyzer calls `ask_user` with one question and three options. The session shows a "needs you" mark, and a question card appears with the three options and a free-text field. The user picks an option, adds a note, and submits. The Task Analyzer receives the answer as its tool result and finishes the plan. Main gets no turn, and the Information Digester sees only the finished plan.
+
+### Acceptance Scenarios
+
+1. **Given** a running Information Digester, Task Analyzer, Task Assessor, or main agent, **When** it calls `ask_user` with valid questions, **Then** the agent's status becomes the waiting-for-input status and the session lists one pending question set for it.
+2. **Given** a pending question set, **When** the user answers every question (an option, free text, or both), **Then** the asking agent receives all answers as that call's result, the question set is marked answered, and the agent's status returns to running.
+3. **Given** a subagent's pending question, **When** it is answered, **Then** main gets no turn, and neither main's transcript nor any other agent's transcript contains the answer.
+4. **Given** main is waiting on its own question, **When** the user sends a normal chat message, **Then** that message becomes the free-text answer to every question in the set, the card closes, and no new main turn starts for that message.
+5. **Given** a Task Analyzer or Task Assessor running in a replan chain started by `execute_task`, **When** it calls `ask_user`, **Then** the question is asked as in a `draft_tasks` chain.
+6. **Given** a session in `yolo` mode, **When** a planning agent calls `ask_user`, **Then** the question is asked as in `ask` mode.
+7. **Given** a Task Executor, Result Reviewer, or Fact Finder, **When** its tools are listed, **Then** `ask_user` is not among them.
+
+### Edge Cases
+
+- An invalid call returns `error: ...` to the agent and the run goes on; nothing is stored or shown. Invalid means:
+  - 0 or more than 4 questions;
+  - a blank question;
+  - fewer than 2 or more than 4 options;
+  - a blank or duplicate option label;
+  - a field over its length limit.
+- An answer that leaves a question with neither an option nor non-blank text is rejected, and the question set stays pending.
+- An option index out of range or a wrong number of answers is rejected, and the question set stays pending.
+- Answering an unknown question set is rejected as not found.
+- Answering an already answered or cancelled question set is rejected as a conflict.
+- Cancelling the asking agent or its worker cancels its pending questions, and the card closes.
+- A rewind that stops the asking agent cancels its pending questions.
+- Questions left pending by a stopped process are cancelled when the runtime opens again.
+- Several agents in one session can each have a pending question set at the same time, and each answer reaches only its own agent.
+- An agent paused by a user message while it waits keeps its card answerable. It pauses once the answer arrives and resumes with the other interrupted agents.
+
+## Requirements
+
+### Functional Requirements
+
+- **FR-001**: The main agent, Information Digester, Task Analyzer, and Task Assessor have an `ask_user` tool in every session mode and in every chain they run in, including replan chains. No other role has it.
+- **FR-002**: One `ask_user` call carries 1 to 4 questions. Each question has non-blank text and 2 to 4 single-select options. Each option has a non-blank, unique label and an optional description. Length limits apply to each text field.
+- **FR-003**: A valid call stores one pending question set tied to the session and the asking agent. It announces the set to clients and puts the agent in a waiting-for-input status until the set is answered or cancelled.
+- **FR-004**: An answer gives, for each question, a chosen option, free text, or both. Each question must have at least one of them.
+- **FR-005**: The asking agent receives the answer as the result of its own `ask_user` call. The result is text that names each question with its chosen option label and/or free text. The answer reaches no other agent and starts no main turn.
+- **FR-006**: An invalid call returns an `error:` result and stores nothing.
+- **FR-007**: A user chat message sent while main has a pending question set answers that set with the message as free text for every question. It does not start a new main turn.
+- **FR-008**: Cancelling the asking agent marks its pending set as cancelled and announces it. This covers a direct cancel, a worker cancel, and a rewind. The agent's call ends with the run, as a cancelled tool approval does.
+- **FR-009**: When the runtime opens, it marks question sets left pending by a previous process as cancelled, and it marks agents left waiting for input as interrupted, like other agents left active.
+- **FR-010**: The backend API lists a session's question sets, optionally filtered by status. It accepts an answer to one question set, and reports not found, conflict, or invalid input with distinct errors.
+- **FR-011**: The web UI shows each pending question set as a card with:
+  - each question with its options;
+  - one free-text field per question;
+  - one submit action.
+
+  The card is fully operable by keyboard. A waiting-for-input agent gets the same "needs you" status mark, attention notification, and away-summary entry as an agent waiting for approval.
+- **FR-012**: The four planning roles' prompts tell them to use `ask_user` for real ambiguities instead of guessing or ending with `NEEDS_INPUT`.
+- **FR-013**: The role and architecture documentation describes the tool, the status, the events, and the storage.
+
+### Key Entities
+
+- **Question set**: one `ask_user` call. It belongs to one session and one asking agent, holds 1 to 4 questions, and is `pending`, `answered`, or `cancelled`. Once answered, it holds one answer per question.
+- **Question**: text plus 2 to 4 options. Each option has a label and an optional description.
+- **Answer**: per question, an optional chosen option and optional free text; at least one is present.
+- **Waiting-for-input status**: an agent status shown while the agent waits on its own question set. Like the approval-wait status, it is not an end state.
+
+## Success Criteria
+
+- [ ] Only the four planning roles list `ask_user`.
+- [ ] An answered question set reaches only the agent that asked, as its call's result, with no main turn.
+- [ ] A chat message answers main's own pending question set without a new main turn.
+- [ ] Cancel, rewind, and restart leave no question set pending.
+- [ ] The API rejects unknown, already settled, and invalid answers with distinct errors.
+- [ ] The web card can be answered by keyboard, and a waiting-for-input agent is marked as needing the user.
+- [ ] Prompts and documentation describe the new behaviour.
+
+## Testing Plan
+
+### Unit Tests
+
+- Role tool lists: `ask_user` is present for the four planning roles and absent for the others.
+- `ask_user` argument validation for each invalid shape, with nothing stored.
+- Pending, answer, and result cycle: the status changes, the stored answer, and the exact result text for an option only, text only, and both.
+- Answer validation: per-question emptiness, option range, and answer count. A rejected answer leaves the set pending.
+- Concurrent question sets from two agents resolve independently.
+- Cancelling the asking run cancels its set; `recover` cancels orphaned sets and marks agents left waiting for input as interrupted.
+- Conductor: a chat message answers main's pending set and starts no turn.
+- Conductor: a subagent's answer starts no main turn.
+
+### Integration Tests
+
+- Backend API: list (with a status filter), answer success, 404 unknown, 409 settled, and 422 invalid.
+- Web state: the `question.asked` and `question.answered` events update the pending list and the agent status mark.
+- Web component: the card renders the questions and options, the free-text fields, and keyboard submission; submit is blocked until every question has an answer.
+
+### Manual Tests
+
+- Start a worker on an ambiguous request in the web UI. Confirm the Task Analyzer or Information Digester asks through the card, and the run continues with the answer without a main turn.
+- Ask main something ambiguous. Confirm main's card can be answered from the card and, in a second session, from the chat box.
+
