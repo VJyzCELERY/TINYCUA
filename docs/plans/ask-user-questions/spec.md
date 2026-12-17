@@ -54,11 +54,10 @@ The user asks for a change that can be done in two reasonable ways. During plann
   - a field over its length limit.
 - An answer that leaves a question with neither an option nor non-blank text is rejected, and the question set stays pending.
 - An option index out of range or a wrong number of answers is rejected, and the question set stays pending.
-- Answering an unknown question set is rejected as not found.
-- Answering an already answered or cancelled question set is rejected as a conflict.
+- Answering a question set that is unknown, already answered, or cancelled is rejected as not found.
 - Cancelling the asking agent or its worker cancels its pending questions, and the card closes.
 - A rewind that stops the asking agent cancels its pending questions.
-- Questions left pending by a stopped process are cancelled when the runtime opens again.
+- No question set survives a process restart. Agents that were waiting for input are marked interrupted, like other agents left active.
 - Several agents in one session can each have a pending question set at the same time, and each answer reaches only its own agent.
 - An agent paused by a user message while it waits keeps its card answerable. It pauses once the answer arrives and resumes with the other interrupted agents.
 
@@ -68,14 +67,14 @@ The user asks for a change that can be done in two reasonable ways. During plann
 
 - **FR-001**: The main agent, Information Digester, Task Analyzer, and Task Assessor have an `ask_user` tool in every session mode and in every chain they run in, including replan chains. No other role has it.
 - **FR-002**: One `ask_user` call carries 1 to 4 questions. Each question has non-blank text and 2 to 4 single-select options. Each option has a non-blank, unique label and an optional description. Length limits apply to each text field.
-- **FR-003**: A valid call stores one pending question set tied to the session and the asking agent. It announces the set to clients and puts the agent in a waiting-for-input status until the set is answered or cancelled.
+- **FR-003**: A valid call registers one pending question set tied to the session and the asking agent, for as long as the agent waits. It announces the set to clients and puts the agent in a waiting-for-input status until the set is answered or cancelled. Pending question sets are not written to a new table: the question and its answer are already kept in the asking agent's transcript and in the session's event log.
 - **FR-004**: An answer gives, for each question, a chosen option, free text, or both. Each question must have at least one of them.
 - **FR-005**: The asking agent receives the answer as the result of its own `ask_user` call. The result is text that names each question with its chosen option label and/or free text. The answer reaches no other agent and starts no main turn.
-- **FR-006**: An invalid call returns an `error:` result and stores nothing.
+- **FR-006**: An invalid call returns an `error:` result and registers nothing.
 - **FR-007**: A user chat message sent while main has a pending question set answers that set with the message as free text for every question. It does not start a new main turn.
 - **FR-008**: Cancelling the asking agent marks its pending set as cancelled and announces it. This covers a direct cancel, a worker cancel, and a rewind. The agent's call ends with the run, as a cancelled tool approval does.
-- **FR-009**: When the runtime opens, it marks question sets left pending by a previous process as cancelled, and it marks agents left waiting for input as interrupted, like other agents left active.
-- **FR-010**: The backend API lists a session's question sets, optionally filtered by status. It accepts an answer to one question set, and reports not found, conflict, or invalid input with distinct errors.
+- **FR-009**: When the runtime opens, it marks agents left waiting for input as interrupted, like other agents left active. No question set is pending after a restart.
+- **FR-010**: The backend API lists a session's pending question sets. It accepts an answer to one pending question set. It reports a question set that is not pending (unknown, answered, or cancelled) and invalid input with distinct errors.
 - **FR-011**: The web UI shows each pending question set as a card with:
   - each question with its options;
   - one free-text field per question;
@@ -83,7 +82,7 @@ The user asks for a change that can be done in two reasonable ways. During plann
 
   The card is fully operable by keyboard. A waiting-for-input agent gets the same "needs you" status mark, attention notification, and away-summary entry as an agent waiting for approval.
 - **FR-012**: The four planning roles' prompts tell them to use `ask_user` for real ambiguities instead of guessing or ending with `NEEDS_INPUT`.
-- **FR-013**: The role and architecture documentation describes the tool, the status, the events, and the storage.
+- **FR-013**: The role and architecture documentation describes the tool, the status, the events, and how pending question sets are held.
 
 ### Key Entities
 
@@ -98,7 +97,7 @@ The user asks for a change that can be done in two reasonable ways. During plann
 - [ ] An answered question set reaches only the agent that asked, as its call's result, with no main turn.
 - [ ] A chat message answers main's own pending question set without a new main turn.
 - [ ] Cancel, rewind, and restart leave no question set pending.
-- [ ] The API rejects unknown, already settled, and invalid answers with distinct errors.
+- [ ] The API rejects answers to question sets that are not pending, and invalid answers, with distinct errors.
 - [ ] The web card can be answered by keyboard, and a waiting-for-input agent is marked as needing the user.
 - [ ] Prompts and documentation describe the new behaviour.
 
@@ -107,17 +106,17 @@ The user asks for a change that can be done in two reasonable ways. During plann
 ### Unit Tests
 
 - Role tool lists: `ask_user` is present for the four planning roles and absent for the others.
-- `ask_user` argument validation for each invalid shape, with nothing stored.
-- Pending, answer, and result cycle: the status changes, the stored answer, and the exact result text for an option only, text only, and both.
+- `ask_user` argument validation for each invalid shape, with nothing registered.
+- Pending, answer, and result cycle: the status changes, the published answer, and the exact result text for an option only, text only, and both.
 - Answer validation: per-question emptiness, option range, and answer count. A rejected answer leaves the set pending.
 - Concurrent question sets from two agents resolve independently.
-- Cancelling the asking run cancels its set; `recover` cancels orphaned sets and marks agents left waiting for input as interrupted.
+- Cancelling the asking run cancels its set and removes it from the pending list; `recover` marks agents left waiting for input as interrupted.
 - Conductor: a chat message answers main's pending set and starts no turn.
 - Conductor: a subagent's answer starts no main turn.
 
 ### Integration Tests
 
-- Backend API: list (with a status filter), answer success, 404 unknown, 409 settled, and 422 invalid.
+- Backend API: list pending, answer success, 404 for a question set that is not pending, and 422 invalid.
 - Web state: the `question.asked` and `question.answered` events update the pending list and the agent status mark.
 - Web component: the card renders the questions and options, the free-text fields, and keyboard submission; submit is blocked until every question has an answer.
 
