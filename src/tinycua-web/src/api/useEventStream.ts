@@ -13,6 +13,8 @@ export const EVENT_TYPES = [
   'run.steered',
   'approval.requested',
   'approval.decided',
+  'question.asked',
+  'question.answered',
   'worker.finished',
   'screen.frame',
   'message',
