@@ -66,7 +66,7 @@ Every error has the body:
 
 | Code | Status | When |
 |---|---|---|
-| `not_found` | 404 | Unknown session, agent, profile, change, approval, frame, `/api` route, or no web build |
+| `not_found` | 404 | Unknown session, agent, profile, change, approval, question, frame, `/api` route, or no web build |
 | `invalid_input` | 422 (or the framework's 4xx) | Body/query validation failure (message `<field>: <reason>`), bad workdir, unknown model profile, workdir change |
 | `conflict` | 409 | Control of an ended agent, revert conflict, approval already decided |
 | `no_model_profile` | 409 | Sending a message to a session without a usable model profile |
@@ -174,6 +174,9 @@ directory is created under `<data>/workspaces/<id>`. Without
 
 - `messages` runs one main turn: interrupt-pause the session's workers, run
   the main agent, auto-resume. The call returns when the main turn ends.
+  While main waits on its own `ask_user` question, the message answers that
+  question instead: `reply` is `null`, no new turn starts, and text that does
+  not fit the answer limits is `422`.
   With `wait=true` it then waits until the conductor's watched workers and
   their report turns have finished (currently this covers every session in
   the process), and `reply` is the main agent's latest result.
@@ -204,7 +207,7 @@ bool, "title", "result", "error", "created_at", "ended_at", "sandbox_dir", "task
 writes the session workdir. `task_id` is the task whose `execute_task`
 delegation chain the agent belongs to (`null` otherwise). Build the tree from `parent_id`.
 
-### Trace, changes and approvals
+### Trace, changes, approvals and questions
 
 | Method and path | Body | Response |
 |---|---|---|
@@ -214,6 +217,8 @@ delegation chain the agent belongs to (`null` otherwise). Build the tree from `p
 | `POST /api/changes/{id}/revert` | | The change row; `409` if already reverted or the file changed since |
 | `GET /api/sessions/{id}/approvals?status=pending\|approved\|denied` | | `[{"id", "agent_run_id", "tool_name", "args", "status", "created_at"}]`, oldest first |
 | `POST /api/approvals/{id}/decide` | `{"approve": bool}` | The approval; `409` if already decided |
+| `GET /api/sessions/{id}/questions` | | Pending `ask_user` calls: `[{"call_id", "agent_run_id", "questions": [{"question", "multi_select", "options": [{"label", "description"?}]}], "created_at"}]`, oldest first |
+| `POST /api/questions/{call_id}/answer` | `{"answers": [{"choices": [int] \| null, "text": str \| null}]}`, one per question | `{"call_id", "status": "answered", "answers"}`; `404` if the call is not pending (unknown, answered or cancelled); `422` if the answers do not fit the questions |
 
 ### Screen
 

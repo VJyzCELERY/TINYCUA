@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { AgentSummary, StreamEvent } from '../api/types'
-import { agentTree, initialSessionState, sessionReducer, statusCounts, type SessionState } from './session'
+import { agentTree, initialSessionState, openQuestions, sessionReducer, statusCounts, type SessionState } from './session'
 
 let nextSeq = 1
 function ev(
@@ -398,5 +398,68 @@ describe('rewind', () => {
     expect(state.lastSeq).toBeGreaterThan(before.lastSeq)
     expect(state.rewinds).toBe(before.rewinds + 1)
     expect(state.changesVersion).toBe(before.changesVersion + 1)
+  })
+})
+
+describe('ask_user questions', () => {
+  const questions = [{ question: 'Which?', multi_select: false, options: [{ label: 'A' }, { label: 'B' }] }]
+  const asked = (callId: string, agentId: string) => ev('question.asked', { call_id: callId, questions }, agentId)
+  const status = (agentId: string, value: string) => ev('agent.status', { status: value, hold: false }, agentId)
+
+  function withAgent(id = 'a1') {
+    return sessionReducer(initialSessionState(), { type: 'agents', agents: [{ ...agent(id, 'task_analyzer'), status: 'running' }] })
+  }
+
+  test('a pending agent with a pending question needs the user, and goes back after the answer', () => {
+    // Condition: question.asked then agent.status pending; later question.answered then running.
+    // Expected: shown as awaiting_approval ("needs you") with an open card; then running, no card.
+    let state = apply([asked('c1', 'a1'), status('a1', 'pending')], withAgent())
+    expect(state.agents.a1.status).toBe('awaiting_approval')
+    expect(statusCounts(Object.values(state.agents)).need).toBe(1)
+    expect(openQuestions(state).map((q) => q.call_id)).toEqual(['c1'])
+    state = apply([ev('question.answered', { call_id: 'c1', status: 'answered' }, 'a1')], state)
+    expect(state.agents.a1.status).toBe('pending')
+    expect(openQuestions(state)).toEqual([])
+    state = apply([status('a1', 'running')], state)
+    expect(state.agents.a1.status).toBe('running')
+  })
+
+  test('a pending agent without a question is still not started', () => {
+    // Condition: an agent row is pending (before run.started) and nothing is asked.
+    // Expected: it keeps the plain pending status and needs no one.
+    const state = apply([status('a1', 'pending')], withAgent())
+    expect(state.agents.a1.status).toBe('pending')
+    expect(statusCounts(Object.values(state.agents)).need).toBe(0)
+  })
+
+  test('a cancelled question closes its card', () => {
+    const state = apply(
+      [asked('c1', 'a1'), status('a1', 'pending'), ev('question.answered', { call_id: 'c1', status: 'cancelled' }, 'a1'), status('a1', 'cancelled')],
+      withAgent(),
+    )
+    expect(openQuestions(state)).toEqual([])
+    expect(state.agents.a1.status).toBe('cancelled')
+  })
+
+  test('a replayed question whose agent was interrupted by a restart shows no card', () => {
+    // Condition: replay has question.asked but no answer; recovery marked the agent interrupted.
+    // Expected: no open card.
+    const state = apply([asked('c1', 'a1'), status('a1', 'pending'), status('a1', 'interrupted')], withAgent())
+    expect(openQuestions(state)).toEqual([])
+  })
+
+  test('the questions snapshot is the source of truth for open cards', () => {
+    // Condition: the agents snapshot says pending; the REST list holds one call.
+    // Expected: the agent needs the user and the card is open; an empty snapshot clears it.
+    let state = sessionReducer(initialSessionState(), { type: 'agents', agents: [{ ...agent('a1', 'main'), status: 'pending' }] })
+    state = sessionReducer(state, {
+      type: 'questions',
+      questions: [{ call_id: 'c9', agent_run_id: 'a1', questions, created_at: 1 }],
+    })
+    expect(state.agents.a1.status).toBe('awaiting_approval')
+    expect(openQuestions(state).map((q) => q.call_id)).toEqual(['c9'])
+    state = sessionReducer(state, { type: 'questions', questions: [] })
+    expect(state.agents.a1.status).toBe('pending')
+    expect(openQuestions(state)).toEqual([])
   })
 })

@@ -1,5 +1,7 @@
 """Tests for the session conductor: main-agent turns and worker control."""
 
+import asyncio
+
 import pytest
 
 from tinycua.roles import RoleContext
@@ -8,6 +10,7 @@ from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.conductor import Conductor
 from tinycua.runtime.control import SessionControl
 from tinycua.runtime.gate import LLMGate
+from tinycua.runtime.questions import Questions
 from tinycua.runtime.work import WorkStore
 from tinycua.runtime.worker import Workers
 
@@ -37,19 +40,21 @@ def _started(*goals):
 @pytest.fixture
 async def conductor(runtime, tmp_path):
     db, host = runtime["db"], runtime["host"]
+    questions = Questions(host)
     ctx = RoleContext(
         db=db,
         session=runtime["session"],
         data_dir=tmp_path / "data",
         approvals=AllowAll(),
         changes=ChangeLog(db, tmp_path / "data" / "blobs"),
+        questions=questions,
     )
 
     async def contexts(_session_id):
         return ctx
 
     workers = Workers(host, contexts, WorkStore(db))
-    return Conductor(host, workers, SessionControl(host))
+    return Conductor(host, workers, SessionControl(host), questions=questions)
 
 
 async def _tool_results(host, aid):
@@ -764,3 +769,74 @@ async def test_over_cap_goals_are_told_to_combine_without_dropping_parts(
     assert not await _workers(runtime)
     assert "one goal" in error
     assert "every requirement" in error
+
+
+def _ask(call_id, question="Which name?"):
+    options = [{"label": "a.txt"}, {"label": "b.txt"}]
+    arguments = {"questions": [{"question": question, "options": options}]}
+    return {
+        "content": "",
+        "tool_calls": [{"id": call_id, "name": "ask_user", "arguments": arguments}],
+    }
+
+
+async def _pending_questions(conductor, sid):
+    for _ in range(300):
+        rows = conductor.questions.list(sid)
+        if rows:
+            return rows
+        await asyncio.sleep(0.01)
+    raise AssertionError("no pending ask_user call")
+
+
+async def test_chat_message_answers_mains_pending_question(runtime, script, conductor):
+    """Condition: main waits on its own ask_user call; the user sends a chat
+    message.
+
+    Expected: the message is main's tool result, send returns None, and no
+    second main turn starts.
+    """
+    script.queue["main"] = [[_ask("m1"), {"content": "Using c.txt."}]]
+    sid = runtime["session"]["id"]
+    first = asyncio.create_task(conductor.send(sid, "make a file"))
+    [row] = await _pending_questions(conductor, sid)
+    main = await conductor.main_id(sid)
+    assert row["agent_run_id"] == main
+
+    assert await conductor.send(sid, "call it c.txt") is None
+    assert await first == "Using c.txt."
+    await conductor.drain()
+    assert script.llm_turns("main") == [2]
+    messages = await runtime["host"].messages(main)
+    results = [m["content"] for m in messages if m["role"] == "tool_result"]
+    assert results == ["Q1: Which name?\nA: call it c.txt"]
+    users = [m["content"] for m in messages if m["role"] == "user"]
+    assert users == ["make a file"]
+
+
+async def test_subagent_answer_reaches_only_the_subagent(runtime, script, conductor):
+    """Condition: a worker's Information Digester asks; the user answers it.
+
+    Expected: the answer is only the Digester's tool result; main gets no turn
+    for it (its only later turn is the worker report).
+    """
+    script.queue["main"] = [
+        [_call("start_worker", goals=[GOAL]), {"content": "UNREACHED"}],
+        [{"content": "reported"}],
+    ]
+    script.queue["information_digester"] = [
+        [_ask("d1", "Which file?"), {"content": "created a.txt"}]
+    ]
+    sid = runtime["session"]["id"]
+    await conductor.send(sid, "make a file")
+    [row] = await _pending_questions(conductor, sid)
+    [worker] = await _workers(runtime)
+    assert row["agent_run_id"] == worker["id"]
+    assert script.llm_turns("main") == [1]
+
+    assert await conductor.questions.answer("d1", [{"choices": [0]}]) is True
+    await conductor.drain()
+    main = await conductor.main_id(sid)
+    assert script.llm_turns("main") == [1, 1]
+    assert "Which file?" not in str(await runtime["host"].messages(main))
+    assert "Which file?" in str(await runtime["host"].messages(worker["id"]))

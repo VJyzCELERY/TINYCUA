@@ -28,6 +28,7 @@ export function useSessionState(sessionId: string, onEvent?: (event: StreamEvent
   useEffect(() => {
     api.listAgents(sessionId).then((agents) => dispatch({ type: 'agents', agents }), () => {})
     api.pendingApprovals(sessionId).then((approvals) => dispatch({ type: 'approvals', approvals }), () => {})
+    api.pendingQuestions(sessionId).then((questions) => dispatch({ type: 'questions', questions }), () => {})
   }, [sessionId, rewinds])
 
   return { state, dispatch, stream }

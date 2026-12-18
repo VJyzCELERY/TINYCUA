@@ -34,6 +34,7 @@ src/tinycua-web      React + Vite + Tailwind UI served by the backend
 | Supervision | `runtime/supervision.py` | `list_agents`, `read_transcript`, `search_transcripts`, `ask_agent`, scoped to the agents a supervisor may see. |
 | Roles | `roles/registry.py` | Role table (prompt, tool kinds, sandbox flag, priority) and `build_spec`. |
 | `Approvals` | `runtime/approvals.py` | `before_tool` guard that parks gated calls in `ask` sessions until the user decides. |
+| `Questions` | `runtime/questions.py` | In-memory pending `ask_user` calls; its `intercept` runs before the approval guard and waits for the user's answer (see [ask_user questions](#ask_user-questions)). |
 | `ChangeLog` | `runtime/changes.py` | Content-addressed before/after blobs plus a unified diff for every real file change; revert. |
 | `Workspace` | `tools/workspace.py` | Path confinement to the session directory, the fresh-read rule (an existing file must be read before it is overwritten), and the copy-on-write sandbox view. |
 | `bash`, sandbox | `tools/shell.py` | Shell commands; sandboxed agents run under a bubblewrap overlay. `probe_sandbox` runs at startup. |
@@ -164,6 +165,40 @@ calls run; denied calls return
 `{"error": "denied by the user; do not retry this call unless asked"}`.
 Cancelling the waiting agent denies the request. `yolo` sessions are not
 gated. The mode is read on every call, so switching it applies immediately.
+
+### ask_user questions
+
+A planning agent (main, Information Digester, Task Analyzer, Task Assessor)
+asks the user with `ask_user(questions)`: 1 to 4 questions, each with non-blank
+text (at most 500 characters), 2 to 4 options with unique labels (at most 80
+characters, optional description at most 200) and `multi_select` (default
+`false`). A question is not a separate record: it is the `ask_user` tool call
+itself, identified by its tool call id. The call's arguments are the questions
+and its tool result is the answer, both in `messages`; nothing else is stored.
+
+The role's `before_tool` tries `Questions.intercept` first, then the approval
+guard (`ask_user` is never gated). For a valid call it keeps the call in
+memory, publishes `question.asked`, sets the agent's status to the existing
+`pending` and waits. An invalid call returns `error: <reason>` and nothing is
+kept. `pending` therefore has two meanings: an agent not started yet, or an
+agent waiting on a question; the pending-questions list tells them apart.
+
+The user answers each question with chosen options (one for a single-select
+question, one or more distinct ones for multi-select), free text (at most
+4,000 characters), or both; a question with neither is refused and the call
+stays pending. The answer becomes the result of that one call, formatted as
+`Q<n>: <question>` / `A: <labels>`, `A: <text>` or `A: <labels> (note:
+<text>)`, so it reaches only the asking agent: no relay through main or a
+parent, and main gets no turn for a subagent's question. The agent's status
+returns to `running`. A chat message sent while main waits on its own
+question answers it (the text for every question) before the session lock is
+taken, because main's waiting turn holds the lock; no new main turn starts.
+There is no timeout and no automatic answer.
+
+Cancelling the asking agent (directly, through its worker, or by a rewind)
+ends the call and publishes `question.answered` with `cancelled`. Pending
+calls live only in memory: after a restart none is pending, and the waiting
+agent, being `pending`, is marked `interrupted` like other agents left active.
 
 There is one approval mode for the whole server. It is stored as the
 `default_approval_mode` setting and copied to `sessions.approval_mode` of every
@@ -424,7 +459,7 @@ nullable `agent_runs.task_id`. `005_goal_summary.sql` adds
 | `settings` | `key`, `value_json` | `max_parallel_llm`, `searxng_url`, `allow_private_fetch`, `retention_days`, `retention_max_gb`, `max_iterations` (LLM turns per agent start, default `0` = no limit; the `no_progress` stop still applies), `max_fix_rounds` (review fix rounds per task, default `3`, `0` = no limit), `default_approval_mode` (`ask`/`yolo`, default `ask`; the one mode every session uses). |
 | `model_profiles` | `id`, `name`, `base_url`, `api_key`, `model`, `supports_vision`, `max_context` | OpenAI-compatible endpoints. The API key is stored in this table and never returned by the API. |
 | `sessions` | `id`, `title`, `workdir`, `model_profile_id`, `approval_mode` (`ask`/`yolo`) | `approval_mode` always equals the `default_approval_mode` setting. Deleting a session cascades to its agents, messages, events, changes and approvals; the workdir is kept. |
-| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending`, `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
+| `agent_runs` | `id` (`<role>-<8 hex>`), `session_id`, `parent_id`, `worker_id`, `role`, `status`, `hold`, `title`, `brief`, `result`, `error`, `sandbox_dir`, `task_id`, `ended_at` | `task_id` is the task of the `execute_task` chain the agent ran in (`NULL` otherwise). Status: `pending` (not started, or waiting on an `ask_user` question), `running`, `paused`, `awaiting_approval`, `done`, `failed`, `cancelled`, `interrupted`. `result` is the agent's last message. `sandbox_dir` is set for sandboxed agents (`<data>/sandboxes/<id>/upper`, where their writes go) and `NULL` for agents that write the session directory (main, task_executor). |
 | `messages` | `agent_run_id`, `seq`, `role`, `content_json`, `text` | Full LLM-bound history per agent, unique per `(agent_run_id, seq)`. |
 | `messages_fts` | `text` | FTS5 index kept in sync by triggers; used by `recall` and `search_transcripts`. |
 | `events` | `seq`, `session_id`, `agent_run_id`, `type`, `payload_json` | Append-only except for a rewind, which deletes the events it undoes; SSE replay source. |
@@ -476,6 +511,8 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `run.steered` | `{"content"}` | a steer message was added to the run |
 | `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
+| `question.asked` | `{"call_id", "questions": [{"question", "multi_select", "options": [{"label", "description"?}]}]}` | a valid `ask_user` call starts waiting |
+| `question.answered` | `{"call_id", "status": "answered" \| "cancelled", "answers"?}`; `answers` is one `{"choices", "text"}` per question | the user answered, or the asking run was cancelled |
 | `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Information Digester loop ended, or a stored worker was cancelled |
 | `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is the agent whose screen it is | each stored capture |
 | `session.rewound` | `{"seq"}`: the user message the session was rewound to; `agent_run_id` is `null` | `Conductor.rewind` |
@@ -487,6 +524,8 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 - Agents in `pending`, `running` or `paused` become `interrupted` with
   `hold = 1`. Nothing restarts automatically.
 - Pending approvals are denied (`approval.decided` with `denied`).
+- No `ask_user` call is pending: they live only in memory, and their agents
+  (`pending` while waiting) are marked `interrupted` above.
 - The main agent simply starts again on the next user message, with its
   stored history.
 - An interrupted worker is continued by the main agent's

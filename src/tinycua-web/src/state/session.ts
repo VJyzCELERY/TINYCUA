@@ -1,5 +1,5 @@
 /** Pure session store: folds SSE events and REST snapshots into UI state. */
-import type { AgentStatus, AgentSummary, Approval, StreamEvent } from '../api/types'
+import type { AgentStatus, AgentSummary, Approval, AskedQuestion, PendingQuestion, StreamEvent } from '../api/types'
 import type { WorkerReport } from './chat'
 import { callTps } from './speed'
 
@@ -91,6 +91,8 @@ export interface SessionState {
    */
   sending: number
   approvals: Record<string, PendingApproval>
+  /** Pending `ask_user` calls by tool call id (see `openQuestions`). */
+  questions: Record<string, PendingQuestion>
   usage: Record<string, Usage>
   /** Latest call's input tokens per agent: its current context size. */
   contextUse: Record<string, number>
@@ -125,6 +127,9 @@ export type SessionAction =
   | { type: 'event'; event: StreamEvent }
   | { type: 'agents'; agents: AgentSummary[] }
   | { type: 'approvals'; approvals: Approval[] }
+  /** The session's pending `ask_user` calls from the API: the source of truth. */
+  | { type: 'questions'; questions: PendingQuestion[] }
+  | { type: 'question-answered'; callId: string }
   | { type: 'main'; id: string }
   | { type: 'send'; text: string; after: number }
   | { type: 'send-failed'; text: string }
@@ -166,6 +171,7 @@ export function initialSessionState(): SessionState {
     pendingAfter: -1,
     sending: 0,
     approvals: {},
+    questions: {},
     usage: {},
     contextUse: {},
     frames: {},
@@ -207,12 +213,59 @@ function deliverSteer(state: SessionState, agentId: string | null, payload: Reco
   return { ...state, steers: state.steers.with(index, { ...state.steers[index], status: 'delivered' }) }
 }
 
+function asking(state: SessionState, agentId: string): boolean {
+  return Object.values(state.questions).some((q) => q.agent_run_id === agentId)
+}
+
+/**
+ * Status to show for an agent. A waiting agent keeps the existing `pending` status; one
+ * with a pending `ask_user` call needs the user, so it is shown like an approval wait.
+ */
+function shown(state: SessionState, agentId: string, status: AgentStatus): AgentStatus {
+  return status === 'pending' && asking(state, agentId) ? 'awaiting_approval' : status
+}
+
+/** Re-derive an agent's shown status after its pending questions changed. */
+function reshow(state: SessionState, agentId: string): SessionState {
+  const current = state.agents[agentId]
+  if (!current) return state
+  const waiting = asking(state, agentId)
+  let status = current.status
+  if (current.status === 'pending' && waiting) status = 'awaiting_approval'
+  else if (current.status === 'awaiting_approval' && !waiting && !hasPendingApproval(state, agentId)) status = 'pending'
+  return status === current.status ? state : { ...state, agents: { ...state.agents, [agentId]: { ...current, status } } }
+}
+
+function hasPendingApproval(state: SessionState, agentId: string): boolean {
+  return Object.values(state.approvals).some((a) => a.agentId === agentId && a.status === 'pending')
+}
+
+function setQuestion(state: SessionState, question: PendingQuestion): SessionState {
+  return reshow({ ...state, questions: { ...state.questions, [question.call_id]: question } }, question.agent_run_id)
+}
+
+function dropQuestion(state: SessionState, callId: string): SessionState {
+  const current = state.questions[callId]
+  if (!current) return state
+  const { [callId]: _gone, ...questions } = state.questions
+  return reshow({ ...state, questions }, current.agent_run_id)
+}
+
+/** Pending `ask_user` calls whose agent still waits on them, oldest first. */
+export function openQuestions(state: SessionState): PendingQuestion[] {
+  return Object.values(state.questions)
+    .filter((q) => state.agents[q.agent_run_id]?.status === 'awaiting_approval')
+    .sort((a, b) => a.created_at - b.created_at)
+}
+
 function upsertAgent(state: SessionState, agent: AgentSummary): SessionState {
   const known = agent.id in state.agents
   const isMain = agent.role === 'main' && !agent.parent_id
+  const merged = { ...state.agents[agent.id], ...agent }
+  if (agent.status) merged.status = shown(state, agent.id, agent.status)
   return {
     ...state,
-    agents: { ...state.agents, [agent.id]: { ...state.agents[agent.id], ...agent } },
+    agents: { ...state.agents, [agent.id]: merged },
     agentOrder: known ? state.agentOrder : [...state.agentOrder, agent.id],
     mainId: isMain && !state.mainId ? agent.id : state.mainId,
   }
@@ -221,7 +274,7 @@ function upsertAgent(state: SessionState, agent: AgentSummary): SessionState {
 function applyStatus(state: SessionState, id: string, payload: Record<string, unknown>) {
   const current = state.agents[id]
   if (!current) return state
-  const status = payload.status as AgentStatus
+  const status = shown(state, id, payload.status as AgentStatus)
   const hold = typeof payload.hold === 'boolean' ? payload.hold : current.hold
   const settled = isActive(status) ? state.settled : { ...state.settled, [id]: (state.settled[id] ?? 0) + 1 }
   const workerEnded = current.role === 'information_digester' && TERMINAL.has(status)
@@ -362,6 +415,17 @@ function applyEvent(state: SessionState, event: StreamEvent): SessionState {
       })
     case 'approval.decided':
       return decideApproval(state, String(payload.id), String(payload.status))
+    case 'question.asked':
+      return agentId
+        ? setQuestion(state, {
+            call_id: String(payload.call_id),
+            agent_run_id: agentId,
+            questions: (payload.questions as AskedQuestion[] | undefined) ?? [],
+            created_at: event.created_at,
+          })
+        : state
+    case 'question.answered':
+      return dropQuestion(state, String(payload.call_id))
     case 'session.rewound':
       // Later agents, output and approvals are gone: start over from REST snapshots.
       return {
@@ -408,6 +472,10 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
           setApproval(s, { id: a.id, agentId: a.agent_run_id, tool: a.tool_name, args: a.args, status: a.status }),
         state,
       )
+    case 'questions':
+      return action.questions.reduce(setQuestion, Object.keys(state.questions).reduce(dropQuestion, state))
+    case 'question-answered':
+      return dropQuestion(state, action.callId)
     case 'main':
       return { ...state, mainId: action.id }
     case 'send':

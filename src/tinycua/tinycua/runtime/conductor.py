@@ -38,6 +38,7 @@ from tinycua.roles import build_spec
 from tinycua.runtime import rewind as rewinding
 from tinycua.runtime.agents import TERMINAL, AgentHost, AgentSpec
 from tinycua.runtime.control import SessionControl
+from tinycua.runtime.questions import Questions
 from tinycua.runtime.supervision import supervision_tools
 from tinycua.runtime.worker import Workers
 
@@ -127,7 +128,12 @@ class Conductor:
     """Run main-agent turns for sessions and give the main agent worker tools."""
 
     def __init__(
-        self, host: AgentHost, workers: Workers, control: SessionControl
+        self,
+        host: AgentHost,
+        workers: Workers,
+        control: SessionControl,
+        *,
+        questions: Questions | None = None,
     ) -> None:
         """Bind the conductor to its runtime pieces.
 
@@ -135,8 +141,11 @@ class Conductor:
             host: Agent host running every agent.
             workers: Starts workers and rebuilds agent specs.
             control: Interrupt/auto-resume and hold/release protocol.
+            questions: Pending ``ask_user`` calls; a chat message answers
+                main's own pending call.
         """
         self.host, self.workers, self.control = host, workers, control
+        self.questions = questions
         self._locks: dict[str, asyncio.Lock] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._report_cancel: set[str] = set()
@@ -157,8 +166,13 @@ class Conductor:
             text: The user's message.
 
         Returns:
-            The main agent's reply for this turn.
+            The main agent's reply for this turn, or ``None`` when the message
+            answered main's pending ``ask_user`` call (main's waiting turn
+            goes on; no new turn starts).
         """
+        # Checked before the lock: main's waiting turn holds it.
+        if await self._answer_main(session_id, text):
+            return None
         async with self._lock(session_id):
             await self.control.interrupt_session(session_id)
             try:
@@ -284,6 +298,19 @@ class Conductor:
             return True
         row = await self.host.get(worker_id)
         return row["status"] == "cancelled" and row["error"] == USER_CANCELLED
+
+    async def _answer_main(self, session_id: str, text: str) -> bool:
+        """Answer main's pending ``ask_user`` call with ``text``, if it has one.
+
+        Raises:
+            AnswerError: ``text`` is too long to be the answer.
+        """
+        if self.questions is None or not text.strip():
+            return False
+        call_id = self.questions.pending_for(await self.main_id(session_id))
+        if call_id is None:
+            return False
+        return await self.questions.answer_text(call_id, text)
 
     def _lock(self, session_id: str) -> asyncio.Lock:
         return self._locks.setdefault(session_id, asyncio.Lock())

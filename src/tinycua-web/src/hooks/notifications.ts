@@ -21,6 +21,10 @@ export function notificationFor(event: StreamEvent, sessionTitle: string): Notif
   const p = event.payload
   if (event.type === 'approval.requested')
     return { title: `${name}: approval needed`, body: `${agentLabel(event.agent_run_id)} wants to run ${String(p.tool ?? 'a tool')}`, tag }
+  if (event.type === 'question.asked') {
+    const first = (p.questions as { question?: unknown }[] | undefined)?.[0]?.question
+    return { title: `${name}: question for you`, body: `${agentLabel(event.agent_run_id)} asks: ${String(first ?? 'a question')}`, tag }
+  }
   if (event.type === 'worker.finished')
     return { title: `${name}: worker finished`, body: `${agentLabel(String(p.worker_id ?? event.agent_run_id))} ${String(p.status ?? 'ended')}`, tag }
   if (event.type === 'agent.status' && p.status === 'failed')

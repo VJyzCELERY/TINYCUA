@@ -4,13 +4,14 @@ import type { AgentSummary, FileChange } from '../../api/types'
 import { turnFiles } from '../../state/changes'
 import { unstoredPending } from '../../state/chat'
 import { emptyQueue, queueReducer } from '../../state/messageQueue'
-import { type SessionAction, type SessionState } from '../../state/session'
+import { openQuestions, type SessionAction, type SessionState } from '../../state/session'
 import { useAgentConversation } from '../../state/useAgentConversation'
 import { WORKER_ROLE } from '../../state/workers'
 import { AgentConversation } from './AgentConversation'
 import { ApprovalCard } from './ApprovalCard'
 import { agentName, ApprovalsList } from './ApprovalsList'
 import { Composer, type DraftRequest, type ModelChoice } from './Composer'
+import { QuestionCard } from './QuestionCard'
 import { QueuedMessages } from './QueuedMessages'
 import { WorkerRow } from './WorkerRow'
 
@@ -46,6 +47,9 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
   const { items, live, busy: mainBusy, error, setError } = useAgentConversation(state.mainId, state, dispatch, reload)
   const busy = mainBusy || inFlight
   const pending = Object.values(state.approvals).filter((a) => a.status === 'pending')
+  const questions = openQuestions(state)
+  // Main's own open question: a chat message answers it instead of queueing.
+  const mainQuestion = questions.find((q) => q.agent_run_id === state.mainId) ?? null
   const agents = state.agentOrder.map((id) => state.agents[id])
   const [changes, setChanges] = useState<FileChange[]>([])
   useEffect(() => {
@@ -130,8 +134,22 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
   }, [queue.items.length])
 
   function send(text: string) {
-    if (busy || queue.items.length > 0) queueDispatch({ type: 'enqueue', text })
+    if (mainQuestion) answerMain(text)
+    else if (busy || queue.items.length > 0) queueDispatch({ type: 'enqueue', text })
     else post(text)
+  }
+
+  /** Send a chat message as the answer to main's open question (no new main turn). */
+  function answerMain(text: string) {
+    setError(null)
+    setFailure(null)
+    api.sendMessage(sessionId, text).then(
+      () => dispatch({ type: 'question-answered', callId: mainQuestion!.call_id }),
+      (e: unknown) => {
+        setFailure({ text, error: errorMessage(e), noModel: false })
+        setRestore((r) => ({ text, n: (r?.n ?? 0) + 1 }))
+      },
+    )
   }
 
   function retry() {
@@ -197,6 +215,14 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
             />
           ))
         )}
+        {questions.map((question) => (
+          <QuestionCard
+            key={question.call_id}
+            question={question}
+            agentLabel={agentName(state.agents, question.agent_run_id)}
+            onAnswered={(callId) => dispatch({ type: 'question-answered', callId })}
+          />
+        ))}
       </AgentConversation>
       <div className="mx-auto w-full max-w-3xl px-4 pb-4">
         {error && (
@@ -225,7 +251,7 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
         <WorkerRow agents={agents} summaries={summaries} mainBusy={mainBusy} onUpdated={onAgentUpdated} />
         <Composer
           sessionId={sessionId}
-          busy={busy}
+          busy={busy && !mainQuestion}
           workersRunning={workerRunning}
           onSend={send}
           onStop={stop}
@@ -235,7 +261,9 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
           restore={restore}
           disabledReason={disabledReason}
           note={
-            workerRunning ? (
+            mainQuestion ? (
+              <p>The main agent asked you a question: your message answers it.</p>
+            ) : workerRunning ? (
               <p>Sending pauses running workers until the main agent's reply ends. Held workers stay held.</p>
             ) : null
           }

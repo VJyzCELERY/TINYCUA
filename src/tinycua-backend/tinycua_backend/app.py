@@ -26,6 +26,7 @@ from tinycua.runtime import export, retention
 from tinycua.runtime.agents import AgentFactory, default_agent_factory
 from tinycua.runtime.app import Runtime
 from tinycua.runtime.changes import ChangeError
+from tinycua.runtime.questions import AnswerError
 from tinycua.runtime.rewind import RewindError
 from tinycua.runtime.sessions import SessionError
 from tinycua.runtime.work import WorkStore
@@ -38,6 +39,7 @@ from tinycua_backend.attachments import (
 )
 from tinycua_backend.models import (
     DEFAULT_SETTINGS,
+    AnswerIn,
     ControlIn,
     DecideIn,
     FolderCreate,
@@ -561,7 +563,10 @@ async def send_message(
     rt = _rt(request)
     await _sendable(rt, session_id)
     await rt.sessions.touch(session_id)
-    reply = await rt.conductor.send(session_id, body.text)
+    try:
+        reply = await rt.conductor.send(session_id, body.text)
+    except AnswerError as exc:  # the text does not fit main's pending question
+        raise ApiError(422, "invalid_input", str(exc)) from None
     main_id = await rt.conductor.main_id(session_id)
     if not wait:
         return {"reply": reply, "main_id": main_id}
@@ -790,6 +795,30 @@ async def decide_approval(
     if not await rt.approvals.decide(approval_id, approve=body.approve):
         raise ApiError(409, "conflict", "approval already decided")
     return _approval(await rt.approvals.get(approval_id))
+
+
+@sessions.get("/{session_id}/questions")
+async def list_questions(session_id: str, request: Request) -> list[dict[str, Any]]:
+    """List the session's pending ``ask_user`` calls, oldest first."""
+    rt = _rt(request)
+    await _session(rt, session_id)
+    return rt.questions.list(session_id)
+
+
+@agents.post("/questions/{call_id}/answer")
+async def answer_question(
+    call_id: str, body: AnswerIn, request: Request
+) -> dict[str, Any]:
+    """Answer a pending ``ask_user`` call; the asking agent gets the answer."""
+    rt = _rt(request)
+    answers = [a.model_dump() for a in body.answers]
+    try:
+        answered = await rt.questions.answer(call_id, answers)
+    except AnswerError as exc:
+        raise ApiError(422, "invalid_input", str(exc)) from None
+    if not answered:
+        raise _not_found("question")
+    return {"call_id": call_id, "status": "answered", "answers": answers}
 
 
 # --- event stream -----------------------------------------------------------

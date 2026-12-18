@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt
 from tinycua.runtime.agents import DEFAULT_MAX_ITERATIONS
+from tinycua.runtime.questions import MAX_QUESTIONS, MAX_TEXT
 from tinycua.runtime.worker import DEFAULT_MAX_FIX_ROUNDS
 
 DEFAULT_SETTINGS = {
@@ -105,3 +106,20 @@ class DecideIn(BaseModel):
     """A decision on a pending approval."""
 
     approve: StrictBool
+
+
+class AnswerItem(BaseModel):
+    """The answer to one question: chosen option indexes and/or free text."""
+
+    model_config = {"extra": "forbid"}
+
+    choices: list[StrictInt] | None = None
+    text: str | None = Field(default=None, max_length=MAX_TEXT)
+
+
+class AnswerIn(BaseModel):
+    """Answers to a pending ``ask_user`` call, one per question, in order."""
+
+    model_config = {"extra": "forbid"}
+
+    answers: list[AnswerItem] = Field(min_length=1, max_length=MAX_QUESTIONS)

@@ -12,6 +12,7 @@ from tinycua.cua.tools import ACT_TOOLS, VIEW_TOOLS
 from tinycua.roles import ROLES, RoleContext, RoleError, build_spec
 from tinycua.runtime.approvals import Approvals
 from tinycua.runtime.changes import ChangeLog
+from tinycua.runtime.questions import Questions
 from tinycua.runtime.sessions import Sessions
 from tinycua.tools.python import PYTHON_HINT
 
@@ -312,3 +313,38 @@ def test_soft_turn_budget_per_role(make_ctx, role, budget, asks):
     spec = build_spec(make_ctx(), role, f"{role}-1")
     assert spec.turn_budget == budget
     assert asks in spec.budget_note
+
+
+PLANNING_ROLES = {"main", "information_digester", "task_analyzer", "task_assessor"}
+
+
+@pytest.mark.parametrize("role", sorted(ROLES))
+def test_only_planning_roles_get_ask_user(make_ctx, runtime_questions, role):
+    """Condition: build each role with a Questions service in the context.
+    Expected: ask_user only for main, Digester, Analyzer and Assessor."""
+    spec = build_spec(make_ctx(questions=runtime_questions), role, f"{role}-1")
+    assert ("ask_user" in _names(spec)) is (role in PLANNING_ROLES)
+
+
+async def test_before_tool_answers_ask_user_and_defers_other_tools(
+    make_ctx, runtime_questions
+):
+    """Condition: a spec built with Questions; an invalid ask_user call and a
+    bash call reach its before_tool.
+    Expected: ask_user is handled by Questions (an error result here); bash
+    falls through to the approval guard (None)."""
+    approvals = RecordingApprovals()
+    ctx = make_ctx(questions=runtime_questions, approvals=approvals)
+    spec = build_spec(ctx, "task_analyzer", "task_analyzer-1")
+    rc = RunContext(run_id="r", agent_id="task_analyzer-1", agent=None)
+    ask = {"id": "c1", "name": "ask_user", "arguments": {"questions": []}}
+    assert str(await spec.before_tool(rc, ask)).startswith("error:")
+    bash = {"id": "c2", "name": "bash", "arguments": {"command": "ls"}}
+    assert await spec.before_tool(rc, bash) is None
+    assert approvals.calls == [(ctx.session["id"], True)]
+
+
+@pytest.fixture
+def runtime_questions():
+    """A Questions service; these tests never reach its host."""
+    return Questions(host=None)

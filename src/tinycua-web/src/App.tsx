@@ -21,7 +21,7 @@ import { useWork } from './hooks/useWork'
 import { FirstRun } from './pages/FirstRun'
 import { SECTIONS, SettingsOverlay, SettingsPage, type SettingsSection } from './pages/SettingsPage'
 import { loadPanel, panelReducer, savePanel } from './state/panelTabs'
-import { isActive, statusCounts, type StatusGroup } from './state/session'
+import { isActive, openQuestions, statusCounts, type StatusGroup } from './state/session'
 import { useSessionState } from './state/useSessionState'
 import { resumeTarget } from './state/workers'
 import { useTheme, type Theme } from './theme'
@@ -135,7 +135,7 @@ interface HeaderExtra {
   pending: number
 }
 
-const AWAY_TYPES = new Set(['worker.finished', 'approval.requested'])
+const AWAY_TYPES = new Set(['worker.finished', 'approval.requested', 'question.asked'])
 
 function Workspace({ session, profile, model, onOpenSettings, header, onCommands, onPending, shortcut }: WorkspaceProps) {
   // On a narrow screen the panel is a full-screen sheet, so the chat shows first.
@@ -179,6 +179,7 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
     [state.approvals],
   )
   useEffect(() => onPending(pendingIds.size), [pendingIds.size, onPending])
+  const openCallIds = useMemo(() => new Set(openQuestions(state).map((q) => q.call_id)), [state])
   const mainBusy = isActive(state.mainId ? state.agents[state.mainId]?.status : undefined)
 
   const resumeAll = useCallback(() => {
@@ -262,7 +263,7 @@ function Workspace({ session, profile, model, onOpenSettings, header, onCommands
               approvalsOpen={approvalsOpen}
               onCloseApprovals={() => setApprovalsOpen(false)}
               disabledReason={disabledReason}
-              banner={<AwaySummary sessionId={session.id} events={awayEvents} lastSeq={state.lastSeq} lastAt={state.lastAt} pendingIds={pendingIds} />}
+              banner={<AwaySummary sessionId={session.id} events={awayEvents} lastSeq={state.lastSeq} lastAt={state.lastAt} pendingIds={pendingIds} openCallIds={openCallIds} />}
             />
           </main>
           {panelOpen && <PanelResizer width={width} onWidth={setWidth} onDrag={setResizing} />}

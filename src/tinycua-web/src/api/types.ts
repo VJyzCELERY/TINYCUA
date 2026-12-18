@@ -168,6 +168,33 @@ export interface Approval {
   created_at: string | number
 }
 
+export interface QuestionOption {
+  label: string
+  description?: string
+}
+
+/** One question of an `ask_user` call. */
+export interface AskedQuestion {
+  question: string
+  /** Several options may be chosen together. */
+  multi_select: boolean
+  options: QuestionOption[]
+}
+
+/** A pending `ask_user` tool call (`GET /api/sessions/{id}/questions`). */
+export interface PendingQuestion {
+  call_id: string
+  agent_run_id: string
+  questions: AskedQuestion[]
+  created_at: number
+}
+
+/** The answer to one question: chosen option indexes and/or free text. */
+export interface QuestionAnswer {
+  choices: number[] | null
+  text: string | null
+}
+
 export interface SendResult {
   reply: string | null
   main_id: string
