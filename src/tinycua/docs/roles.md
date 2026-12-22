@@ -44,7 +44,7 @@ passes a Task Executor's message on, the runtime appends the files changed:
 | `read_output` | `read_output` (pages through clipped `bash` output) |
 | `process` | `process_start` (detached command, optional `wait_port`), `process_output`, `process_stop`, `process_list`; at most 4 running per agent, all stopped when the agent's run ends |
 | `screen` | `screen_capture`, `screen_windows`, `screen_launch`, `screen_click`, `screen_type`, `screen_key`, `screen_scroll`, `screen_close` (each agent has its own screen) |
-| `ask_user` | `ask_user(questions)`: 1 to 4 questions, each with 2 to 4 options and an optional `multi_select`; the user's answer is the tool result. Planning roles only |
+| `ask_user` | `ask_user(questions)`: 1 to 4 questions, each with 2 to 4 options and an optional `multi_select`; the user's answer, chat reply or refusal to answer is the tool result. Planning roles only |
 
 ## Role table
 

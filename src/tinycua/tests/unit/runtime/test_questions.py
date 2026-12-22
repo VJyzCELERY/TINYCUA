@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from tinycua.runtime.agents import AgentSpec
-from tinycua.runtime.questions import Questions, ask_user_tool
+from tinycua.runtime.questions import AnswerError, Questions, ask_user_tool
 
 COLOR = {
     "question": "Which color?",
@@ -87,11 +87,15 @@ def questions(runtime):
             "Q1: Which color?\nA: green",
         ),
         (
-            [{"choices": [0], "text": "dark red"}],
+            [{"choices": [0], "notes": {0: " dark red "}}],
             "Q1: Which color?\nA: Red (note: dark red)",
         ),
+        (
+            [{"choices": [0], "notes": {0: "  "}}],
+            "Q1: Which color?\nA: Red",
+        ),
     ],
-    ids=["option", "text", "option-and-note"],
+    ids=["option", "own-answer", "option-with-note", "blank-note"],
 )
 async def test_answer_becomes_tool_result_of_asking_call(
     runtime, script, questions, answers, expected
@@ -122,15 +126,20 @@ async def test_answer_becomes_tool_result_of_asking_call(
 
 async def test_multi_select_answer_names_every_chosen_label(runtime, script, questions):
     """Condition: two questions, the second multi-select with two choices.
-    Expected: labels in option order, one block per question."""
+    Expected: labels in option order, each with its own note, then the user's
+    own answer; one block per question."""
     host, sid = runtime["host"], runtime["session"]["id"]
     aid = await _start(runtime, script, questions, _ask("c1", COLOR, PARTS))
     await _pending(questions, sid)
-    answers = [{"choices": [0]}, {"choices": [2, 0], "text": "no web"}]
+    answers = [
+        {"choices": [0]},
+        {"choices": [2, 0], "notes": {2: "short"}, "text": "CLI"},
+    ]
     assert await questions.answer("c1", answers) is True
     assert await host.wait(aid) == "done"
     assert await _result(host, aid) == (
-        "Q1: Which color?\nA: Red\n\nQ2: Which parts?\nA: API, Docs (note: no web)"
+        "Q1: Which color?\nA: Red\n\n"
+        "Q2: Which parts?\nA: API, Docs (note: short), own answer: CLI"
     )
 
 
@@ -226,6 +235,11 @@ async def test_questions_sent_as_json_string_are_accepted(runtime, script, quest
         [{"choices": [True]}],
         [{"choices": "0"}],
         [{"text": "x" * 4001}],
+        [{"choices": [0], "text": "green"}],
+        [{"choices": [0], "notes": {1: "not chosen"}}],
+        [{"choices": [0], "notes": {0: "x" * 4001}}],
+        [{"choices": [0], "notes": {0: 5}}],
+        [{"choices": [0], "notes": ["note"]}],
         ["Red"],
         "Red",
     ],
@@ -241,6 +255,11 @@ async def test_questions_sent_as_json_string_are_accepted(runtime, script, quest
         "bool-index",
         "choices-not-list",
         "long-text",
+        "option-and-own-answer-on-single-select",
+        "note-on-unchosen-option",
+        "long-note",
+        "note-not-text",
+        "notes-not-object",
         "answer-not-object",
         "answers-not-list",
     ],
@@ -284,18 +303,50 @@ async def test_answer_unknown_or_settled_call_returns_false(runtime, script, que
     await runtime["host"].wait(aid)
 
 
-async def test_answer_text_uses_text_for_every_question(runtime, script, questions):
-    """Condition: a chat-style text answer to a two-question call.
-    Expected: the text is the answer to both questions."""
+async def test_answer_text_is_one_reply_to_the_whole_call(runtime, script, questions):
+    """Condition: a chat reply to a two-question call.
+    Expected: the reply is the call's result once, marked as a chat answer."""
     host, sid = runtime["host"], runtime["session"]["id"]
     aid = await _start(runtime, script, questions, _ask("c1", COLOR, PARTS))
     await _pending(questions, sid)
     assert await questions.answer_text("c1", "whatever you think") is True
     await host.wait(aid)
     assert await _result(host, aid) == (
-        "Q1: Which color?\nA: whatever you think\n\n"
-        "Q2: Which parts?\nA: whatever you think"
+        "The user answered in chat instead of choosing options:\nwhatever you think"
     )
+    [answered] = await _events(runtime, "question.answered")
+    assert '"answered"' in answered
+
+
+@pytest.mark.parametrize("text", ["  ", "x" * 4001], ids=["blank", "too-long"])
+async def test_invalid_chat_reply_keeps_call_pending(runtime, script, questions, text):
+    """Condition: a blank or over-long chat reply.
+    Expected: AnswerError; the call stays pending."""
+    sid = runtime["session"]["id"]
+    aid = await _start(runtime, script, questions, _ask("c1", COLOR))
+    await _pending(questions, sid)
+    with pytest.raises(AnswerError):
+        await questions.answer_text("c1", text)
+    assert questions.pending_for(aid) == "c1"
+    await questions.decline("c1")
+    await runtime["host"].wait(aid)
+
+
+async def test_decline_tells_the_agent_and_lets_it_go_on(runtime, script, questions):
+    """Condition: the user skips the questions.
+    Expected: the result says the user declined, the run finishes normally,
+    and the event says declined; declining again is refused."""
+    host, sid = runtime["host"], runtime["session"]["id"]
+    aid = await _start(runtime, script, questions, _ask("c1", COLOR, PARTS))
+    await _pending(questions, sid)
+    assert await questions.decline("c1") is True
+    assert await host.wait(aid) == "done"
+    assert (await host.get(aid))["status"] == "done"
+    assert "declined to answer" in await _result(host, aid)
+    assert questions.list(sid) == []
+    [answered] = await _events(runtime, "question.answered")
+    assert '"declined"' in answered
+    assert await questions.decline("c1") is False
 
 
 async def test_concurrent_calls_resolve_only_their_own_agent(
