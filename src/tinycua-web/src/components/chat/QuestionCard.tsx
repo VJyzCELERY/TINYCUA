@@ -57,7 +57,7 @@ function QuestionField({ id, q, draft, onChange }: FieldProps) {
     const noteOpen = checked && draft.notes[n] !== undefined
     return (
       <div key={optionId}>
-        <div className="flex items-start gap-3">
+        <div className="flex items-start gap-x-3 @max-xs:flex-wrap">
           <label htmlFor={optionId} className="flex items-start gap-2">
             <input
               id={optionId}
@@ -80,7 +80,7 @@ function QuestionField({ id, q, draft, onChange }: FieldProps) {
           {!noteOpen && (
             <button
               type="button"
-              className="shrink-0 text-xs leading-5 text-action underline"
+              className="shrink-0 text-xs leading-5 text-action underline @max-xs:ml-5"
               aria-label={`Add note for ${option.label}`}
               onClick={() =>
                 onChange((d) => ({ ...pick(d, q, n, true), notes: { ...d.notes, [n]: d.notes[n] ?? '' } }))
@@ -174,7 +174,7 @@ export function QuestionCard({ question, agentLabel, onAnswered }: Props) {
       className="card my-3 scroll-mt-4 border-2 border-action p-4 text-sm focus:outline-2 focus:outline-offset-2 focus:outline-action"
     >
       <p className="mb-2 font-semibold">Needs you · {agentLabel} asks</p>
-      <form onSubmit={submit} className="space-y-4">
+      <form onSubmit={submit} className="@container space-y-4">
         {chatting ? (
           <>
             <ul className="space-y-1 font-medium">
