@@ -189,11 +189,15 @@ export interface PendingQuestion {
   created_at: number
 }
 
-/** The answer to one question: chosen option indexes and/or free text. */
+/** The answer to one question: chosen option indexes, a note per chosen option, and the user's own answer. */
 export interface QuestionAnswer {
-  choices: number[] | null
+  choices: number[]
+  notes: Record<number, string>
   text: string | null
 }
+
+/** How an `ask_user` call ends: per-question answers, one free reply, or a refusal to answer. */
+export type QuestionOutcome = { answers: QuestionAnswer[] } | { reply: string } | { declined: true }
 
 export interface SendResult {
   reply: string | null

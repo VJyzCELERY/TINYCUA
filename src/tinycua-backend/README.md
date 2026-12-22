@@ -218,7 +218,7 @@ delegation chain the agent belongs to (`null` otherwise). Build the tree from `p
 | `GET /api/sessions/{id}/approvals?status=pending\|approved\|denied` | | `[{"id", "agent_run_id", "tool_name", "args", "status", "created_at"}]`, oldest first |
 | `POST /api/approvals/{id}/decide` | `{"approve": bool}` | The approval; `409` if already decided |
 | `GET /api/sessions/{id}/questions` | | Pending `ask_user` calls: `[{"call_id", "agent_run_id", "questions": [{"question", "multi_select", "options": [{"label", "description"?}]}], "created_at"}]`, oldest first |
-| `POST /api/questions/{call_id}/answer` | `{"answers": [{"choices": [int] \| null, "text": str \| null}]}`, one per question | `{"call_id", "status": "answered", "answers"}`; `404` if the call is not pending (unknown, answered or cancelled); `422` if the answers do not fit the questions |
+| `POST /api/questions/{call_id}/answer` | Exactly one of: `{"answers": [{"choices": [int], "notes": {"<option index>": str}, "text": str \| null}]}`, one per question (`notes` only on chosen options; `text` is the user's own answer, instead of an option when single-select); `{"reply": str}`, one chat reply to the whole call; `{"declined": true}` | `{"call_id", "status": "answered" \| "declined"}` plus the body sent; `404` if the call is not pending (unknown, answered or cancelled); `422` if the answers do not fit the questions |
 
 ### Screen
 

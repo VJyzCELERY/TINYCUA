@@ -2,9 +2,10 @@
 
 **Status**: Complete
 **Created**: 2026-12-17
-**Last Updated**: 2026-12-18
+**Last Updated**: 2026-12-22
 **Subproject(s) Affected**: `src/tinycua`, `src/tinycua-backend`, `src/tinycua-web`
 **Primary Issue**: [VJyzCELERY/TINYCUA#217](https://github.com/VJyzCELERY/TINYCUA/issues/217)
+**Follow-up Issue**: [VJyzCELERY/TINYCUA#221](https://github.com/VJyzCELERY/TINYCUA/issues/221) (per-option notes, skip, and answer in chat)
 
 ## Problem Statement
 
@@ -32,19 +33,22 @@
 
 ### Primary Scenario
 
-The user asks for a change that can be done in two reasonable ways. During planning, the Task Analyzer calls `ask_user` with one question and three options. The session shows a "needs you" mark, and a question card appears with the three options and a free-text field. The user picks an option, adds a note, and submits. The Task Analyzer receives the answer as its tool result and finishes the plan. Main gets no turn, and the Information Digester sees only the finished plan.
+The user asks for a change that can be done in two reasonable ways. During planning, the Task Analyzer calls `ask_user` with one question and three options. The session shows a "needs you" mark, and a question card appears with the three options and a field for the user's own answer. The user picks an option, adds a note to it, and submits. The Task Analyzer receives the answer as its tool result and finishes the plan. Main gets no turn, and the Information Digester sees only the finished plan.
 
 ### Acceptance Scenarios
 
 1. **Given** a running Information Digester, Task Analyzer, Task Assessor, or main agent, **When** it calls `ask_user` with valid questions, **Then** the agent's status becomes `pending`, the session lists one pending `ask_user` call for it, and the agent is shown as needing the user.
-2. **Given** a pending `ask_user` call, **When** the user answers every question (options, free text, or both), **Then** the asking agent receives all answers as that call's result, the call is no longer pending, and the agent's status returns to `running`.
+2. **Given** a pending `ask_user` call, **When** the user answers every question (options, their own answer, or on a multi-select question both), **Then** the asking agent receives all answers as that call's result, the call is no longer pending, and the agent's status returns to `running`.
 3. **Given** a subagent's pending question, **When** it is answered, **Then** main gets no turn, and neither main's transcript nor any other agent's transcript contains the answer.
-4. **Given** main is waiting on its own question, **When** the user sends a normal chat message, **Then** that message becomes the free-text answer to every question in the call, the card closes, and no new main turn starts for that message.
+4. **Given** main is waiting on its own question, **When** the user sends a normal chat message, **Then** that message becomes one chat reply to the whole call, the card closes, and no new main turn starts for that message.
 5. **Given** a Task Analyzer or Task Assessor running in a replan chain started by `execute_task`, **When** it calls `ask_user`, **Then** the question is asked as in a `draft_tasks` chain.
 6. **Given** a session in `yolo` mode, **When** a planning agent calls `ask_user`, **Then** the question is asked as in `ask` mode.
 7. **Given** a Task Executor, Result Reviewer, or Fact Finder, **When** its tools are listed, **Then** `ask_user` is not among them.
 8. **Given** a pending `ask_user` call with a multi-select question, **When** the user chooses two of its options and submits, **Then** the asking agent's result names both chosen option labels for that question.
 9. **Given** an agent that is `pending` because it has not started yet, **When** the session is shown, **Then** it is shown as not started, not as needing the user.
+10. **Given** a pending `ask_user` call, **When** the user adds a note to an option, **Then** that option is chosen and the asking agent's result shows the note next to that option's label only.
+11. **Given** a pending `ask_user` call, **When** the user skips it, **Then** the asking agent's result says the user declined to answer, the agent goes on without being stopped, and the card closes.
+12. **Given** a subagent's pending `ask_user` call, **When** the user chooses to answer in chat and sends a reply in the card's chat box, **Then** that reply is the result of the subagent's call and main gets no turn.
 
 ### Edge Cases
 
@@ -55,6 +59,7 @@ The user asks for a change that can be done in two reasonable ways. During plann
   - a blank or duplicate option label;
   - a field over its length limit.
 - An answer that leaves a question with neither a chosen option nor non-blank text is rejected, and the `ask_user` call stays pending.
+- A note on an option that is not chosen, an option together with an own answer on a single-select question, or a blank or over-long chat reply is rejected, and the `ask_user` call stays pending.
 - An option index out of range, a repeated option index, more than one option for a single-select question, or a wrong number of answers is rejected, and the `ask_user` call stays pending.
 - Answering a `ask_user` call that is unknown, already answered, or cancelled is rejected as not found.
 - Cancelling the asking agent or its worker cancels its pending questions, and the card closes.
@@ -70,18 +75,21 @@ The user asks for a change that can be done in two reasonable ways. During plann
 - **FR-001**: The main agent, Information Digester, Task Analyzer, and Task Assessor have an `ask_user` tool in every session mode and in every chain they run in, including replan chains. No other role has it.
 - **FR-002**: One `ask_user` call carries 1 to 4 questions. Each question has non-blank text, 2 to 4 options, and says whether several options may be chosen (multi-select) or only one (single-select, the default). Each option has a non-blank, unique label and an optional description. Length limits apply to each text field.
 - **FR-003**: A valid call stays pending as a tool call waiting for its result, identified by its own tool call id, for as long as the agent waits. It is announced to clients and puts the agent in the existing `pending` status until it is answered or cancelled. No new agent status is added. No separate question record or table exists: the call's arguments are the questions and its result is the answer, both kept in the asking agent's transcript, and the announcements are kept in the session's event log.
-- **FR-003a**: A pending call counts as answered only when the user sends an answer: the card's submit, or for main a chat message. Selecting options or typing without sending changes nothing. There is no timeout and no automatic answer.
-- **FR-004**: An answer gives, for each question, chosen options, free text, or both. A single-select question takes at most one chosen option; a multi-select question takes one or more distinct options. Each question must have at least one chosen option or non-blank text.
-- **FR-005**: The asking agent receives the answer as the result of its own `ask_user` call. The result is text that names each question with its chosen option labels and/or free text. The answer reaches no other agent and starts no main turn.
+- **FR-003a**: A pending call counts as answered only when the user sends an answer, sends a chat reply, or skips: from the card, or for main also with a chat message. Selecting options or typing without sending changes nothing. There is no timeout and no automatic answer.
+- **FR-004**: An answer gives, for each question, chosen options or the user's own answer. A single-select question takes exactly one of them: one option or the own answer. A multi-select question takes one or more distinct options, the own answer, or both. Each chosen option may carry its own note; there is no note for a question as a whole.
+- **FR-004a**: The user can skip a call instead of answering. The result tells the asking agent that the user declined to answer and that it should go on with its best judgment and not ask again. Skipping covers every question of the call and does not stop the agent.
+- **FR-004b**: The user can answer a call in chat instead of choosing options: one free reply, written in a chat box on the card, that is the result of the whole call. It goes to the agent that asked, whichever agent that is, and not through main.
+- **FR-005**: The asking agent receives the answer as the result of its own `ask_user` call. The result is text that names each question with its chosen option labels, the note on each, and the own answer; or the chat reply; or that the user declined. The answer reaches no other agent and starts no main turn.
 - **FR-006**: An invalid call returns an `error:` result and registers nothing.
-- **FR-007**: A user chat message sent while main has a pending `ask_user` call answers that call with the message as free text for every question. It does not start a new main turn.
+- **FR-007**: A user chat message sent while main has a pending `ask_user` call answers that call with the message as its chat reply. It does not start a new main turn.
 - **FR-008**: Cancelling the asking agent ends its pending call as cancelled and announces it. This covers a direct cancel, a worker cancel, and a rewind. The agent's call ends with the run, as a cancelled tool approval does.
 - **FR-009**: When the runtime opens, agents left waiting on a question are marked interrupted, like other agents left active. No `ask_user` call is pending after a restart.
-- **FR-010**: The backend API lists a session's pending `ask_user` calls. It accepts an answer to one pending `ask_user` call. It reports a `ask_user` call that is not pending (unknown, answered, or cancelled) and invalid input with distinct errors.
+- **FR-010**: The backend API lists a session's pending `ask_user` calls. It accepts an answer, a chat reply, or a refusal to answer for one pending `ask_user` call. It reports a `ask_user` call that is not pending (unknown, answered, or cancelled) and invalid input with distinct errors.
 - **FR-011**: The web UI shows each pending `ask_user` call as a card with:
   - each question with its options, chosen as one option for a single-select question and as any number of options for a multi-select question;
-  - one free-text field per question;
-  - one submit action.
+  - an "add note" action on each option, which chooses the option and opens its note field;
+  - the user's own answer as one more choice of each question, with the same one-choice or many-choice control as the options and a text field;
+  - three actions: send the answer, answer in chat, and skip.
 
   The card is fully operable by keyboard. An agent with a pending `ask_user` call gets the same "needs you" status mark, attention notification, and away-summary entry as an agent waiting for approval. A `pending` agent without a pending `ask_user` call is still shown as not started.
 - **FR-012**: The four planning roles' prompts tell them to use `ask_user` for real ambiguities instead of guessing or ending with `NEEDS_INPUT`, and to mark a question multi-select when several options may apply together.
@@ -89,9 +97,9 @@ The user asks for a change that can be done in two reasonable ways. During plann
 
 ### Key Entities
 
-- **Pending question**: one `ask_user` tool call whose result has not been sent yet, identified by its tool call id. It belongs to one session and one asking agent and holds 1 to 4 questions. It ends as answered (its result is the answers) or cancelled. It is not a separate stored record.
+- **Pending question**: one `ask_user` tool call whose result has not been sent yet, identified by its tool call id. It belongs to one session and one asking agent and holds 1 to 4 questions. It ends as answered (its result is the answers or the chat reply), declined, or cancelled. It is not a separate stored record.
 - **Question**: text, 2 to 4 options, and whether it is single-select or multi-select. Each option has a label and an optional description.
-- **Answer**: per question, zero or more chosen options (at most one for a single-select question) and optional free text; at least one chosen option or non-blank text is present.
+- **Answer**: per question, chosen options, each with an optional note, and/or the user's own answer; exactly one of an option or the own answer for a single-select question. A whole call can instead end with one chat reply or as declined.
 - **Waiting agent**: an agent with a pending `ask_user` call. Its status is the existing `pending`, which is not an end state; whether it needs the user is decided by its pending `ask_user` call, not by its status alone.
 
 ## Success Criteria
@@ -100,6 +108,9 @@ The user asks for a change that can be done in two reasonable ways. During plann
 - [ ] An answered `ask_user` call reaches only the agent that asked, as its call's result, with no main turn.
 - [ ] A chat message answers main's own pending `ask_user` call without a new main turn.
 - [ ] Multi-select questions accept several distinct options, and single-select questions reject more than one.
+- [ ] Every option can carry its own note, and the agent sees which option each note belongs to.
+- [ ] Skipping tells the agent that the user declined, and the agent goes on.
+- [ ] A chat reply from the card reaches the agent that asked.
 - [ ] Cancel, rewind, and restart leave no `ask_user` call pending.
 - [ ] The API rejects answers to `ask_user` calls that are not pending, and invalid answers, with distinct errors.
 - [ ] The web card can be answered by keyboard, an agent with a pending `ask_user` call is marked as needing the user, and a not-yet-started `pending` agent is not.
@@ -112,8 +123,9 @@ The user asks for a change that can be done in two reasonable ways. During plann
 
 - Role tool lists: `ask_user` is present for the four planning roles and absent for the others.
 - `ask_user` argument validation for each invalid shape, with nothing registered.
-- Pending, answer, and result cycle: the status changes to `pending` and back to `running`, the published answer, and the exact result text for one option only, several options on a multi-select question, text only, and options with text.
-- Answer validation: per-question emptiness, option range, repeated options, more than one option on a single-select question, and answer count. A rejected answer leaves the call pending.
+- Pending, answer, and result cycle: the status changes to `pending` and back to `running`, the published answer, and the exact result text for one option only, several options on a multi-select question, options with notes, and own answer only.
+- Decline and chat reply: the result text, the published status, and that the run goes on.
+- Answer validation: per-question emptiness, option range, repeated options, more than one option on a single-select question, an option with an own answer on a single-select question, notes on unchosen options, and answer count. A rejected answer leaves the call pending.
 - Concurrent pending `ask_user` calls from two agents resolve independently.
 - Cancelling the asking run cancels its call and removes it from the pending list; `recover` marks an agent left `pending` on a question as interrupted.
 - Conductor: a chat message answers main's pending call and starts no turn.
@@ -122,9 +134,9 @@ The user asks for a change that can be done in two reasonable ways. During plann
 ### Integration Tests
 
 - Answered only on send: drafts change nothing, and the call stays pending until a valid submit.
-- Backend API: list pending, answer success with single and multiple choices, 404 for a `ask_user` call that is not pending, and 422 invalid.
+- Backend API: list pending, answer success with single and multiple choices and notes, chat reply, decline, 404 for a `ask_user` call that is not pending, and 422 invalid.
 - Web state: the `question.asked` and `question.answered` events update the pending list; a `pending` agent with a pending call is grouped as needing the user, and one without is not.
-- Web component: the card renders single-select questions as one-choice groups and multi-select questions as many-choice groups, the free-text fields, and keyboard submission; submit is blocked until every question has an answer.
+- Web component: the card renders single-select questions as one-choice groups and multi-select questions as many-choice groups, a note per option, the own answer, skip, the chat reply, and keyboard submission; submit is blocked until every question has an answer.
 
 ### Manual Tests
 

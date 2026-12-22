@@ -3,7 +3,7 @@ import type {
   AgentSummary,
   Approval,
   PendingQuestion,
-  QuestionAnswer,
+  QuestionOutcome,
   Attachment,
   FrameEntry,
   ProfileTestResult,
@@ -127,8 +127,8 @@ export const api = {
   decideApproval: (id: string, approve: boolean) =>
     request<Approval>('POST', `/api/approvals/${enc(id)}/decide`, { approve }),
   pendingQuestions: (id: string) => request<PendingQuestion[]>('GET', `${session(id)}/questions`),
-  answerQuestion: (callId: string, answers: QuestionAnswer[]) =>
-    request<{ call_id: string; status: string }>('POST', `/api/questions/${enc(callId)}/answer`, { answers }),
+  answerQuestion: (callId: string, outcome: QuestionOutcome) =>
+    request<{ call_id: string; status: string }>('POST', `/api/questions/${enc(callId)}/answer`, outcome),
   deleteSession: (id: string) => request<void>('DELETE', session(id)),
 
   /** Backend addition (BE-FR-004); `isMissingRoute` on an older server. */

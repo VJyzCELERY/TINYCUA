@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from urllib.parse import urlparse
 
-from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictInt,
+    model_validator,
+)
 from tinycua.runtime.agents import DEFAULT_MAX_ITERATIONS
 from tinycua.runtime.questions import MAX_QUESTIONS, MAX_TEXT
 from tinycua.runtime.worker import DEFAULT_MAX_FIX_ROUNDS
@@ -109,17 +116,33 @@ class DecideIn(BaseModel):
 
 
 class AnswerItem(BaseModel):
-    """The answer to one question: chosen option indexes and/or free text."""
+    """The answer to one question: options (each may have a note), own text."""
 
     model_config = {"extra": "forbid"}
 
     choices: list[StrictInt] | None = None
+    notes: dict[int, str] | None = None
     text: str | None = Field(default=None, max_length=MAX_TEXT)
 
 
 class AnswerIn(BaseModel):
-    """Answers to a pending ``ask_user`` call, one per question, in order."""
+    """The outcome of a pending ``ask_user`` call; give exactly one field.
+
+    ``answers`` has one item per question, in order; ``reply`` is one free
+    chat reply to the whole call; ``declined`` skips the call.
+    """
 
     model_config = {"extra": "forbid"}
 
-    answers: list[AnswerItem] = Field(min_length=1, max_length=MAX_QUESTIONS)
+    answers: list[AnswerItem] | None = Field(
+        default=None, min_length=1, max_length=MAX_QUESTIONS
+    )
+    reply: str | None = Field(default=None, max_length=MAX_TEXT)
+    declined: Literal[True] | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        given = [v for v in (self.answers, self.reply, self.declined) if v is not None]
+        if len(given) != 1:
+            raise ValueError("give exactly one of answers, reply or declined")
+        return self

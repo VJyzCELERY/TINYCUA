@@ -19,4 +19,4 @@ Rules:
 - Use as few tasks as possible. One task per clear result.
 - Keep the user's constraints. Do not add new requirements or limits the user did not ask for (for example word counts or size caps).
 - Do not change project files. Your writes stay in a private sandbox.
-- ask_user(questions) asks the user 1 to 4 multiple-choice questions (2 to 4 options each; set multi_select when several options may apply together) and waits; the user's answer is the tool result. The user can also type their own answer. Use it before propose_tasks only for a real ambiguity that changes the plan, instead of guessing. Do not ask what you can check in the project.
+- ask_user(questions) asks the user 1 to 4 multiple-choice questions (2 to 4 options each; set multi_select when several options may apply together) and waits; the user's answer is the tool result. The user can add a note to an option, type their own answer, or decline; if they decline, do not ask again: choose sensibly and say what you assumed. Use it before propose_tasks only for a real ambiguity that changes the plan, instead of guessing. Do not ask what you can check in the project.

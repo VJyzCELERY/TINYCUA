@@ -1,7 +1,8 @@
 """Questions a planning agent asks the user with the ``ask_user`` tool.
 
 A question is not a separate record: it is an ``ask_user`` tool call whose
-result stays pending until the user answers. The ``before_tool`` guard
+result stays pending until the user answers, replies in their own words or
+declines. The ``before_tool`` guard
 (:meth:`Questions.intercept`) validates the call, keeps it in memory under its
 tool call id, announces ``question.asked``, sets the agent ``pending`` and
 waits. The answer becomes that call's tool result, so it reaches only the
@@ -12,7 +13,7 @@ interrupted.
 Example:
     >>> spec = AgentSpec("task_analyzer", prompt, [ask_user_tool(), ...],
     ...                  before_tool=guard)  # guard calls questions.intercept
-    >>> await questions.answer("call_1", [{"choices": [0], "text": "and tests"}])
+    >>> await questions.answer("call_1", [{"choices": [0], "notes": {0: "v2"}}])
 """
 
 from __future__ import annotations
@@ -64,8 +65,14 @@ _QUESTION_SCHEMA = {
 ASK_USER_DESCRIPTION = (
     "Ask the user 1 to 4 multiple-choice questions and wait for the answer."
     " Use it only for a real ambiguity that changes the plan. The user may pick"
-    " options and/or write their own text; the answer is this call's result."
+    " options (with a note on each), write their own answer, reply in chat, or"
+    " decline to answer; the outcome is this call's result."
 )
+DECLINED = (
+    "The user declined to answer. Do not ask this again: go on with your best"
+    " judgment and state the assumption you made."
+)
+CHAT_REPLY = "The user answered in chat instead of choosing options:"
 
 
 def ask_user_tool() -> Tool:
@@ -159,7 +166,11 @@ class Questions:
         return text
 
     async def answer(self, call_id: str, answers: Any) -> bool:
-        """Answer a pending call: one ``{choices?, text?}`` per question.
+        """Answer a pending call: one ``{choices?, notes?, text?}`` per question.
+
+        ``notes`` maps a chosen option's index to the user's note on it, and
+        ``text`` is the user's own answer. On a single-select question the own
+        answer takes the place of an option.
 
         Returns:
             ``False`` when the call is not pending (unknown, answered or
@@ -176,21 +187,50 @@ class Questions:
             clean = _answers(pending.questions, answers)
         except ValueError as exc:
             raise AnswerError(str(exc)) from None
+        result = _format(pending.questions, clean)
+        return await self._settle(call_id, "answered", result, answers=clean)
+
+    async def answer_text(self, call_id: str, text: str) -> bool:
+        """Answer a whole pending call with one chat reply.
+
+        Returns:
+            ``False`` when the call is not pending.
+
+        Raises:
+            AnswerError: The reply is blank or too long; the call stays pending.
+        """
+        if call_id not in self._pending:
+            return False
+        try:
+            reply = _text(text, "reply", MAX_TEXT)
+        except ValueError as exc:
+            raise AnswerError(str(exc)) from None
+        result = f"{CHAT_REPLY}\n{reply}"
+        return await self._settle(call_id, "answered", result, reply=reply)
+
+    async def decline(self, call_id: str) -> bool:
+        """Tell the asking agent that the user will not answer; it goes on.
+
+        Returns:
+            ``False`` when the call is not pending.
+        """
+        return await self._settle(call_id, "declined", DECLINED)
+
+    async def _settle(
+        self, call_id: str, status: str, result: str, **details: Any
+    ) -> bool:
+        """End a pending call with ``result`` and announce it."""
+        pending = self._pending.get(call_id)
+        if pending is None or pending.future.done():
+            return False
         self._pending.pop(call_id)
         await self._publish_for(
             pending,
             "question.answered",
-            {"call_id": call_id, "status": "answered", "answers": clean},
+            {"call_id": call_id, "status": status, **details},
         )
-        pending.future.set_result(_format(pending.questions, clean))
+        pending.future.set_result(result)
         return True
-
-    async def answer_text(self, call_id: str, text: str) -> bool:
-        """Answer every question of a pending call with the same free text."""
-        pending = self._pending.get(call_id)
-        if pending is None:
-            return False
-        return await self.answer(call_id, [{"text": text}] * len(pending.questions))
 
     def pending_for(self, agent_run_id: str) -> str | None:
         """Return the call id ``agent_run_id`` waits on, or ``None``."""
@@ -290,6 +330,27 @@ def _choices(question: dict[str, Any], raw: Any) -> list[int]:
     return sorted(raw)
 
 
+def _notes(choices: list[int], raw: Any) -> dict[int, str]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("notes must map option indexes to text")
+    if any(type(i) is not int or i not in choices for i in raw):
+        raise ValueError("a note needs its option to be chosen")
+    if any(not isinstance(note, str) for note in raw.values()):
+        raise ValueError("each note must be a string")
+    return {i: _text(raw[i], "note", MAX_TEXT) for i in sorted(raw) if raw[i].strip()}
+
+
+def _own_text(raw: Any) -> str | None:
+    if raw is not None and not isinstance(raw, str):
+        raise ValueError("text must be a string")
+    text = (raw or "").strip()
+    if len(text) > MAX_TEXT:
+        raise ValueError(f"text must be at most {MAX_TEXT} characters")
+    return text or None
+
+
 def _answers(questions: list[dict[str, Any]], answers: Any) -> list[dict[str, Any]]:
     if not isinstance(answers, list) or len(answers) != len(questions):
         raise ValueError(f"give exactly {len(questions)} answer(s), one per question")
@@ -298,23 +359,28 @@ def _answers(questions: list[dict[str, Any]], answers: Any) -> list[dict[str, An
         if not isinstance(raw, dict):
             raise ValueError("each answer must be an object")
         choices = _choices(question, raw.get("choices"))
-        text = raw.get("text")
-        if text is not None and not isinstance(text, str):
-            raise ValueError("text must be a string")
-        text = (text or "").strip()
-        if len(text) > MAX_TEXT:
-            raise ValueError(f"text must be at most {MAX_TEXT} characters")
+        text = _own_text(raw.get("text"))
         if not choices and not text:
             raise ValueError("every question needs a choice or text")
-        clean.append({"choices": choices, "text": text or None})
+        if choices and text and not question["multi_select"]:
+            raise ValueError(
+                "a single-select question takes an option or your own answer, not both"
+            )
+        notes = _notes(choices, raw.get("notes"))
+        clean.append({"choices": choices, "notes": notes, "text": text})
     return clean
 
 
 def _format(questions: list[dict[str, Any]], answers: list[dict[str, Any]]) -> str:
     blocks = []
     for n, (question, answer) in enumerate(zip(questions, answers, strict=True), 1):
-        labels = ", ".join(question["options"][i]["label"] for i in answer["choices"])
-        text = answer["text"]
-        reply = f"{labels} (note: {text})" if labels and text else labels or text
-        blocks.append(f"Q{n}: {question['question']}\nA: {reply}")
+        notes, text = answer["notes"], answer["text"]
+        parts = [
+            question["options"][i]["label"]
+            + (f" (note: {notes[i]})" if i in notes else "")
+            for i in answer["choices"]
+        ]
+        if text:
+            parts.append(f"own answer: {text}" if parts else text)
+        blocks.append(f"Q{n}: {question['question']}\nA: {', '.join(parts)}")
     return "\n\n".join(blocks)

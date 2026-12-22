@@ -2,9 +2,11 @@
 
 **Spec**: `./spec.md`
 **Status**: Complete
-**Last Updated**: 2026-12-18
+**Last Updated**: 2026-12-22
 
 Primary issue: [VJyzCELERY/TINYCUA#217](https://github.com/VJyzCELERY/TINYCUA/issues/217)
+
+Follow-up issue: [VJyzCELERY/TINYCUA#221](https://github.com/VJyzCELERY/TINYCUA/issues/221) (per-option notes, skip, and answer in chat)
 
 ## Overview
 
@@ -22,7 +24,7 @@ No new agent status is added. `pending` today only marks an agent between its ro
 
 The registry gains an `ask_user` tool kind, which only the four planning roles list. That one place makes every chain, including replans, get the tool automatically, and keeps it away from execution roles.
 
-Each question is single-select by default and can be marked `multi_select`, as in Claude Code's question tool. Every question also has a free-text field.
+Each question is single-select by default and can be marked `multi_select`, as in Claude Code's question tool. Each option can carry the user's note, and the user's own answer is one more choice of every question. A whole call can instead be declined, or answered with one chat reply from the card.
 
 The whole mechanism lives in `tinycua`. The SDK needs no change: it already passes each call with its id to `before_tool` and uses the return value as the result. The LLM provider sees nothing new. The streamed LLM call that produced `ask_user` has already finished, no stream stays open while the user thinks, and the answer arrives in the next LLM request as an ordinary tool result. The wait also holds no LLM gate slot, because `llm_slot` wraps only the LLM call and not tool execution, so other agents keep running.
 
@@ -46,13 +48,13 @@ agent (main / digester / analyzer / assessor)
             │  host.set_status(agent, "running")               │
             └─ return formatted answer text = tool result      │
                                                                │
-web QuestionCard ─► POST /api/questions/{call_id}/answer ─► Questions.answer(call_id, answers)
+web QuestionCard ─► POST /api/questions/{call_id}/answer ─► Questions.answer | answer_text | decline
                                                                │  validate → pop pending[call_id]
                                                                │  publish question.answered
                                                                └─ future.set_result(text)
 
 POST /api/sessions/{id}/messages ─► Conductor.send
-   └─ main has a pending ask_user call? ─► Questions.answer(call_id, text for every question); return
+   └─ main has a pending ask_user call? ─► Questions.answer_text(call_id, text); return
       (checked before the session lock, which main's waiting turn holds)
 
 web status of an agent
@@ -60,7 +62,7 @@ web status of an agent
       otherwise                                                           ─► existing mapping
 ```
 
-The call counts as answered only when the user sends: the card's submit, or for main a chat message. Choosing options or typing in the card is a local draft and changes nothing on the server. An incomplete submit is rejected and the call stays pending. There is no timeout and no automatic answer.
+The call counts as answered only when the user sends: an answer, a chat reply or a skip from the card, or for main a chat message. Choosing options or typing in the card is a local draft and changes nothing on the server. An incomplete submit is rejected and the call stays pending. There is no timeout and no automatic answer.
 
 The answer only resolves the future of the tool call that asked. Nothing is steered, queued, or relayed through a parent agent, so routing goes straight to the agent that asked.
 
@@ -76,7 +78,7 @@ Restarts need no special handling either. `AgentHost.recover` already marks `pen
 
 | Component | Change Type | Notes |
 |---|---|---|
-| `tinycua/runtime/questions.py` | New | `Questions`: an in-memory map of pending `ask_user` calls keyed by tool call id, with `intercept`, `answer`, `pending_for`, and `list`, plus the `ask_user` tool definition (schema only). |
+| `tinycua/runtime/questions.py` | New | `Questions`: an in-memory map of pending `ask_user` calls keyed by tool call id, with `intercept`, `answer`, `answer_text`, `decline`, `pending_for`, and `list`, plus the `ask_user` tool definition (schema only). |
 | `tinycua/roles/registry.py` | Modified | `ask_user` tool kind; added to the tool tuples of `main`, `information_digester`, `task_analyzer`, and `task_assessor`; `RoleContext.questions`; the `before_tool` built at line 234 tries `Questions.intercept` first, then the approval guard. |
 | `tinycua/runtime/app.py` | Modified | Builds `Questions` and passes it into role contexts. |
 | `tinycua/runtime/worker.py` | Modified | Passes `questions` into `RoleContext` (`contexts`). |
@@ -86,7 +88,7 @@ Restarts need no special handling either. `AgentHost.recover` already marks `pen
 | `tinycua-backend/tinycua_backend/app.py`, `models.py` | Modified | `GET /api/sessions/{id}/questions`, `POST /api/questions/{call_id}/answer`, and the `AnswerIn` model. |
 | `tinycua-backend/README.md` | Modified | API list. |
 | `tinycua-web/src/api/{types,client}.ts` | Modified | `PendingQuestion` type (with `multi_select` per question) and the client calls. `AgentStatus` is unchanged. |
-| `tinycua-web/src/components/chat/QuestionCard.tsx` | New | Card with a radio group for single-select questions, a checkbox group for multi-select questions, per-question free text, and submit. |
+| `tinycua-web/src/components/chat/QuestionCard.tsx` | New | Card with a radio group for single-select questions, a checkbox group for multi-select questions, a note per option, the own answer as a last option, a chat box for a free reply, and send, answer-in-chat and skip actions. |
 | `tinycua-web/src/components/chat/{ChatView,AgentConversation}.tsx` | Modified | Render pending cards for the shown agent or session. |
 | `tinycua-web/src/state/{session,workers,away}.ts`, `components/{StatusMark,statusGroups}.ts(x)`, `components/rail/SessionRail.tsx`, `hooks/notifications.ts` | Modified | A `pending` agent with a pending `ask_user` call is shown and grouped as "needs you"; pending questions count toward attention and the away summary. A `pending` agent without one keeps today's "Pending" mark. |
 | `tinycua/runtime/agents.py` | Unchanged | `recover` already covers `pending`. |
@@ -99,18 +101,20 @@ Restarts need no special handling either. `AgentHost.recover` already marks `pen
 | Pending `ask_user` call (in memory) | New, not persisted. Keyed by the tool call id the SDK already assigns. Holds `session_id`, `agent_run_id`, the validated `questions` (list of `{question, multi_select, options:[{label, description?}]}`), `created_at`, and the `Future` the guard awaits. Removed when answered or cancelled. | No schema change and no migration. A restart empties it, which matches the agents: they become `interrupted` and nothing waits any more. |
 | Question and answer | No new storage. The question is the `ask_user` tool call's arguments and the answer is its tool result, both in `messages`; `question.asked` and `question.answered` are persisted in `events`. | Existing tables, unchanged. |
 | `agent_runs.status` | No new value. A waiting agent uses the existing `pending`. | No migration. `pending` is already in `AgentHost.recover`'s list and not in `TERMINAL`. |
-| Events | New `question.asked {call_id, questions}` and `question.answered {call_id, status, answers?}` | Additive. Older clients ignore unknown event types. |
+| Events | New `question.asked {call_id, questions}` and `question.answered {call_id, status, answers?, reply?}`, where `status` is `answered`, `declined` or `cancelled` | Additive. Older clients ignore unknown event types. |
 
 ## API / Interface Contracts
 
 | Interface | Input | Output | Failure Behavior |
 |---|---|---|---|
-| Tool `ask_user` (schema) | `questions`: 1 to 4 items of `{question: str ≤ 500, multi_select: bool = false, options: 2 to 4 items of {label: str ≤ 80, description?: str ≤ 200}}`. Labels must be unique within a question. | Tool result text, one block per question: `Q<n>: <question>`, then `A: <labels>`, `A: <text>`, or `A: <labels> (note: <text>)`, where `<labels>` is the chosen labels in option order joined by `, `. | See `Questions.intercept`. |
+| Tool `ask_user` (schema) | `questions`: 1 to 4 items of `{question: str ≤ 500, multi_select: bool = false, options: 2 to 4 items of {label: str ≤ 80, description?: str ≤ 200}}`. Labels must be unique within a question. | Tool result text, one block per question: `Q<n>: <question>`, then `A: ` and the chosen labels in option order joined by `, `, each followed by ` (note: <note>)` if it has one. An own answer alone is `A: <text>`; after options it is added as `own answer: <text>`. A chat reply is `The user answered in chat instead of choosing options:` and the reply. A declined call says that the user declined and that the agent should go on with its best judgment and not ask again. | See `Questions.intercept`. |
 | `Questions.intercept(session_id, agent_id, call)` | The SDK `call` `{id, name, arguments}`. | `None` for any tool other than `ask_user`. For `ask_user`, the answer text once the user sends it. | Invalid arguments: returns `error: <reason>`, nothing pending, and the run continues. Cancelled run: pops the pending call, publishes `question.answered` with status `cancelled`, and re-raises `CancelledError`. A duplicate pending call id is rejected with an error result. |
-| `Questions.answer(call_id, answers)` | `answers`: one `{choices?, text?}` per question. `choices` is a list of distinct 0-based indexes, and `text` is ≤ 4000 characters after strip. | `True` when the call's result is set. | Not pending: `False`. Wrong count, out-of-range or repeated index, more than one index on a question that is not `multi_select`, or a question with neither choices nor text: `ValueError`, and the call stays pending. |
+| `Questions.answer(call_id, answers)` | `answers`: one `{choices?, notes?, text?}` per question. `choices` is a list of distinct 0-based indexes, `notes` maps chosen indexes to text, and `text` is the own answer. Each text is ≤ 4000 characters after strip. | `True` when the call's result is set. | Not pending: `False`. Wrong count, out-of-range or repeated index, more than one index on a question that is not `multi_select`, a note on an unchosen option, choices with text on a question that is not `multi_select`, or a question with neither choices nor text: `AnswerError`, and the call stays pending. |
+| `Questions.answer_text(call_id, text)` | One chat reply to the whole call, ≤ 4000 characters. | `True` when the call's result is set. | Not pending: `False`. Blank or too long: `AnswerError`, and the call stays pending. |
+| `Questions.decline(call_id)` | None | `True` when the call's result is set to the declined text; the run goes on. | Not pending: `False`. |
 | `GET /api/sessions/{id}/questions` | None | The session's pending `ask_user` calls: a list of `{call_id, agent_run_id, questions, created_at}`, oldest first. The web uses this, not event replay, as the source of truth for open cards and for which `pending` agents need the user. | Unknown session: 404. |
-| `POST /api/questions/{call_id}/answer` | `{answers: [{choices: int[] \| null, text: str \| null}]}` | `{call_id, status: "answered", answers}` | Not pending (unknown, already answered, or cancelled): 404 `not_found`. Invalid answers: 422 with the reason. |
-| `Conductor.send` (main waiting) | The chat text | `None` (no new reply; main continues its waiting turn) | The text is used as `text` for every question, with no choices. If the call settled in the meantime, the message is handled as a normal turn. |
+| `POST /api/questions/{call_id}/answer` | Exactly one of `{answers: [{choices, notes, text}]}`, `{reply: str}`, or `{declined: true}` | `{call_id, status: "answered" \| "declined", ...}` with the body that was sent | Not pending (unknown, already answered, or cancelled): 404 `not_found`. Invalid answers: 422 with the reason. |
+| `Conductor.send` (main waiting) | The chat text | `None` (no new reply; main continues its waiting turn) | The text is the chat reply to the whole call (`Questions.answer_text`). If the call settled in the meantime, the message is handled as a normal turn. |
 
 ## Implementation Phases
 
@@ -140,12 +144,21 @@ Restarts need no special handling either. `AgentHost.recover` already marks `pen
 3. **Decision**: Grant `ask_user` through a registry tool kind on the four roles.
    - **Reason**: There is one source of truth. Replan chains and both session modes get it with no special cases, and execution roles cannot get it.
    - **Alternatives Considered**: Add it in `spec_for` per chain. That scatters the rule, and it is easy to miss a replan or main.
-4. **Decision**: Allow 1 to 4 questions, each with 2 to 4 options, an optional `multi_select` flag, and an always-present free-text field.
+4. **Decision**: Allow 1 to 4 questions, each with 2 to 4 options, an optional `multi_select` flag, and an always-present own answer.
    - **Reason**: The issue asks for questions like Claude Code's question tool, which supports multi-select per question. Planning questions such as "which of these should the plan cover" need several options at once; with single-select only, the agent would have to split them into several questions or parse unvalidated free text. The cost is one flag, a list of choices instead of one, and a checkbox group in the card.
    - **Alternatives Considered**: Single-select only, which does not match the tool the issue names. One question per call, which forces several round trips for related questions.
 5. **Decision**: Answer main's pending question from a chat message before taking the session lock.
    - **Reason**: Main's waiting turn holds the lock, so a normal turn would deadlock until the card is used.
    - **Alternatives Considered**: Card only, with messages queued (the composer looks stuck). A message that cancels the question (this loses the user's intent).
+6. **Decision**: Attach notes to options, and make the own answer a choice of its own.
+   - **Reason**: One text field per question mixed two meanings, so the agent could not tell a note from an answer or which option a note was about.
+   - **Alternatives Considered**: One note per question, which loses the option it belongs to.
+7. **Decision**: "Answer in chat" opens a chat box on the card, and its text is the result of the asking call.
+   - **Reason**: Several agents can wait at once, and the main chat box talks to main. A box on the card reaches exactly the agent that asked, without stopping it.
+   - **Alternatives Considered**: End the asking agent's turn and let the next chat message be the answer. For a subagent this breaks the chain that awaits it, and main would have to guess whether a message answers the question and relay it.
+8. **Decision**: Skipping ends the call with a result that says the user declined.
+   - **Reason**: The agent learns at once that no answer will come and goes on. Cancelling the call would stop its run.
+   - **Alternatives Considered**: Skip single questions of a call. The user can already do this in their own words.
 
 ## Risks & Mitigations
 

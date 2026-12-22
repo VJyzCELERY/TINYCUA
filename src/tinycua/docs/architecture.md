@@ -183,16 +183,26 @@ memory, publishes `question.asked`, sets the agent's status to the existing
 kept. `pending` therefore has two meanings: an agent not started yet, or an
 agent waiting on a question; the pending-questions list tells them apart.
 
-The user answers each question with chosen options (one for a single-select
-question, one or more distinct ones for multi-select), free text (at most
-4,000 characters), or both; a question with neither is refused and the call
-stays pending. The answer becomes the result of that one call, formatted as
-`Q<n>: <question>` / `A: <labels>`, `A: <text>` or `A: <labels> (note:
-<text>)`, so it reaches only the asking agent: no relay through main or a
-parent, and main gets no turn for a subagent's question. The agent's status
-returns to `running`. A chat message sent while main waits on its own
-question answers it (the text for every question) before the session lock is
-taken, because main's waiting turn holds the lock; no new main turn starts.
+The user ends the call in one of three ways (each text is at most 4,000
+characters):
+
+- **Answers**: one per question. A single-select question takes one option or
+  the user's own answer; a multi-select question takes one or more distinct
+  options, an own answer, or both. Each chosen option may carry its own note.
+  The result is `Q<n>: <question>` / `A: <label> (note: <note>), <label>, own
+  answer: <text>` (`A: <text>` for an own answer alone).
+- **Chat reply**: one free reply to the whole call, written in the card's chat
+  box. The result is `The user answered in chat instead of choosing options:`
+  and the reply.
+- **Decline** (Skip): the result says the user declined and tells the agent to
+  go on with its best judgment and not ask again. The run is not stopped.
+
+An answer that does not fit is refused and the call stays pending. The result
+is that of the one call, so it reaches only the asking agent: no relay through
+main or a parent, and main gets no turn for a subagent's question. The agent's
+status returns to `running`. A chat message sent while main waits on its own
+question is its chat reply; this is checked before the session lock is taken,
+because main's waiting turn holds the lock, and no new main turn starts.
 There is no timeout and no automatic answer.
 
 Cancelling the asking agent (directly, through its worker, or by a rewind)
@@ -512,7 +522,7 @@ Every event is `{"seq", "session_id", "agent_run_id", "type", "payload",
 | `approval.requested` | `{"id", "tool", "arguments"}` | gated call in an `ask` session |
 | `approval.decided` | `{"id", "status"}` | decision, cancellation or restart |
 | `question.asked` | `{"call_id", "questions": [{"question", "multi_select", "options": [{"label", "description"?}]}]}` | a valid `ask_user` call starts waiting |
-| `question.answered` | `{"call_id", "status": "answered" \| "cancelled", "answers"?}`; `answers` is one `{"choices", "text"}` per question | the user answered, or the asking run was cancelled |
+| `question.answered` | `{"call_id", "status": "answered" \| "declined" \| "cancelled", "answers"?, "reply"?}`; `answers` is one `{"choices", "notes", "text"}` per question, `reply` a chat reply | the user answered or declined, or the asking run was cancelled |
 | `worker.finished` | `{"worker_id", "status": "done" \| "cancelled" \| "failed", "summary"}`; `summary` is the last message, the error, or the status | Information Digester loop ended, or a stored worker was cancelled |
 | `screen.frame` | `{"frame_id", "width", "height"}`; `agent_run_id` is the agent whose screen it is | each stored capture |
 | `session.rewound` | `{"seq"}`: the user message the session was rewound to; `agent_run_id` is `null` | `Conductor.rewind` |

@@ -809,7 +809,9 @@ async def test_chat_message_answers_mains_pending_question(runtime, script, cond
     assert script.llm_turns("main") == [2]
     messages = await runtime["host"].messages(main)
     results = [m["content"] for m in messages if m["role"] == "tool_result"]
-    assert results == ["Q1: Which name?\nA: call it c.txt"]
+    assert results == [
+        "The user answered in chat instead of choosing options:\ncall it c.txt"
+    ]
     users = [m["content"] for m in messages if m["role"] == "user"]
     assert users == ["make a file"]
 

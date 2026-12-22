@@ -809,16 +809,22 @@ async def list_questions(session_id: str, request: Request) -> list[dict[str, An
 async def answer_question(
     call_id: str, body: AnswerIn, request: Request
 ) -> dict[str, Any]:
-    """Answer a pending ``ask_user`` call; the asking agent gets the answer."""
-    rt = _rt(request)
-    answers = [a.model_dump() for a in body.answers]
+    """Answer or decline a pending ``ask_user`` call; the asking agent gets it."""
+    questions = _rt(request).questions
     try:
-        answered = await rt.questions.answer(call_id, answers)
+        if body.answers is not None:
+            answers = [a.model_dump() for a in body.answers]
+            answered = await questions.answer(call_id, answers)
+        elif body.reply is not None:
+            answered = await questions.answer_text(call_id, body.reply)
+        else:
+            answered = await questions.decline(call_id)
     except AnswerError as exc:
         raise ApiError(422, "invalid_input", str(exc)) from None
     if not answered:
         raise _not_found("question")
-    return {"call_id": call_id, "status": "answered", "answers": answers}
+    status = "declined" if body.declined else "answered"
+    return {"call_id": call_id, "status": status, **body.model_dump(exclude_none=True)}
 
 
 # --- event stream -----------------------------------------------------------
