@@ -10,7 +10,9 @@ afterEach(() => vi.unstubAllGlobals())
 test('Enter sends the message; Shift+Enter does not', async () => {
   // Condition: user types and presses Shift+Enter, then Enter.
   // Expected: one POST with the text; optimistic + main id dispatched; input cleared.
-  const fetchMock = vi.fn(() => Promise.resolve(Response.json({ reply: 'ok', main_id: 'm1' })))
+  const fetchMock = vi.fn((url: string) =>
+    Promise.resolve(Response.json(url.endsWith('/messages') ? { reply: 'ok', main_id: 'm1' } : [])),
+  )
   vi.stubGlobal('fetch', fetchMock)
   const dispatch = vi.fn()
   render(<ChatView sessionId="s1" state={initialSessionState()} dispatch={dispatch} />)
