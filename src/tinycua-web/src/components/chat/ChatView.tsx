@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useState, type ComponentProps, type Dispatch, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ComponentProps, type Dispatch, type ReactNode } from 'react'
 import { api, ApiError, errorMessage } from '../../api/client'
 import type { AgentSummary, FileChange } from '../../api/types'
 import { turnFiles } from '../../state/changes'
@@ -48,8 +48,20 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
   const busy = mainBusy || inFlight
   const pending = Object.values(state.approvals).filter((a) => a.status === 'pending')
   const questions = openQuestions(state)
-  // Main's own open question: a chat message answers it instead of queueing.
-  const mainQuestion = questions.find((q) => q.agent_run_id === state.mainId) ?? null
+  // While any agent asks, the card is the only place to respond: the chat box is hidden.
+  const asking = questions.length > 0
+  const composerBox = useRef<HTMLDivElement>(null)
+  const wasAsking = useRef(asking)
+  useLayoutEffect(() => {
+    if (wasAsking.current === asking) return
+    wasAsking.current = asking
+    // Keep keyboard focus when the element that had it is hidden or removed.
+    if (asking && composerBox.current?.contains(document.activeElement)) {
+      document.querySelector<HTMLElement>('[data-pending-question]')?.focus()
+    } else if (!asking && document.activeElement === document.body) {
+      composerBox.current?.querySelector('textarea')?.focus()
+    }
+  }, [asking])
   const agents = state.agentOrder.map((id) => state.agents[id])
   const [changes, setChanges] = useState<FileChange[]>([])
   useEffect(() => {
@@ -118,13 +130,13 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
     [sessionId, dispatch, setError],
   )
 
-  // Send queued messages one at a time, each after the previous turn ended; stop on a failure.
+  // Send queued messages one at a time, each after the previous turn ended; stop on a failure or an open question.
   useEffect(() => {
-    if (busy || failure || queue.items.length === 0) return
+    if (busy || asking || failure || queue.items.length === 0) return
     const [next] = queue.items
     queueDispatch({ type: 'shift' })
     post(next.text)
-  }, [busy, failure, queue.items, post])
+  }, [busy, asking, failure, queue.items, post])
 
   useEffect(() => {
     if (queue.items.length === 0) return
@@ -134,22 +146,8 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
   }, [queue.items.length])
 
   function send(text: string) {
-    if (mainQuestion) answerMain(text)
-    else if (busy || queue.items.length > 0) queueDispatch({ type: 'enqueue', text })
+    if (busy || queue.items.length > 0) queueDispatch({ type: 'enqueue', text })
     else post(text)
-  }
-
-  /** Send a chat message as the answer to main's open question (no new main turn). */
-  function answerMain(text: string) {
-    setError(null)
-    setFailure(null)
-    api.sendMessage(sessionId, text).then(
-      () => dispatch({ type: 'question-answered', callId: mainQuestion!.call_id }),
-      (e: unknown) => {
-        setFailure({ text, error: errorMessage(e), noModel: false })
-        setRestore((r) => ({ text, n: (r?.n ?? 0) + 1 }))
-      },
-    )
   }
 
   function retry() {
@@ -238,9 +236,11 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
                 Choose a model profile
               </button>
             )}
-            <button className="btn btn-xs" onClick={retry}>
-              Retry
-            </button>
+            {!asking && (
+              <button className="btn btn-xs" onClick={retry}>
+                Retry
+              </button>
+            )}
           </div>
         )}
         <QueuedMessages
@@ -249,25 +249,32 @@ export function ChatView({ sessionId, state, dispatch, model, approval, prefill,
           onRemove={(localId) => queueDispatch({ type: 'remove', localId })}
         />
         <WorkerRow agents={agents} summaries={summaries} mainBusy={mainBusy} onUpdated={onAgentUpdated} />
-        <Composer
-          sessionId={sessionId}
-          busy={busy && !mainQuestion}
-          workersRunning={workerRunning}
-          onSend={send}
-          onStop={stop}
-          model={model}
-          approval={approval}
-          prefill={draftRequest}
-          restore={restore}
-          disabledReason={disabledReason}
-          note={
-            mainQuestion ? (
-              <p>The main agent asked you a question: your message answers it.</p>
-            ) : workerRunning ? (
-              <p>Sending pauses running workers until the main agent's reply ends. Held workers stay held.</p>
-            ) : null
-          }
-        />
+        {asking && (
+          <div className="flex items-center gap-2 px-2 text-sm text-muted">
+            <p className="flex-1">Answer or skip the question above to continue.</p>
+            {(busy || workerRunning) && (
+              <button type="button" className="btn btn-xs" onClick={stop}>
+                Stop
+              </button>
+            )}
+          </div>
+        )}
+        {/* Hidden, not unmounted: the draft and its attachments stay. */}
+        <div ref={composerBox} hidden={asking}>
+          <Composer
+            sessionId={sessionId}
+            busy={busy}
+            workersRunning={workerRunning}
+            onSend={send}
+            onStop={stop}
+            model={model}
+            approval={approval}
+            prefill={draftRequest}
+            restore={restore}
+            disabledReason={disabledReason}
+            note={workerRunning ? <p>Sending pauses running workers until the main agent's reply ends. Held workers stay held.</p> : null}
+          />
+        </div>
       </div>
     </div>
   )

@@ -62,7 +62,7 @@ web status of an agent
       otherwise                                                           ─► existing mapping
 ```
 
-The call counts as answered only when the user sends: an answer, a chat reply or a skip from the card, or for main a chat message. Choosing options or typing in the card is a local draft and changes nothing on the server. An incomplete submit is rejected and the call stays pending. There is no timeout and no automatic answer.
+The call counts as answered only when the user sends: an answer, a chat reply or a skip from the card, or for main a chat message sent through the API. The web UI hides its chat box while any question is open. Choosing options or typing in the card is a local draft and changes nothing on the server. An incomplete submit is rejected and the call stays pending. There is no timeout and no automatic answer.
 
 The answer only resolves the future of the tool call that asked. Nothing is steered, queued, or relayed through a parent agent, so routing goes straight to the agent that asked.
 
@@ -89,7 +89,7 @@ Restarts need no special handling either. `AgentHost.recover` already marks `pen
 | `tinycua-backend/README.md` | Modified | API list. |
 | `tinycua-web/src/api/{types,client}.ts` | Modified | `PendingQuestion` type (with `multi_select` per question) and the client calls. `AgentStatus` is unchanged. |
 | `tinycua-web/src/components/chat/QuestionCard.tsx` | New | Card with a radio group for single-select questions, a checkbox group for multi-select questions, a note per option, the own answer as a last option, a chat box for a free reply, and send, answer-in-chat and skip actions. |
-| `tinycua-web/src/components/chat/{ChatView,AgentConversation}.tsx` | Modified | Render pending cards for the shown agent or session. |
+| `tinycua-web/src/components/chat/{ChatView,AgentConversation}.tsx` | Modified | Render pending cards for the shown agent or session. `ChatView` hides the chat box while any question is open and keeps Stop available. |
 | `tinycua-web/src/state/{session,workers,away}.ts`, `components/{StatusMark,statusGroups}.ts(x)`, `components/rail/SessionRail.tsx`, `hooks/notifications.ts` | Modified | A `pending` agent with a pending `ask_user` call is shown and grouped as "needs you"; pending questions count toward attention and the away summary. A `pending` agent without one keeps today's "Pending" mark. |
 | `tinycua/runtime/agents.py` | Unchanged | `recover` already covers `pending`. |
 | `tinycua-sdk` | Unchanged | Existing `before_tool` contract is enough. |
@@ -159,6 +159,10 @@ Restarts need no special handling either. `AgentHost.recover` already marks `pen
 8. **Decision**: Skipping ends the call with a result that says the user declined.
    - **Reason**: The agent learns at once that no answer will come and goes on. Cancelling the call would stop its run.
    - **Alternatives Considered**: Skip single questions of a call. The user can already do this in their own words.
+
+9. **Decision**: Hide the web chat box while any agent's question is open, and keep the chat-answer path in `Conductor.send`.
+   - **Reason**: One box with two meanings misleads: a message answered main's whole call and dropped the card's draft, but for a subagent's question it went to main and left the question open. The box is hidden rather than unmounted, so its draft and attachments stay. The backend path still prevents the deadlock of decision 5 for other clients and for a message already on its way.
+   - **Alternatives Considered**: Disable the box, which still shows a second place to type. Hide it only for main's questions, which leaves the subagent case. The cost is that the user cannot message main while a subagent waits; Skip and Stop remain available.
 
 ## Risks & Mitigations
 
