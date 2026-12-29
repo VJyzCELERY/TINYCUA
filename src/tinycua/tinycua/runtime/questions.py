@@ -1,8 +1,7 @@
 """Questions a planning agent asks the user with the ``ask_user`` tool.
 
 A question is not a separate record: it is an ``ask_user`` tool call whose
-result stays pending until the user answers, replies in their own words or
-declines. The ``before_tool`` guard
+result stays pending until the user answers or declines. The ``before_tool`` guard
 (:meth:`Questions.intercept`) validates the call, keeps it in memory under its
 tool call id, announces ``question.asked``, sets the agent ``pending`` and
 waits. The answer becomes that call's tool result, so it reaches only the
@@ -65,8 +64,8 @@ _QUESTION_SCHEMA = {
 ASK_USER_DESCRIPTION = (
     "Ask the user 1 to 4 multiple-choice questions and wait for the answer."
     " Use it only for a real ambiguity that changes the plan. The user may pick"
-    " options (with a note on each), write their own answer, reply in chat, or"
-    " decline to answer; the outcome is this call's result."
+    " options (with a note on each), write their own answer, or decline"
+    " to answer; the outcome is this call's result."
 )
 DECLINED = (
     "The user declined to answer. Do not ask this again: go on with your best"
@@ -191,7 +190,7 @@ class Questions:
         return await self._settle(call_id, "answered", result, answers=clean)
 
     async def answer_text(self, call_id: str, text: str) -> bool:
-        """Answer a whole pending call with one chat reply.
+        """Answer a whole pending call with one chat message (main only).
 
         Returns:
             ``False`` when the call is not pending.

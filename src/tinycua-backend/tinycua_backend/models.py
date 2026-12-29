@@ -128,8 +128,7 @@ class AnswerItem(BaseModel):
 class AnswerIn(BaseModel):
     """The outcome of a pending ``ask_user`` call; give exactly one field.
 
-    ``answers`` has one item per question, in order; ``reply`` is one free
-    chat reply to the whole call; ``declined`` skips the call.
+    ``answers`` has one item per question, in order; ``declined`` skips the call.
     """
 
     model_config = {"extra": "forbid"}
@@ -137,12 +136,10 @@ class AnswerIn(BaseModel):
     answers: list[AnswerItem] | None = Field(
         default=None, min_length=1, max_length=MAX_QUESTIONS
     )
-    reply: str | None = Field(default=None, max_length=MAX_TEXT)
     declined: Literal[True] | None = None
 
     @model_validator(mode="after")
     def _exactly_one(self) -> Self:
-        given = [v for v in (self.answers, self.reply, self.declined) if v is not None]
-        if len(given) != 1:
-            raise ValueError("give exactly one of answers, reply or declined")
+        if (self.answers is None) == (self.declined is None):
+            raise ValueError("give exactly one of answers or declined")
         return self

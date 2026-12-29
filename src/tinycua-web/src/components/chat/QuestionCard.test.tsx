@@ -108,29 +108,10 @@ test('Skip declines without any answer', async () => {
   expect(sent(fetchMock)).toEqual({ declined: true })
 })
 
-test('Answer in chat sends one free reply to the asking agent', async () => {
-  const fetchMock = stubFetch()
-  const onAnswered = show()
-  click('button', 'Answer in chat')
-  expect(screen.queryByRole('radio')).toBeNull()
-  expect(screen.getByText('Which color?')).toBeInTheDocument()
-  const box = screen.getByRole('textbox', { name: 'Reply to task_analyzer' })
-  expect(box).toHaveFocus()
-  expect(screen.getByRole('button', { name: 'Send reply' })).toBeDisabled()
-  fireEvent.change(box, { target: { value: ' blue, API only ' } })
-  fireEvent.keyDown(box, { key: 'Enter', shiftKey: true })
-  expect(fetchMock).not.toHaveBeenCalled()
-  fireEvent.keyDown(box, { key: 'Enter' })
-  await waitFor(() => expect(onAnswered).toHaveBeenCalledWith('c1'))
-  expect(sent(fetchMock)).toEqual({ reply: 'blue, API only' })
-})
-
-test('going back from the chat reply keeps the choices', () => {
+test('Send answer and Skip are the only actions', () => {
   show()
-  click('radio', /Red/)
-  click('button', 'Answer in chat')
-  click('button', 'Back to options')
-  expect(screen.getByRole('radio', { name: /Red/ })).toBeChecked()
+  const actions = screen.getAllByRole('button').filter((b) => !/^Add note/.test(b.getAttribute('aria-label') ?? ''))
+  expect(actions.map((b) => b.textContent)).toEqual(['Send answer', 'Skip'])
 })
 
 test('shows the server error and keeps the card when the answer is refused', async () => {

@@ -196,8 +196,8 @@ export interface QuestionAnswer {
   text: string | null
 }
 
-/** How an `ask_user` call ends: per-question answers, one free reply, or a refusal to answer. */
-export type QuestionOutcome = { answers: QuestionAnswer[] } | { reply: string } | { declined: true }
+/** How an `ask_user` call ends: per-question answers or a refusal to answer. */
+export type QuestionOutcome = { answers: QuestionAnswer[] } | { declined: true }
 
 export interface SendResult {
   reply: string | null

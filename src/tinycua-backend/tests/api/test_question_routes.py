@@ -81,34 +81,24 @@ async def test_answer_with_single_and_multiple_choices(client, session, app):
     assert again.status_code == 404
 
 
-@pytest.mark.parametrize(
-    ("body", "status", "result"),
-    [
-        ({"reply": "just the API"}, "answered", "just the API"),
-        ({"declined": True}, "declined", "declined to answer"),
-    ],
-    ids=["chat-reply", "declined"],
-)
-async def test_reply_or_decline_settles_the_whole_call(
-    client, session, app, body, status, result
-):
-    """Condition: the user replies in their own words, or skips.
+async def test_decline_settles_the_whole_call(client, session, app):
+    """Condition: the user skips the call.
 
-    Expected: 200 with the status; the asking call gets that as its result.
+    Expected: 200 with the status; the asking call is told the user declined.
     """
     _aid, task = await _ask(app, session)
 
-    response = await client.post("/api/questions/c1/answer", json=body)
+    response = await client.post("/api/questions/c1/answer", json={"declined": True})
 
     assert response.status_code == 200
-    assert response.json()["status"] == status
-    assert result in await task
+    assert response.json()["status"] == "declined"
+    assert "declined to answer" in await task
 
 
 @pytest.mark.parametrize(
     "body",
-    [{"answers": [{"text": "x"}]}, {"reply": "x"}, {"declined": True}],
-    ids=["answers", "reply", "declined"],
+    [{"answers": [{"text": "x"}]}, {"declined": True}],
+    ids=["answers", "declined"],
 )
 async def test_answer_unknown_question_is_404(client, body):
     """Condition: no such pending call. Expected: 404 not_found."""
@@ -128,10 +118,9 @@ async def test_answer_unknown_question_is_404(client, body):
         {"answers": [{"text": "x" * 4001}, {"text": "x"}]},
         {"answers": [{"choices": [0], "notes": {"1": "x"}}, {"text": "x"}]},
         {"answers": []},
-        {"reply": "  "},
-        {"reply": "x" * 4001},
+        {"reply": "just the API"},
         {"declined": False},
-        {"reply": "x", "declined": True},
+        {"answers": [{"text": "x"}, {"text": "x"}], "declined": True},
         {},
     ],
     ids=[
@@ -143,10 +132,9 @@ async def test_answer_unknown_question_is_404(client, body):
         "long-text",
         "note-on-unchosen-option",
         "no-answers",
-        "blank-reply",
-        "long-reply",
+        "reply-is-not-an-outcome",
         "declined-false",
-        "reply-and-declined",
+        "answers-and-declined",
         "missing",
     ],
 )

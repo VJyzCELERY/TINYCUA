@@ -304,7 +304,7 @@ async def test_answer_unknown_or_settled_call_returns_false(runtime, script, que
 
 
 async def test_answer_text_is_one_reply_to_the_whole_call(runtime, script, questions):
-    """Condition: a chat reply to a two-question call.
+    """Condition: a chat message to a two-question call.
     Expected: the reply is the call's result once, marked as a chat answer."""
     host, sid = runtime["host"], runtime["session"]["id"]
     aid = await _start(runtime, script, questions, _ask("c1", COLOR, PARTS))
@@ -320,7 +320,7 @@ async def test_answer_text_is_one_reply_to_the_whole_call(runtime, script, quest
 
 @pytest.mark.parametrize("text", ["  ", "x" * 4001], ids=["blank", "too-long"])
 async def test_invalid_chat_reply_keeps_call_pending(runtime, script, questions, text):
-    """Condition: a blank or over-long chat reply.
+    """Condition: a blank or over-long chat message.
     Expected: AnswerError; the call stays pending."""
     sid = runtime["session"]["id"]
     aid = await _start(runtime, script, questions, _ask("c1", COLOR))

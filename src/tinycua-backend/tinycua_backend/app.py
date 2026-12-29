@@ -815,8 +815,6 @@ async def answer_question(
         if body.answers is not None:
             answers = [a.model_dump() for a in body.answers]
             answered = await questions.answer(call_id, answers)
-        elif body.reply is not None:
-            answered = await questions.answer_text(call_id, body.reply)
         else:
             answered = await questions.decline(call_id)
     except AnswerError as exc:

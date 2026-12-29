@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { api, errorMessage } from '../../api/client'
 import type { AskedQuestion, PendingQuestion, QuestionAnswer, QuestionOutcome } from '../../api/types'
 
@@ -136,16 +136,14 @@ function QuestionField({ id, q, draft, onChange }: FieldProps) {
 }
 
 /**
- * Card for an agent's `ask_user` call. The user answers each question, skips the call, or
- * replies in their own words in the card's chat box, which goes to the agent that asked.
+ * Card for an agent's `ask_user` call. The user answers each question, with options or in
+ * their own words, or skips the call.
  */
 export function QuestionCard({ question, agentLabel, onAnswered }: Props) {
   const [drafts, setDrafts] = useState<Draft[]>(() => question.questions.map(emptyDraft))
-  const [chatting, setChatting] = useState(false)
-  const [reply, setReply] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const ready = chatting ? reply.trim() !== '' : drafts.every(answered)
+  const ready = drafts.every(answered)
 
   async function send(outcome: QuestionOutcome) {
     if (busy) return
@@ -161,9 +159,9 @@ export function QuestionCard({ question, agentLabel, onAnswered }: Props) {
     }
   }
 
-  function submit(event: FormEvent | KeyboardEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault()
-    if (ready) void send(chatting ? { reply: reply.trim() } : { answers: drafts.map(toAnswer) })
+    if (ready) void send({ answers: drafts.map(toAnswer) })
   }
 
   return (
@@ -175,43 +173,18 @@ export function QuestionCard({ question, agentLabel, onAnswered }: Props) {
     >
       <p className="mb-2 font-semibold">Needs you · {agentLabel} asks</p>
       <form onSubmit={submit} className="@container space-y-4">
-        {chatting ? (
-          <>
-            <ul className="space-y-1 font-medium">
-              {question.questions.map((q, index) => (
-                <li key={index}>{q.question}</li>
-              ))}
-            </ul>
-            <textarea
-              autoFocus
-              rows={3}
-              className="input w-full"
-              aria-label={`Reply to ${agentLabel}`}
-              placeholder={`Reply to ${agentLabel}`}
-              value={reply}
-              onChange={(e) => setReply(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) submit(e)
-              }}
-            />
-          </>
-        ) : (
-          question.questions.map((q, index) => (
-            <QuestionField
-              key={index}
-              id={`question-${question.call_id}-q${index}`}
-              q={q}
-              draft={drafts[index]}
-              onChange={(change) => setDrafts((list) => list.map((d, i) => (i === index ? change(d) : d)))}
-            />
-          ))
-        )}
+        {question.questions.map((q, index) => (
+          <QuestionField
+            key={index}
+            id={`question-${question.call_id}-q${index}`}
+            q={q}
+            draft={drafts[index]}
+            onChange={(change) => setDrafts((list) => list.map((d, i) => (i === index ? change(d) : d)))}
+          />
+        ))}
         <div className="flex flex-wrap items-center gap-2">
           <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
-            {chatting ? 'Send reply' : 'Send answer'}
-          </button>
-          <button type="button" className="btn" disabled={busy} onClick={() => setChatting(!chatting)}>
-            {chatting ? 'Back to options' : 'Answer in chat'}
+            Send answer
           </button>
           <button
             type="button"
@@ -222,7 +195,7 @@ export function QuestionCard({ question, agentLabel, onAnswered }: Props) {
           >
             Skip
           </button>
-          {!ready && !chatting && <span className="text-xs text-muted">Answer every question to send.</span>}
+          {!ready && <span className="text-xs text-muted">Answer every question to send.</span>}
         </div>
       </form>
       {error && (
