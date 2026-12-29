@@ -168,6 +168,37 @@ export interface Approval {
   created_at: string | number
 }
 
+export interface QuestionOption {
+  label: string
+  description?: string
+}
+
+/** One question of an `ask_user` call. */
+export interface AskedQuestion {
+  question: string
+  /** Several options may be chosen together. */
+  multi_select: boolean
+  options: QuestionOption[]
+}
+
+/** A pending `ask_user` tool call (`GET /api/sessions/{id}/questions`). */
+export interface PendingQuestion {
+  call_id: string
+  agent_run_id: string
+  questions: AskedQuestion[]
+  created_at: number
+}
+
+/** The answer to one question: chosen option indexes, a note per chosen option, and the user's own answer. */
+export interface QuestionAnswer {
+  choices: number[]
+  notes: Record<number, string>
+  text: string | null
+}
+
+/** How an `ask_user` call ends: per-question answers or a refusal to answer. */
+export type QuestionOutcome = { answers: QuestionAnswer[] } | { declined: true }
+
 export interface SendResult {
   reply: string | null
   main_id: string

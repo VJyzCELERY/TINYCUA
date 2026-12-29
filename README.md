@@ -8,6 +8,16 @@ Task Executor, Result Reviewer) each see only the goal and their own brief.
 
 > Status: beta. Loopback only, no authentication.
 
+## Web UI
+
+![TinyCUA web UI: the session list on the left, the chat with the main agent in the middle, and a worker's goal, tasks and facts on the right](docs/ui/chat_session.png)
+
+Chat with the main agent while a worker runs. The side panel shows the
+worker's goal, tasks and facts, and can also show its agents, their traces,
+file changes and screens. The session in the picture is an example.
+
+See the [web UI guide](docs/ui/README.md) for pictures of every main view.
+
 ## Quick start
 
 One command installs TinyCUA. Run it again to update; your data and settings
@@ -199,7 +209,8 @@ Everything is under `$TINYCUA_DATA_DIR`, default `~/.local/share/tinycua`
 - [Roles](src/tinycua/docs/roles.md): each role's purpose, tools, sandbox and
   supervision.
 - [HTTP API and CLI](src/tinycua-backend/README.md)
-- [Web UI](src/tinycua-web/README.md)
+- [Web UI guide](docs/ui/README.md): what each view looks like and is for.
+- [Web UI development](src/tinycua-web/README.md)
 
 ## Subprojects
 

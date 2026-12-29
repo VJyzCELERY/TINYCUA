@@ -20,7 +20,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Protocol
 
-from tinycua_sdk import Tool, tool
+from tinycua_sdk import RunContext, Tool, tool
 
 from tinycua.cua.display import DisplayManager
 from tinycua.cua.frames import FrameStore
@@ -28,6 +28,7 @@ from tinycua.cua.tools import screen_tools
 from tinycua.runtime.agents import AgentSpec, ToolGuard
 from tinycua.runtime.changes import ChangeLog
 from tinycua.runtime.memory import memory_tools
+from tinycua.runtime.questions import Questions, ask_user_tool
 from tinycua.store.db import Database
 from tinycua.tools.browser import BROWSER_HINT
 from tinycua.tools.files import file_tools
@@ -42,6 +43,8 @@ READ_ONLY_FILE_TOOLS = frozenset({"read", "ls", "grep", "find"})
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
 _WORKER_KINDS = ("files", "bash", "process", "web", "memory", "read_output")
 _SUBAGENT_KINDS = (*_WORKER_KINDS, "screen")
+# Planning roles may ask the user (ask_user); execution stays autonomous.
+_PLANNER_KINDS = (*_SUBAGENT_KINDS, "ask_user")
 # Every role may view and act on its own screen (one display per agent). Input
 # reaches apps outside the sandbox, so approvals gate the act tools for every
 # role; a sandboxed agent's screen_launch runs the app inside its own sandbox.
@@ -67,8 +70,9 @@ class Role:
         name: Role name, also the ``AgentSpec.role``.
         prompt: Prompt file name under ``tinycua/roles/prompts``.
         tools: Tool kinds: ``read_files``, ``files``, ``bash``, ``web``,
-            ``memory``, ``read_output`` or ``screen`` (capture, window list,
-            launch and input on the session's shared screen).
+            ``memory``, ``read_output``, ``screen`` (capture, window list,
+            launch and input on the session's shared screen) or ``ask_user``
+            (questions to the user, planning roles only).
         sandboxed: Writes go to a sandbox overlay instead of the workdir.
         priority: Use the LLM gate's priority lane (main agent only).
         turn_budget: Soft turn budget (see ``AgentSpec.turn_budget``).
@@ -96,11 +100,16 @@ def _role(name: str, tools: tuple[str, ...], sandboxed: bool, **kw: Any) -> Role
 ROLES: dict[str, Role] = {
     r.name: r
     for r in (
-        _role("main", ("read_files", "web", "memory", "screen"), False, priority=True),
-        _role("information_digester", _SUBAGENT_KINDS, True),
+        _role(
+            "main",
+            ("read_files", "web", "memory", "screen", "ask_user"),
+            False,
+            priority=True,
+        ),
+        _role("information_digester", _PLANNER_KINDS, True),
         _role("fact_finder", _SUBAGENT_KINDS, True),
-        _role("task_analyzer", _SUBAGENT_KINDS, True),
-        _role("task_assessor", _SUBAGENT_KINDS, True),
+        _role("task_analyzer", _PLANNER_KINDS, True),
+        _role("task_assessor", _PLANNER_KINDS, True),
         _role(
             "task_executor",
             _SUBAGENT_KINDS,
@@ -139,6 +148,8 @@ class RoleContext:
             screen tools are built.
         frames: Store for captured screen frames.
         python: TinyCUA's interpreter for ``bash`` (inherited ``PATH`` without).
+        questions: Pending ``ask_user`` calls; without it no role gets
+            ``ask_user``.
     """
 
     db: Database
@@ -152,6 +163,7 @@ class RoleContext:
     displays: DisplayManager | None = None
     frames: FrameStore | None = None
     python: ManagedPython | None = None
+    questions: Questions | None = None
 
 
 @dataclass
@@ -191,6 +203,7 @@ _KINDS: dict[str, Callable[[_Parts], list[Tool]]] = {
     "read_output": lambda p: [read_output_tool(p.store)],
     "process": lambda p: process_tools(p.procs),
     "screen": _screen,
+    "ask_user": lambda p: [] if p.ctx.questions is None else [ask_user_tool()],
 }
 
 
@@ -231,11 +244,26 @@ def build_spec(
         instructions=role.instructions(),
         tools=[*tools, *extra_tools],
         priority=role.priority,
-        before_tool=ctx.approvals.guard(ctx.session["id"], sandboxed=role.sandboxed),
+        before_tool=_before_tool(ctx, role),
         on_end=_on_end(ctx, role, procs, agent_run_id),
         turn_budget=role.turn_budget,
         budget_note=role.budget_note,
     )
+
+
+def _before_tool(ctx: RoleContext, role: Role) -> ToolGuard:
+    """Return the guard: ``ask_user`` goes to Questions, the rest to approvals."""
+    approval = ctx.approvals.guard(ctx.session["id"], sandboxed=role.sandboxed)
+    questions = ctx.questions
+    if questions is None or "ask_user" not in role.tools:
+        return approval
+    session_id = ctx.session["id"]
+
+    async def before_tool(rc: RunContext, call: dict[str, Any]) -> Any | None:
+        answer = await questions.intercept(session_id, rc.agent_id, call)
+        return answer if answer is not None else await approval(rc, call)
+
+    return before_tool
 
 
 def _on_end(

@@ -8,21 +8,23 @@ import { useWorkspace } from '../workspaceContext'
 
 interface Props {
   sessionId: string
-  /** Persisted worker.finished and approval.requested events seen on the stream. */
+  /** Persisted worker.finished, approval.requested and question.asked events seen on the stream. */
   events: StreamEvent[]
   lastSeq: number
   lastAt: number
   pendingIds: Set<string>
+  /** Call ids of the open `ask_user` questions. */
+  openCallIds?: Set<string>
 }
 
-/** "Since you were away": finished and failed workers, waiting approvals and new file changes (FR-061). */
-export function AwaySummary({ sessionId, events, lastSeq, lastAt, pendingIds }: Props) {
+/** "Since you were away": finished and failed workers, waiting approvals and questions, and new file changes (FR-061). */
+export function AwaySummary({ sessionId, events, lastSeq, lastAt, pendingIds, openCallIds }: Props) {
   const { openTab } = useWorkspace()
   const [since, setSince] = useState<SeenPoint | null>(() => readSeen(sessionId))
   const [changes, setChanges] = useState(0)
 
   // Advance the last-seen point while the tab is visible and no summary waits.
-  const digest = since ? awayDigest(events, since.seq, pendingIds) : null
+  const digest = since ? awayDigest(events, since.seq, pendingIds, openCallIds) : null
   const showing = digest !== null && (!digest.empty || changes > 0)
   useEffect(() => {
     // Never move the point back while the stream replays older events.
@@ -88,6 +90,20 @@ export function AwaySummary({ sessionId, events, lastSeq, lastAt, pendingIds }: 
               }}
             >
               {digest.approvals.length} {digest.approvals.length === 1 ? 'approval waits' : 'approvals wait'} for you
+            </a>
+          </li>
+        )}
+        {digest.questions.length > 0 && (
+          <li>
+            <a
+              href="#questions"
+              className="text-action underline"
+              onClick={(e) => {
+                e.preventDefault()
+                document.querySelector<HTMLElement>('[data-pending-question]')?.focus()
+              }}
+            >
+              {digest.questions.length} {digest.questions.length === 1 ? 'question waits' : 'questions wait'} for you
             </a>
           </li>
         )}
