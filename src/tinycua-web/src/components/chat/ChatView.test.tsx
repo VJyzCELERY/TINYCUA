@@ -174,3 +174,121 @@ test('a first message already in the history is shown once', async () => {
   await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/agents/m1/messages', expect.anything()))
   await waitFor(() => expect(screen.getAllByText('hi')).toHaveLength(1))
 })
+
+/** A session where each of `askers` waits on its own question. */
+function askingState(askers: string[], mainStatus = 'awaiting_approval'): SessionState {
+  const agent = (id: string, role: string, status: string) =>
+    ({ id, role, status, hold: false, parent_id: role === 'main' ? null : 'm1' }) as unknown as AgentSummary
+  return {
+    ...initialSessionState(),
+    mainId: 'm1',
+    agentOrder: ['m1', 't1'],
+    agents: {
+      m1: agent('m1', 'main', askers.includes('m1') ? 'awaiting_approval' : mainStatus),
+      t1: agent('t1', 'task_analyzer', askers.includes('t1') ? 'awaiting_approval' : 'done'),
+    },
+    questions: Object.fromEntries(
+      askers.map((id, n) => [
+        `call-${id}`,
+        {
+          call_id: `call-${id}`,
+          agent_run_id: id,
+          created_at: n,
+          questions: [{ question: `Which one, ${id}?`, multi_select: false, options: [{ label: 'A' }, { label: 'B' }] }],
+        },
+      ]),
+    ) as SessionState['questions'],
+  }
+}
+
+const messageBox = () => screen.queryByRole('textbox', { name: 'Message' })
+
+test.each([
+  ['main', ['m1'], 'running'],
+  ['a subagent while main runs', ['t1'], 'running'],
+  ['a subagent while main is idle', ['t1'], 'done'],
+])('the chat box is hidden while %s asks and returns with its draft', (_who, askers, mainStatus) => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json([]))))
+  const view = (state: SessionState) => <ChatView sessionId="s-ask" state={state} dispatch={vi.fn()} />
+  const { rerender } = render(view(askingState([], mainStatus)))
+  fireEvent.change(messageBox()!, { target: { value: 'half written' } })
+
+  rerender(view(askingState(askers, mainStatus)))
+  expect(messageBox()).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Send answer' })).toBeInTheDocument()
+
+  rerender(view(askingState([], mainStatus)))
+  expect(messageBox()).toHaveValue('half written')
+  localStorage.clear()
+})
+
+test('the chat box stays hidden until the last question closes', () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json([]))))
+  const view = (state: SessionState) => <ChatView sessionId="s1" state={state} dispatch={vi.fn()} />
+  const { rerender } = render(view(askingState(['m1', 't1'])))
+  expect(messageBox()).not.toBeInTheDocument()
+  rerender(view(askingState(['t1'], 'running')))
+  expect(messageBox()).not.toBeInTheDocument()
+  rerender(view(askingState([], 'running')))
+  expect(messageBox()).toBeInTheDocument()
+})
+
+test('Stop still interrupts main while it asks', async () => {
+  const fetchMock = vi.fn(() => Promise.resolve(Response.json([])))
+  vi.stubGlobal('fetch', fetchMock)
+  render(<ChatView sessionId="s1" state={askingState(['m1'])} dispatch={vi.fn()} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+  await waitFor(() => expect(fetchMock).toHaveBeenCalledWith('/api/sessions/s1/interrupt', expect.anything()))
+})
+
+test('a queued message waits until the question closes', async () => {
+  // Condition: a message is queued during main's turn; the turn ends while a subagent asks.
+  // Expected: nothing is posted until the question closes, then the message goes out.
+  const posts: string[] = []
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+    if (url.endsWith('/messages') && init?.method === 'POST') {
+      posts.push(String(init.body))
+      return Promise.resolve(Response.json({ reply: 'ok', main_id: 'm1' }))
+    }
+    return Promise.resolve(Response.json([]))
+  }))
+  const view = (state: SessionState) => <ChatView sessionId="s-queue" state={state} dispatch={vi.fn()} />
+  const { rerender } = render(view(askingState([], 'running')))
+  fireEvent.change(messageBox()!, { target: { value: 'later' } })
+  fireEvent.keyDown(messageBox()!, { key: 'Enter' })
+
+  rerender(view(askingState(['t1'], 'done')))
+  await act(async () => {})
+  expect(screen.getByRole('region', { name: 'Queued messages' })).toHaveTextContent('later')
+  expect(posts).toEqual([])
+
+  rerender(view(askingState([], 'done')))
+  await waitFor(() => expect(posts).toEqual(['{"text":"later"}']))
+})
+
+test('a failed message cannot be retried into an open question', async () => {
+  vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) =>
+    url.endsWith('/messages') && init?.method === 'POST'
+      ? Promise.reject(new TypeError('offline'))
+      : Promise.resolve(Response.json([])),
+  ))
+  const view = (state: SessionState) => <ChatView sessionId="s-retry" state={state} dispatch={vi.fn()} />
+  const { rerender } = render(view(askingState([], 'done')))
+  fireEvent.change(messageBox()!, { target: { value: 'hi' } })
+  fireEvent.keyDown(messageBox()!, { key: 'Enter' })
+  expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  rerender(view(askingState(['m1'])))
+  expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+  localStorage.clear()
+})
+
+test('focus moves from the chat box to the question and back', () => {
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json([]))))
+  const view = (state: SessionState) => <ChatView sessionId="s1" state={state} dispatch={vi.fn()} />
+  const { rerender } = render(view(askingState([], 'running')))
+  messageBox()!.focus()
+  rerender(view(askingState(['m1'])))
+  expect(screen.getByRole('region', { name: /^Question from/ })).toHaveFocus()
+  rerender(view(askingState([], 'running')))
+  expect(messageBox()).toHaveFocus()
+})
