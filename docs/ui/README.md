@@ -6,6 +6,7 @@ the real UI with an example session.
 | View | Use it to |
 |---|---|
 | [Chat session](#chat-session) | Talk to the main agent and follow a worker's tasks |
+| [Choose a model](#choose-a-model) | Select or change the model the agents use |
 | [Questions](#questions) | Answer a question from a planning agent |
 | [Approvals](#approvals) | Allow or deny a tool call |
 | [Agents](#agents) | See every agent, its status and its context use |
@@ -25,6 +26,23 @@ For routes, shortcuts and the code layout, see the
   the message box, where you can pause them.
 - **Right:** the side panel. Here the **Tasks** tab shows the worker's goal,
   its tasks with their status, and the facts it found.
+
+## Choose a model
+
+![The model menu open above the message box, listing three model profiles](model_picker.png)
+
+1. Click the model name below the message box.
+2. Choose a profile. Each one shows its model, whether it can read images
+   (**vision** or **text only**) and its context size.
+
+The choice is for the whole session: the main agent, workers and subagents all
+use it. There is no separate model per agent. Agents that are already running
+keep their model. The main agent uses the new one from your next message, and
+new subagents use it as soon as they start.
+
+You can also choose the model when you create a session. To add a model to the
+list, open **Settings → Model profiles → Add profile** (see
+[Settings](#settings)).
 
 ## Questions
 
