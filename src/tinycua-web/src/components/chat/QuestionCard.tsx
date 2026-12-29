@@ -58,7 +58,7 @@ function QuestionField({ id, q, draft, onChange }: FieldProps) {
     return (
       <div key={optionId}>
         <div className="flex items-start gap-x-3 @max-xs:flex-wrap">
-          <label htmlFor={optionId} className="flex items-start gap-2">
+          <label htmlFor={optionId} className="flex grow items-start gap-2 @max-xs:basis-full">
             <input
               id={optionId}
               type={type}
