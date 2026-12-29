@@ -53,7 +53,7 @@ async def test_list_pending_questions(client, session, app):
 
 async def test_answer_with_single_and_multiple_choices(client, session, app):
     """Condition: answer a multi-select question with two choices and a
-    single-select one with one choice and a note.
+    single-select one with one choice, with notes on two options.
 
     Expected: 200 answered; the asking call gets the formatted answer; the
     session lists nothing pending; answering again is 404.
@@ -61,8 +61,8 @@ async def test_answer_with_single_and_multiple_choices(client, session, app):
     _aid, task = await _ask(app, session)
     body = {
         "answers": [
-            {"choices": [0, 2]},
-            {"choices": [1], "text": "light"},
+            {"choices": [0, 2], "notes": {"2": "short"}},
+            {"choices": [1], "notes": {"1": "light"}},
         ]
     }
 
@@ -73,18 +73,36 @@ async def test_answer_with_single_and_multiple_choices(client, session, app):
     assert (out["call_id"], out["status"]) == ("c1", "answered")
     assert out["answers"][0]["choices"] == [0, 2]
     assert await task == (
-        "Q1: Which parts?\nA: API, Docs\n\nQ2: Which color?\nA: Blue (note: light)"
+        "Q1: Which parts?\nA: API, Docs (note: short)\n\n"
+        "Q2: Which color?\nA: Blue (note: light)"
     )
     assert (await client.get(f"/api/sessions/{session['id']}/questions")).json() == []
     again = await client.post("/api/questions/c1/answer", json=body)
     assert again.status_code == 404
 
 
-async def test_answer_unknown_question_is_404(client):
+async def test_decline_settles_the_whole_call(client, session, app):
+    """Condition: the user skips the call.
+
+    Expected: 200 with the status; the asking call is told the user declined.
+    """
+    _aid, task = await _ask(app, session)
+
+    response = await client.post("/api/questions/c1/answer", json={"declined": True})
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "declined"
+    assert "declined to answer" in await task
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{"answers": [{"text": "x"}]}, {"declined": True}],
+    ids=["answers", "declined"],
+)
+async def test_answer_unknown_question_is_404(client, body):
     """Condition: no such pending call. Expected: 404 not_found."""
-    response = await client.post(
-        "/api/questions/nope/answer", json={"answers": [{"text": "x"}]}
-    )
+    response = await client.post("/api/questions/nope/answer", json=body)
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
 
@@ -98,7 +116,11 @@ async def test_answer_unknown_question_is_404(client):
         {"answers": [{}, {"text": "x"}]},
         {"answers": [{"choices": ["0"]}, {"text": "x"}]},
         {"answers": [{"text": "x" * 4001}, {"text": "x"}]},
+        {"answers": [{"choices": [0], "notes": {"1": "x"}}, {"text": "x"}]},
         {"answers": []},
+        {"reply": "just the API"},
+        {"declined": False},
+        {"answers": [{"text": "x"}, {"text": "x"}], "declined": True},
         {},
     ],
     ids=[
@@ -108,7 +130,11 @@ async def test_answer_unknown_question_is_404(client):
         "empty-answer",
         "string-index",
         "long-text",
+        "note-on-unchosen-option",
         "no-answers",
+        "reply-is-not-an-outcome",
+        "declined-false",
+        "answers-and-declined",
         "missing",
     ],
 )
