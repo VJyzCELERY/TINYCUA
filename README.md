@@ -8,6 +8,14 @@ Task Executor, Result Reviewer) each see only the goal and their own brief.
 
 > Status: beta. Loopback only, no authentication.
 
+## Web UI
+
+![TinyCUA web UI: the session list on the left, the chat with the main agent in the middle, and a worker's goal, tasks and facts on the right](docs/images/web-ui.png)
+
+Chat with the main agent while a worker runs. The side panel shows the
+worker's goal, tasks and facts, and can also show its agents, their traces,
+file changes and screens. The session in the picture is an example.
+
 ## Quick start
 
 One command installs TinyCUA. Run it again to update; your data and settings
