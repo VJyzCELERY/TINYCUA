@@ -31,10 +31,17 @@ export interface AwayDigest {
   failed: { workerId: string; summary: string }[]
   /** Approvals requested since and still pending. */
   approvals: { id: string; tool: string; agentId: string | null }[]
+  /** `ask_user` calls made since and still open (first question shown). */
+  questions: { callId: string; question: string; agentId: string | null }[]
   empty: boolean
 }
 
-export function awayDigest(events: StreamEvent[], sinceSeq: number, pendingIds: Set<string>): AwayDigest {
+export function awayDigest(
+  events: StreamEvent[],
+  sinceSeq: number,
+  pendingIds: Set<string>,
+  openCallIds: Set<string> = new Set(),
+): AwayDigest {
   const after = events.filter((e) => e.seq !== null && e.seq > sinceSeq)
   const reports = after
     .filter((e) => e.type === 'worker.finished')
@@ -44,7 +51,15 @@ export function awayDigest(events: StreamEvent[], sinceSeq: number, pendingIds: 
   const approvals = after
     .filter((e) => e.type === 'approval.requested' && pendingIds.has(String(e.payload.id)))
     .map((e) => ({ id: String(e.payload.id), tool: String(e.payload.tool ?? 'tool'), agentId: e.agent_run_id }))
-  return { finished, failed, approvals, empty: finished.length + failed.length + approvals.length === 0 }
+  const questions = after
+    .filter((e) => e.type === 'question.asked' && openCallIds.has(String(e.payload.call_id)))
+    .map((e) => ({
+      callId: String(e.payload.call_id),
+      question: String((e.payload.questions as { question?: unknown }[] | undefined)?.[0]?.question ?? 'A question'),
+      agentId: e.agent_run_id,
+    }))
+  const count = finished.length + failed.length + approvals.length + questions.length
+  return { finished, failed, approvals, questions, empty: count === 0 }
 }
 
 export interface SessionTotals {

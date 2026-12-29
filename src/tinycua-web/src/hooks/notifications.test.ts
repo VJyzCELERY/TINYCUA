@@ -35,3 +35,12 @@ test('fires only when enabled, permitted and hidden, at most once per 10 s per s
   expect(shouldNotify({ ...base, lastAt: 95_000 })).toBe(false)
   expect(shouldNotify({ ...base, lastAt: 89_000 })).toBe(true)
 })
+
+test('a question asked by an agent notifies like an approval request', () => {
+  const event = ev('question.asked', { call_id: 'c1', questions: [{ question: 'Which file?' }, { question: 'More?' }] })
+  expect(notificationFor(event, 'Fix bug')).toEqual({
+    title: 'Fix bug: question for you',
+    body: 'task_executor aaaa1111 asks: Which file?',
+    tag: 'tinycua-s1',
+  })
+})

@@ -65,3 +65,14 @@ test('sessionTotals sums tokens, workers by outcome and approvals', () => {
   expect(t.approvals).toBe(1)
   expect(t.averageTps).toBe(20)
 })
+
+test('awayDigest lists questions asked since and still open', () => {
+  const asked = [
+    ev(9, 'question.asked', { call_id: 'c1', questions: [{ question: 'Which file?' }] }, 'task_analyzer-cccc3333'),
+    ev(10, 'question.asked', { call_id: 'c2', questions: [{ question: 'Answered already?' }] }),
+  ]
+  const d = awayDigest(asked, 4, new Set(), new Set(['c1']))
+  expect(d.questions).toEqual([{ callId: 'c1', question: 'Which file?', agentId: 'task_analyzer-cccc3333' }])
+  expect(d.empty).toBe(false)
+  expect(awayDigest(asked, 4, new Set(), new Set()).empty).toBe(true)
+})

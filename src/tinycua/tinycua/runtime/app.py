@@ -1,8 +1,8 @@
 """The assembled TinyCUA runtime for one data directory.
 
 ``Runtime.open`` wires the store, event bus, LLM gate, agent host (with VCC
-compaction), approvals, change log, virtual displays and screen frames,
-workers and the session conductor, and
+compaction), approvals, ask_user questions, change log, virtual displays and
+screen frames, workers and the session conductor, and
 recovers state left by a previous process. Servers and scripts use it as the
 single entry point.
 
@@ -34,6 +34,7 @@ from tinycua.runtime.conductor import Conductor
 from tinycua.runtime.control import SessionControl
 from tinycua.runtime.events import EventBus
 from tinycua.runtime.gate import LLMGate
+from tinycua.runtime.questions import Questions
 from tinycua.runtime.sessions import Sessions
 from tinycua.runtime.work import WorkStore
 from tinycua.runtime.worker import DEFAULT_MAX_FIX_ROUNDS, Workers
@@ -64,6 +65,7 @@ class Runtime:
     sessions: Sessions
     host: AgentHost
     approvals: Approvals
+    questions: Questions
     changes: ChangeLog
     workers: Workers
     control: SessionControl
@@ -121,6 +123,7 @@ class Runtime:
             sessions=sessions,
             host=host,
             approvals=approvals,
+            questions=Questions(host),
             changes=ChangeLog(db, data_dir / "blobs"),
             workers=None,  # type: ignore[arg-type]
             control=control,
@@ -132,7 +135,7 @@ class Runtime:
             browser=browser,
         )
         rt.workers = Workers(host, rt.context, WorkStore(db))
-        rt.conductor = Conductor(host, rt.workers, control)
+        rt.conductor = Conductor(host, rt.workers, control, questions=rt.questions)
         await rt.apply_settings()
         return rt
 
@@ -150,6 +153,7 @@ class Runtime:
             displays=self.displays,
             frames=self.frames,
             python=self.python,
+            questions=self.questions,
         )
 
     async def apply_settings(self) -> None:

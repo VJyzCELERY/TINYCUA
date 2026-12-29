@@ -5,6 +5,7 @@ export type RailFilter = 'all' | 'need' | 'live' | 'ended'
 
 /** Pending approvals and live agents of one session; absent when unknown. */
 export interface RailStatus {
+  /** Pending approvals plus pending `ask_user` questions. */
   pending: number
   live: number
   /** Its agents stopped while the session was not open, and it was not opened since. */

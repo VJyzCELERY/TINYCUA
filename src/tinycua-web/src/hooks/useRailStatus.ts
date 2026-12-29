@@ -12,8 +12,13 @@ const MAX_POLLED = 25
 const CONCURRENCY = 4
 
 async function statusOf(id: string): Promise<RailStatus> {
-  const [pending, agents] = await Promise.all([api.pendingApprovals(id), api.listAgents(id)])
-  return { pending: pending.length, live: agents.filter((a) => isActive(a.status)).length }
+  const [pending, questions, agents] = await Promise.all([
+    api.pendingApprovals(id),
+    // An older server has no question route: count none.
+    api.pendingQuestions(id).catch(() => []),
+    api.listAgents(id),
+  ])
+  return { pending: pending.length + questions.length, live: agents.filter((a) => isActive(a.status)).length }
 }
 
 /**
